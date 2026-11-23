@@ -151,6 +151,16 @@
   icons.bell11 = svgForPanelIcon(11, 2.2, bellPaths);
   icons.paperclip12 = svgForPanelIcon(12, 2.2, paperclipPaths);
   icons.brain13 = svgForPanelIcon(13, 2, brainPaths);
+  // The composer's reasoning effort button: the brain for any level, struck through for Off. The
+  // mask cuts a gap in the brain along the slash; a bare line over it was lost among the brain's
+  // own strokes at this size. The mask id is used once: only the effort button shows this icon.
+  icons.brain14 = svgForPanelIcon(14, 2, brainPaths);
+  icons.brainOff14 = svgForPanelIcon(14, 2,
+    '<defs><mask id="abchat-brain-off-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">'
+    + '<rect x="0" y="0" width="24" height="24" fill="white" stroke="none"/>'
+    + '<line x1="2" y1="2" x2="22" y2="22" stroke="black" stroke-width="6"/></mask></defs>'
+    + '<g mask="url(#abchat-brain-off-mask)">' + brainPaths + '</g>'
+    + '<line x1="2" y1="2" x2="22" y2="22"/>');
   icons.eye13 = svgForPanelIcon(13, 2, eyePaths);
   icons.eyeOff13 = svgForPanelIcon(13, 2, eyeOffPaths);
   icons.dollar13 = svgForPanelIcon(13, 2, dollarPaths);

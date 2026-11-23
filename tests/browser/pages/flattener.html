@@ -69,6 +69,9 @@ const CASES = {
   snippetFeed: () => '<main><div class="results">' + Array.from({ length: 300 }, (_, i) => '<div class="snippet"><h3>Snippet ' + i + '</h3>' + py('snippet_' + i) + '</div>').join(NL) + '</div></main>',
   feed: () => '<main><h2>Feed</h2><div class="grid">' + Array.from({ length: 3000 }, (_, i) => card(i)).join(NL) + '</div></main>',
   table: () => '<main><h2>Orders</h2><table><thead><tr><th>Id</th><th>Who</th><th>Amount</th><th>Status</th></tr></thead><tbody>' + Array.from({ length: 6000 }, (_, i) => '<tr><td>#' + i + '</td><td><a href="#">Customer ' + i + '</a></td><td>$' + (i * 37 % 900) + '.00</td><td><span>Paid</span></td></tr>').join('') + '</tbody></table></main>',
+  // 60 rows, as in the observe lab's projects table: just past the 50 that starts the cut, so rows 46
+  // to 55 are cut to text and the last 5 stay whole.
+  projectTable: () => '<main><h2>Projects</h2><table><tbody>' + Array.from({ length: 60 }, (_, i) => '<tr><td><input type="checkbox"></td><td><a href="#p' + i + '">Project ' + i + '</a></td><td>Owner ' + i + '</td><td><button aria-label="Star">Star</button></td></tr>').join(NL) + '</tbody></table></main>',
   variedFeed: () => '<main><div class="grid">' + Array.from({ length: 3000 }, (_, i) => variedCard(i)).join(NL) + '</div></main>',
   // Sixty alike sections sit directly in <body>, the root the flattener is given, and one of them
   // holds a 5,000-item list. That list has to be shortened before its section is cut to text.
@@ -89,6 +92,7 @@ const count = (s, re) => (s.match(re) || []).length;
 const bodyOf = (s) => { if (s.indexOf('Page URL:') === -1) return s; const from = s.indexOf('\n\n', s.indexOf('Page URL:')); let b = s.slice(from + 2); const end = b.indexOf('\n[END EXTERNAL CONTENT]'); if (end !== -1) b = b.slice(0, end); return b; };
 const outsidePre = (s) => s.replace(/<pre(?:\s[^>]*)?>[\s\S]*?<\/pre>/gi, '<pre/>');
 const omitted = (s) => { const m = s.match(/<!-- (\d+) items? omitted -->/); return m ? +m[1] : 0; };
+const textOnly = (s) => { const m = s.match(/<!-- the next (\d+) items are shown as text only, without their links, images or controls -->/); return m ? +m[1] : 0; };
 
 const CHECKS = {
   article: (s, check, which) => {
@@ -130,8 +134,13 @@ const CHECKS = {
   table: (s, check) => {
     check('the header and first rows stay whole', s.includes('<th>Amount</th>') && s.includes('<td>#0</td>'));
     check('rows in the middle are cut to text', /<tr>#100 Customer 100 \$100\.00 Paid<\/tr>/.test(s));
+    check('the rows cut to text open with a note that counts them', textOnly(s) > 0 && textOnly(s) === count(s, /<tr>#\d+ Customer \d+ /g) && /text only, without their links, images or controls -->\s*<tr>#45 /.test(s));
     check('the rest are dropped with a count', omitted(s) > 4000);
     check('the output stays bounded', s.length < 40000);
+  },
+  projectTable: (s, check) => {
+    check('the first 45 rows and the last 5 keep their links', count(s, />Project \d+<\/a>/g) === 50 && />Project 44<\/a>/.test(s) && />Project 55<\/a>/.test(s));
+    check('rows 46 to 55 are cut to text under one note that says so', count(s, /shown as text only/g) === 1 && /<!-- the next 10 items are shown as text only, without their links, images or controls -->\s*<tr>Project 45 Owner 45/.test(s) && /<tr>Project 54 Owner 54[^<]*<\/tr>/.test(s));
   },
   variedFeed: (s, check) => {
     check('the rest are dropped with a count', omitted(s) > 2000);
@@ -155,6 +164,10 @@ const CHECKS = {
     check('the list, cut to text with its section, still says how many items it left out', omitted(day50) > 0 && count(day50, /Event \d+ took/g) + omitted(day50) === 5000);
     check('the output stays bounded', s.length < 40000);
     check('the sections at the start stay whole', s.includes('<h2>Day 0</h2><ul><li>Event 0 took 0 ms</li>'));
+    // The page path's <body> also holds this harness's own elements, so the cut starts a few sections
+    // earlier there than in the fetched copy; the note's count is checked, not a position.
+    check('the sections cut to text open with a note that counts them, and the note of the list inside one is dropped with its markup',
+      textOnly(s) > 0 && textOnly(s) === count(s, /<section>Day \d+ Event/g) && /text only, without their links, images or controls -->\s*<section>Day \d+ Event/.test(s) && !/shown as text only/.test(day50));
   }
 };
 

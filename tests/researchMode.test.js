@@ -2,7 +2,8 @@
 // (offscreen/agentRun.js), and the pieces the loop relies on: the latest-user-turn note in
 // agent/contextBuilder.js, parallel_tool_calls in agent/client.js, web_search's search model in
 // agent/toolExec.js, and the draft's research switch in panel/panelDraftSync.js. Also the Sources
-// list the loop saves on the final reply, which marks the pages web_fetch read.
+// list the loop saves on the final reply, which marks the pages web_fetch read, and the chat's
+// reasoning effort, which shares the loop's refusal fallback with the forced tool call.
 //
 // Checked against a copy of the code before this change with only this file and
 // agent/researchMode.js added: 9 of the 13 tests fail. The loop tests fail on no tool_choice, no
@@ -196,6 +197,13 @@ test('the client sends one tool call per step unless parallel calls are asked fo
   assert.strictEqual(researchBody.tool_choice, 'required');
 });
 
+test('the client sends the chat\'s reasoning effort only when there is one', async function () {
+  assert.deepStrictEqual((await requestBodyForClientTest({ reasoningEffort: 'xhigh' })).reasoning, { effort: 'xhigh' });
+  assert.strictEqual((await requestBodyForClientTest({})).reasoning, undefined);
+  assert.strictEqual((await requestBodyForClientTest({ reasoningEffort: '' })).reasoning, undefined);
+  assert.strictEqual((await requestBodyForClientTest({ reasoningEffort: 'high; drop' })).reasoning, undefined);
+});
+
 // ---------------------------------------------------------------------------
 // agent/toolExec.js: web_search runs on the research search model, falling back to the chat model
 // ---------------------------------------------------------------------------
@@ -241,9 +249,10 @@ test('a failed search on the search model is run again on the chat model, and bo
 
 // Runs one agent run over `history` and answers each model request with `respond(requestIndex,
 // params)`. Resolves once the run emits stream_end.
-function runLoopForTest(history, respond, toolForTest) {
+function runLoopForTest(history, respond, toolForTest, startParamsForTest) {
   const requestsForLoop = [];
   const toolContextsForLoop = [];
+  const chatUpdatesForLoop = [];
   const storeForLoop = history.map(function (m, i) { return Object.assign({ id: i + 1, chatId: 1 }, m); });
   let nextIdForLoop = storeForLoop.length + 1;
   globalThis.ABChatShared = {
@@ -255,7 +264,7 @@ function runLoopForTest(history, respond, toolForTest) {
         return savedForLoop;
       },
       updateMessage: async function () { return null; },
-      updateChat: async function () { return null; }
+      updateChat: async function (chatId, patch) { chatUpdatesForLoop.push(patch); return null; }
     }
   };
   agentNsForTest.toolDefs = [
@@ -271,6 +280,7 @@ function runLoopForTest(history, respond, toolForTest) {
       requestsForLoop.push({
         tool_choice: params.tool_choice,
         parallelToolCalls: params.parallelToolCalls,
+        reasoningEffort: params.reasoningEffort,
         lastUserContent: (function () {
           for (let i = params.messages.length - 1; i >= 0; i--) {
             if (params.messages[i].role === 'user') return params.messages[i].content;
@@ -287,12 +297,12 @@ function runLoopForTest(history, respond, toolForTest) {
         setTimeout(function () {
           agentNsForTest.executeTool = realExecuteToolForTest;
           agentNsForTest.client = realClientForTest;
-          resolve({ requests: requestsForLoop, toolContexts: toolContextsForLoop, store: storeForLoop });
+          resolve({ requests: requestsForLoop, toolContexts: toolContextsForLoop, store: storeForLoop, chatUpdates: chatUpdatesForLoop });
         }, 0);
       }
       return { ok: true };
     };
-    chromeStubForTest.listener({ action: 'agentRunStart', params: { chatId: 1, model: 'chat/model', apiKey: 'k', pricing: { completionCostPerMillion: 1 } } }, {}, function () {});
+    chromeStubForTest.listener({ action: 'agentRunStart', params: Object.assign({ chatId: 1, model: 'chat/model', apiKey: 'k', pricing: { completionCostPerMillion: 1 } }, startParamsForTest || {}) }, {}, function () {});
   });
 }
 
@@ -355,6 +365,66 @@ test('an ordinary run is sent no tool_choice, one call per step, no note and no 
   assert.ok(outcome.requests.every(function (r) { return r.parallelToolCalls === false; }));
   assert.ok(outcome.requests.every(function (r) { return String(r.lastUserContent).indexOf('<research_mode>') === -1; }));
   assert.deepStrictEqual(outcome.toolContexts.map(function (c) { return c.searchModel; }), ['']);
+});
+
+// ---------------------------------------------------------------------------
+// offscreen/agentRun.js: the chat's reasoning effort
+// ---------------------------------------------------------------------------
+// The refusal tests fail against the loop without the effort fallback (the run ends in an error
+// notice and no answer), and the research one fails when the effort is dropped before forcing.
+
+test('the chat\'s reasoning effort is sent on every step and saved with the reply', async function () {
+  const outcome = await runLoopForTest([userMessageForTest('plan my week')], function (index) {
+    if (index === 0) return callsForTest('s', 'web_search', [{ query: 'weekly planning methods' }]);
+    return answerForTest('Here is a plan.');
+  }, okToolForTest, { reasoningEffort: 'high' });
+  assert.deepStrictEqual(outcome.requests.map(function (r) { return r.reasoningEffort; }), ['high', 'high']);
+  const replyForEffort = outcome.store[outcome.store.length - 1];
+  assert.strictEqual(replyForEffort.content, 'Here is a plan.');
+  assert.strictEqual(replyForEffort.reasoningEffort, 'high');
+});
+
+test('a run with no effort sends none, and junk from the panel is not passed on', async function () {
+  const outcome = await runLoopForTest([userMessageForTest('hello')], function () {
+    return answerForTest('Hi.');
+  }, okToolForTest, { reasoningEffort: 'max"}' });
+  assert.deepStrictEqual(outcome.requests.map(function (r) { return r.reasoningEffort; }), ['']);
+  assert.strictEqual(outcome.store[outcome.store.length - 1].reasoningEffort, '');
+});
+
+test('when the provider refuses the effort, the step is sent again at the model default and the run keeps it', async function () {
+  const outcome = await runLoopForTest([userMessageForTest('plan my week')], function (index) {
+    if (index === 0) throw new Error('OpenRouter error 400: reasoning effort "max" is not supported for this model');
+    if (index === 1) return callsForTest('s', 'web_search', [{ query: 'weekly planning methods' }]);
+    return answerForTest('Here is a plan.');
+  }, okToolForTest, { reasoningEffort: 'max' });
+  assert.deepStrictEqual(outcome.requests.map(function (r) { return r.reasoningEffort; }), ['max', '', '']);
+  const replyForRefusal = outcome.store[outcome.store.length - 1];
+  assert.strictEqual(replyForRefusal.content, 'Here is a plan.');
+  assert.strictEqual(replyForRefusal.reasoningEffort, '');
+});
+
+test('in a research run a refusal drops the forced tool call first and keeps the effort', async function () {
+  const outcome = await runLoopForTest([userMessageForTest('compare heat pumps', { research: true })], function (index) {
+    if (index === 0) throw new Error('OpenRouter error 400: tool_choice is not supported with extended thinking');
+    return answerForTest('Answered without forcing.');
+  }, okToolForTest, { reasoningEffort: 'low' });
+  assert.deepStrictEqual(outcome.requests.map(function (r) { return [r.tool_choice, r.reasoningEffort]; }), [['required', 'low'], [undefined, 'low']]);
+  assert.strictEqual(outcome.store[outcome.store.length - 1].reasoningEffort, 'low');
+});
+
+// The update after the loop called its summary helper by a name that did not exist, and the catch
+// around it swallowed the ReferenceError, so it never landed. Fails against that name.
+test('the chat is updated after the run with its summary, time, model and level', async function () {
+  const outcome = await runLoopForTest([userMessageForTest('plan my week')], function () {
+    return answerForTest('Here is a plan.');
+  }, okToolForTest, { reasoningEffort: 'medium' });
+  const finalUpdate = outcome.chatUpdates.find(function (u) { return Object.prototype.hasOwnProperty.call(u, 'summary'); });
+  assert.ok(finalUpdate, 'the end-of-run update was written');
+  assert.strictEqual(finalUpdate.summary, 'plan my week');
+  assert.strictEqual(finalUpdate.lastModel, 'chat/model');
+  assert.strictEqual(finalUpdate.lastReasoningEffort, 'medium');
+  assert.ok(!Number.isNaN(Date.parse(finalUpdate.updatedAt)));
 });
 
 // The Sources list on the final reply marks each page web_fetch read, whatever kind of run it is.

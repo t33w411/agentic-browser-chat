@@ -18,8 +18,9 @@
   var IMAGE_WAIT_MS_FOR_PRINTER = 10000;
   var PRINT_TIMEOUT_MS_FOR_PRINTER = 120000;
   var STREAM_CHUNK_BYTES_FOR_PRINTER = 1024 * 1024;
-  // Runtime messages carry the PDF back as base64, and Chrome caps a message at 64 MiB.
-  var MAX_PDF_BYTES_FOR_PRINTER = 40 * 1024 * 1024;
+  // The largest file the extension stores. The worker sends a large PDF back to the offscreen
+  // document in pieces (shared/byteTransfer.js), so Chrome's 64 MiB message cap is not the limit.
+  var MAX_PDF_BYTES_FOR_PRINTER = 50 * 1024 * 1024;
   var MAX_HTML_CHARS_FOR_PRINTER = 50 * 1024 * 1024;
   // @page margin boxes (page numbers and the running header in the page's own fonts) arrived in
   // Chrome 131. Older versions get Chrome's header and footer templates instead.
@@ -274,7 +275,7 @@
         var binaryForStream = chunkForStream.base64Encoded ? atob(chunkForStream.data || '') : String(chunkForStream.data || '');
         chunksForStream.push(binaryForStream);
         totalForStream += binaryForStream.length;
-        if (totalForStream > MAX_PDF_BYTES_FOR_PRINTER) throw new Error('the PDF came out larger than 40 MB; split the document into smaller files');
+        if (totalForStream > MAX_PDF_BYTES_FOR_PRINTER) throw new Error('the PDF came out larger than 50 MB; split the document into smaller files');
         return chunkForStream.eof ? null : readNextForStream();
       });
     }

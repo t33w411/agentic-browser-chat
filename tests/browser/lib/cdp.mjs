@@ -126,7 +126,7 @@ export async function launchChrome({ windowSize = '1280,900', extensionDebugging
   return { send, evaluate, attach, events, close };
 }
 
-const CONTENT_TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png' };
+const CONTENT_TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml', '.pdf': 'application/pdf' };
 
 // Serves rootDir on 127.0.0.1. The same server answers as http://localhost:port too, which the
 // panel suite uses as a second origin.

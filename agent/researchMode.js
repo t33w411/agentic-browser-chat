@@ -130,7 +130,7 @@
       '',
       '1. Work out what a complete answer needs: the sub-questions, the facts and figures, and which sources would be authoritative for them (official sites, primary documents, standards, peer-reviewed papers, established news outlets). If the question is about the current page, an open tab or the user\'s notes, read that first.',
       '2. Search with web_search from several angles: at least ' + MIN_SEARCHES_FOR_RESEARCH_MODE + ' distinct queries, usually 4 to 8. Vary the wording, name the primary source, add the year when recency matters, and look for criticism and limitations as well as support.',
-      '3. Read the strongest sources with web_fetch: at least ' + MIN_PAGE_READS_FOR_RESEARCH_MODE + ' pages, usually 5 to 10. Give each call a prompt that names exactly what you need from that page. Prefer a primary source to an article about it. A search summary is a lead to follow, not a source to cite.',
+      '3. Read the strongest sources with web_fetch: at least ' + MIN_PAGE_READS_FOR_RESEARCH_MODE + ' pages, usually 5 to 10. Give each call a prompt that names exactly what you need from that page, and a purpose that says which part of the answer it is for. Prefer a primary source to an article about it. A search summary is a lead to follow, not a source to cite.',
       '4. Search again for anything still missing, unclear or disputed.',
       '5. Check each figure, date and claim the answer depends on against a second independent source. Where sources disagree, say so, and say which you find more credible and why.',
       '',

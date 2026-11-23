@@ -59,6 +59,44 @@
     return { seeded: true };
   }
 
+  // A stored file can be past the 64 MiB one extension message may carry: a 50 MB file is about 70
+  // million characters as a dataUrl. shared/panelDataRepo.js sends a large field of a new row
+  // ahead as a transfer (shared/byteTransfer.js), and it is put back here.
+  function blobInputWithTransfersForDbHandler(inputForTransfers) {
+    var transfer = (globalScopeForDbHandler.ABChatShared || {}).byteTransfer;
+    if (!inputForTransfers || !inputForTransfers.__transfers) return inputForTransfers;
+    if (!transfer || typeof transfer.unpackFields !== 'function') throw new Error('The file could not be received.');
+    return transfer.unpackFields(inputForTransfers, transfer.receiverFor('worker'));
+  }
+
+  // Every caller of createAttachmentBlob reads only the new row's id, and a reply carrying the
+  // file, or a page's source, would fail the same way the request did, after the row was written.
+  function withoutBytesForDbHandler(rowForReply) {
+    if (!rowForReply || typeof rowForReply !== 'object') return rowForReply;
+    var reply = Object.assign({}, rowForReply);
+    reply.hasBytes = typeof rowForReply.dataUrl === 'string' && rowForReply.dataUrl.indexOf('data:') === 0;
+    reply.dataUrl = '';
+    reply.textContent = '';
+    reply.inlineText = '';
+    return reply;
+  }
+
+  // A row whose dataUrl is longer than this goes back without it, marked dataUrlInSlices, and the
+  // proxy reads the dataUrl with getAttachmentBlobDataUrlSlice. The rest of a row is bounded (a
+  // parsed file's text is at most 5 million characters, an HTML page's source 16 MB), so a row
+  // under it fits one message.
+  var WHOLE_ROW_MAX_DATA_URL_CHARS_FOR_DB_HANDLER = 16 * 1024 * 1024;
+  function rowForReplyForDbHandler(rowForSlices) {
+    if (!rowForSlices || typeof rowForSlices !== 'object' || typeof rowForSlices.dataUrl !== 'string') return rowForSlices;
+    if (rowForSlices.dataUrl.length <= WHOLE_ROW_MAX_DATA_URL_CHARS_FOR_DB_HANDLER) return rowForSlices;
+    var reply = Object.assign({}, rowForSlices);
+    reply.hasBytes = true;
+    reply.dataUrlLength = rowForSlices.dataUrl.length;
+    reply.dataUrlInSlices = true;
+    reply.dataUrl = '';
+    return reply;
+  }
+
   async function handleDbOpForDbHandler(msg, sendResponse) {
     var fn   = msg && typeof msg.fn === 'string' ? msg.fn : '';
     var args = Array.isArray(msg && msg.args)    ? msg.args : [];
@@ -76,6 +114,25 @@
     var repo = getRepoForDbHandler();
     if (!repo || typeof repo[fn] !== 'function') {
       sendResponse({ ok: false, error: 'Unknown DB function: ' + fn });
+      return;
+    }
+
+    if (fn === 'createAttachmentBlob') {
+      try {
+        var createdForDbHandler = await repo.createAttachmentBlob(blobInputWithTransfersForDbHandler(args[0]));
+        sendResponse({ ok: true, result: withoutBytesForDbHandler(createdForDbHandler) });
+      } catch (errForCreate) {
+        sendResponse({ ok: false, error: errForCreate && errForCreate.message ? errForCreate.message : String(errForCreate) });
+      }
+      return;
+    }
+
+    if (fn === 'getAttachmentBlob') {
+      try {
+        sendResponse({ ok: true, result: rowForReplyForDbHandler(await repo.getAttachmentBlob.apply(repo, args)) });
+      } catch (errForGet) {
+        sendResponse({ ok: false, error: errForGet && errForGet.message ? errForGet.message : String(errForGet) });
+      }
       return;
     }
     try {

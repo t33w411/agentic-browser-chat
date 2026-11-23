@@ -1,7 +1,8 @@
 // The API log store and its viewer with the real extension: a version 1 database upgraded in
 // place, its old records sized and cut down to the size cap by the upgrade, long strings cut, the
-// store kept under its size cap, list rows built from summaries, and a chat record whose later turn
-// is stored as only the messages it added, opened in the panel.
+// store kept under its size cap, list rows built from summaries, a chat record whose later turn
+// is stored as only the messages it added, opened in the panel, and a web_search record showing
+// the purpose its search model was given.
 //
 // The upgrade checks were verified against the version 2 logger, which adds the size index and
 // leaves old records as they are. Six checks fail there: the three upgrade checks, the two row
@@ -12,10 +13,17 @@
 // trim, summaries returning whole records, and the viewer not expanding turns. Each fails its own
 // checks (the opened chat record then shows "Not sent to model" for its tool result, and the store
 // reaches 62.7 million characters), and the upgrade, write and list checks still pass.
+//
+// The 360px purpose check fails against the CSS before the log detail row's value got
+// min-width: 0 and overflow-wrap: anywhere: the URL in the purpose ran 46px past its row and the
+// detail body scrolled sideways.
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { wait } from '../lib/cdp.mjs';
 import { checkList, startWithExtension } from '../lib/extension.mjs';
 
 const WIRE_MARKER = 'WIRE RESULT 7d1e';
+const SEARCH_PURPOSE = 'Comparing per-seat prices across three vendors to recommend one for a 5-person team.';
 
 export async function run({ extPath, urls }) {
   const { checks, check } = checkList();
@@ -97,11 +105,37 @@ export async function run({ extPath, urls }) {
     const page = await chrome.attach(created.result.targetId);
     await chrome.evaluate(await ext.serviceWorker(), `(async () => { const tabs = await chrome.tabs.query({}); const tab = tabs.find((t) => (t.url || '').startsWith(${JSON.stringify(urls.qa)})); await toggleFloatingPanelFromActionButtonForServiceWorker(tab); return true; })()`);
     await wait(3500);
+    const shoot = async (name) => {
+      if (!process.env.ABCHAT_TEST_SHOTS) return;
+      const shot = await chrome.send('Page.captureScreenshot', { format: 'png' }, page);
+      if (shot.result && shot.result.data) writeFileSync(join(process.env.ABCHAT_TEST_SHOTS, name), Buffer.from(shot.result.data, 'base64'));
+    };
     const inPanel = (body) => chrome.evaluate(page, `(() => { const host = document.getElementById('abchat-panel-shadow-host'); const root = host && host.shadowRoot; if (!root) return { noPanel: true }; ${body} })()`, ext.isolatedContextId(page));
     const listed = await inPanel(`const tab = root.querySelector('[data-action="set-tab"][data-tab="logs"]'); if (!tab) return { noTab: true }; tab.click(); return new Promise((r) => setTimeout(() => r({ rows: root.querySelectorAll('#logs-list-container .log-row').length }), 1500));`);
     check('the log list shows the two new records and the ten old ones the upgrade kept', listed && listed.rows === 12, listed);
     const detail = await inPanel(`const row = root.querySelector('#logs-list-container .log-row[data-log-id="${chatId}"]'); if (!row) return { noRow: true }; row.click(); return new Promise((r) => setTimeout(() => { const body = root.getElementById('logs-detail-body'); r({ text: body ? body.textContent : '' }); }, 1500));`);
     check('opening the chat record shows the tool result its later turn added', detail && detail.text && detail.text.indexOf(WIRE_MARKER) !== -1, detail && { text: (detail.text || '').slice(0, 300), noRow: detail.noRow, noPanel: detail.noPanel });
+
+    // Opening the Logs tab again reloads the list, so the record written now is listed.
+    const searchId = await inWorker(`await logger.writeLog({ type: 'web_search', timestamp: new Date().toISOString(), query: 'project tool per seat pricing 2026', purpose: ${JSON.stringify(SEARCH_PURPOSE)}, model: 'test/search-model', latencyMs: 12, status: 'success', errorMessage: '', resultCount: 1, results: [{ title: 'Vendor', url: 'https://vendor.example/pricing' }], rawResponse: 'Vendor A charges $8 per seat per month.', usage: null }); const rows = await logger.getLogSummaries(25, 0); const row = rows.find((r) => r.model === 'test/search-model'); return row ? row.id : null;`);
+    check('the web_search record was written', Number.isFinite(searchId), searchId);
+    const searchDetail = await inPanel(`const tab = root.querySelector('[data-action="set-tab"][data-tab="logs"]'); if (!tab) return { noTab: true }; tab.click(); return new Promise((r) => setTimeout(() => { const row = root.querySelector('#logs-list-container .log-row[data-log-id="${searchId}"]'); if (!row) { r({ noRow: true }); return; } row.click(); setTimeout(() => { const body = root.getElementById('logs-detail-body'); r({ rows: body ? Array.from(body.querySelectorAll('.log-detail-row')).map((el) => el.textContent) : [] }); }, 1500); }, 1500));`);
+    const searchRows = (searchDetail && searchDetail.rows) || [];
+    const queryRowAt = searchRows.findIndex((t) => t.indexOf('Query') === 0);
+    const purposeRowAt = searchRows.indexOf('Purpose' + SEARCH_PURPOSE);
+    check('opening the web_search record shows its purpose right under the query', queryRowAt !== -1 && purposeRowAt === queryRowAt + 1, searchDetail);
+    await shoot('api-log-web-search-purpose.png');
+
+    // A purpose can hold a long unbroken token, such as a URL. In a narrow window it must wrap
+    // inside its row rather than push past the row's edge.
+    const longPurpose = 'Checking the figures on https://vendor.example/pricing/enterprise-annual-billing-per-seat-comparison-2026?utm_source=newsletter before quoting them.';
+    const longId = await inWorker(`await logger.writeLog({ type: 'web_search', timestamp: new Date().toISOString(), query: 'vendor enterprise pricing 2026', purpose: ${JSON.stringify(longPurpose)}, model: 'test/search-model-long', latencyMs: 12, status: 'success', errorMessage: '', resultCount: 0, results: [], rawResponse: 'No figures found.', usage: null }); const rows = await logger.getLogSummaries(25, 0); const row = rows.find((r) => r.model === 'test/search-model-long'); return row ? row.id : null;`);
+    await chrome.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 800, deviceScaleFactor: 1, mobile: false }, page);
+    await wait(1000);
+    const narrow = await inPanel(`const tab = root.querySelector('[data-action="set-tab"][data-tab="logs"]'); if (!tab) return { noTab: true }; tab.click(); return new Promise((r) => setTimeout(() => { const row = root.querySelector('#logs-list-container .log-row[data-log-id="${longId}"]'); if (!row) { r({ noRow: true }); return; } row.click(); setTimeout(() => { const body = root.getElementById('logs-detail-body'); const purposeRow = body && Array.from(body.querySelectorAll('.log-detail-row')).find((el) => el.textContent.indexOf('Purpose') === 0); if (!purposeRow) { r({ noPurposeRow: true }); return; } const rowBox = purposeRow.getBoundingClientRect(); const valueBox = purposeRow.lastElementChild.getBoundingClientRect(); r({ innerWidth, rowRight: Math.round(rowBox.right), valueRight: Math.round(valueBox.right), bodyScroll: body.scrollWidth, bodyClient: body.clientWidth }); }, 1500); }, 1500));`);
+    check('a long purpose wraps inside its row in a 360px window', narrow && narrow.valueRight <= narrow.rowRight && narrow.bodyScroll <= narrow.bodyClient, narrow);
+    await shoot('api-log-purpose-360px.png');
+    await chrome.send('Emulation.clearDeviceMetricsOverride', {}, page);
 
     // About 5.2 million characters each, so twelve of them pass the 50 MB cap.
     const capped = await inWorker(`

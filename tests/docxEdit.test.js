@@ -347,6 +347,27 @@ test('a DOCX round trip edits document.xml and leaves every other part byte for 
   assert.strictEqual(out.mimeType, docxEdit.MIME_TYPE);
 });
 
+// size used to be the base64 length times 3/4, which counts each '=' of padding as a byte, so an
+// edited file was reported one or two bytes larger than it is. Checked against that: the
+// replacements below give files of each length modulo 3, and the old size is wrong for two.
+test('an edited file\'s size is its byte count', async function () {
+  const JSZip = globalThis.JSZip;
+  const zip = new JSZip();
+  zip.file('[Content_Types].xml', '<Types/>');
+  zip.file('_rels/.rels', '<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
+  zip.file('word/document.xml', docXml(para('Hello world')));
+  const bytes = await zip.generateAsync({ type: 'arraybuffer' });
+  const remainders = new Set();
+  for (const replace of ['there', 'there!', 'there!!', 'there!!!', 'there!!!!', 'there!!!!!']) {
+    const out = await docxEdit.applyEditsToDocx(bytes, [{ op: 'replace_text', id: 'p1', find: 'world', replace: replace }]);
+    assert.ok(out.ok, out.error);
+    const actual = Buffer.from(out.base64, 'base64').length;
+    remainders.add(actual % 3);
+    assert.strictEqual(out.size, actual, 'for "' + replace + '"');
+  }
+  assert.strictEqual(remainders.size, 3, 'the files cover every length modulo 3');
+});
+
 test('a file that is not a Word document is refused', async function () {
   const zip = new globalThis.JSZip();
   zip.file('hello.txt', 'hi');

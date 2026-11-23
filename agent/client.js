@@ -46,6 +46,29 @@
     }
   }
 
+  // Set once a provider refuses the system message's cache marker, with its hour-long TTL or at all;
+  // from then on no request in this document carries that form. A refusal steps down one form at a
+  // time, so a provider that takes the marker but not the TTL keeps the five-minute marker.
+  var systemCacheTtlRefusedForClient = false;
+  var systemCacheMarkRefusedForClient = false;
+
+  // A copy of messages whose leading system message carries a cache marker, as the one text part
+  // OpenRouter's Anthropic format takes it on, with ttl "1h" when ttlForMark is "1h". The caller's
+  // array and message are not changed: the agent loop keeps them for the API log and the next step.
+  // Returns messages itself when there is no plain-text system message to mark.
+  function withCachedSystemPromptForClient(messagesForMark, ttlForMark) {
+    var firstForMark = messagesForMark[0];
+    if (!firstForMark || firstForMark.role !== "system" || typeof firstForMark.content !== "string" || !firstForMark.content) {
+      return messagesForMark;
+    }
+    var cacheControlForMark = ttlForMark === "1h" ? { type: "ephemeral", ttl: "1h" } : { type: "ephemeral" };
+    var markedForMark = messagesForMark.slice();
+    markedForMark[0] = Object.assign({}, firstForMark, {
+      content: [{ type: "text", text: firstForMark.content, cache_control: cacheControlForMark }]
+    });
+    return markedForMark;
+  }
+
   async function streamCompletionForClient(paramsForClient) {
     const {
       model,
@@ -56,7 +79,9 @@
       parallelToolCalls,
       onDelta,
       signal,
-      sessionId
+      sessionId,
+      systemCacheTtl,
+      reasoningEffort
     } = paramsForClient || {};
 
     if (!apiKey) throw new Error("No API key provided.");
@@ -74,9 +99,25 @@
       modelIdForClient.indexOf("anthropic/") === 0 ||
       modelIdForClient.indexOf("google/") === 0;
 
+    // The top-level cache_control below caches the request up to its last message, so a new chat
+    // read nothing another chat had written unless its whole first request matched: two chats 47 s
+    // apart on different pages each paid about $0.0053 to write the same 42K tokens of tools and
+    // system prompt again. A second marker on the system message ends a cache entry there, where
+    // every chat's request is the same, so the next chat reads it (tools render before the system
+    // prompt, so the entry holds both). Anthropic only: on Gemini OpenRouter uses just the last
+    // explicit marker, as an explicit cache, which would change how those models cache.
+    // systemCacheTtl "1h" keeps that entry an hour instead of five minutes, at twice the base input
+    // price for the write instead of 1.25 times; each read starts the hour again. The agent loop
+    // passes it unless the user turned it off in settings. The top-level marker stays at five
+    // minutes, which Anthropic allows after a longer one.
+    const markSystemForClient = modelIdForClient.indexOf("anthropic/") === 0 && !systemCacheMarkRefusedForClient;
+    const systemTtlForClient = systemCacheTtl === "1h" && !systemCacheTtlRefusedForClient ? "1h" : "";
+    const messagesForBody = markSystemForClient ? withCachedSystemPromptForClient(messages, systemTtlForClient) : messages;
+    const systemMarkedForClient = messagesForBody !== messages;
+
     const bodyForClient = {
       model: model,
-      messages: messages,
+      messages: messagesForBody,
       stream: true
     };
 
@@ -87,6 +128,12 @@
       }
     } else {
       bodyForClient.provider = { sort: "throughput" };
+    }
+
+    // A level from the model's own list in OpenRouter's model list, chosen per chat in the composer.
+    // Nothing is sent for the model's default. The pattern only keeps junk out of the request.
+    if (typeof reasoningEffort === "string" && /^[a-z][a-z0-9_-]{0,23}$/.test(reasoningEffort)) {
+      bodyForClient.reasoning = { effort: reasoningEffort };
     }
 
     if (Array.isArray(tools) && tools.length > 0) {
@@ -153,12 +200,39 @@
     if (!responseForClient.ok) {
       let errBodyForClient = "";
       try { errBodyForClient = await responseForClient.text(); } catch (e) {}
-      if (responseForClient.status === 402) {
-        const creditsErr = new Error("Your OpenRouter account is out of credits. Please top up at openrouter.ai to continue.");
-        creditsErr.isCreditsError = true;
-        throw creditsErr;
+      // OpenRouter documents a marker on a system message and the top-level field, but not the two
+      // together, and shows the hour-long TTL only on other parts. If a provider refuses the marker,
+      // send the request again once, a step down: without the TTL when it had one, else without the
+      // marker. That form is not sent again for the life of this document, so a refusal costs one
+      // round trip and never a failed run.
+      if (responseForClient.status === 400 && systemMarkedForClient && /cache_control|\bttl\b/i.test(errBodyForClient)) {
+        if (systemTtlForClient) {
+          systemCacheTtlRefusedForClient = true;
+          bodyForClient.messages = withCachedSystemPromptForClient(messages, "");
+        } else {
+          systemCacheMarkRefusedForClient = true;
+          bodyForClient.messages = messages;
+        }
+        fetchOptsForClient.body = JSON.stringify(bodyForClient);
+        try {
+          responseForClient = await fetch(OPENROUTER_URL_FOR_CLIENT, fetchOptsForClient);
+        } catch (refetchErrForClient) {
+          if (refetchErrForClient && refetchErrForClient.name === "AbortError") return { cancelled: true, message: null };
+          throw refetchErrForClient;
+        }
+        errBodyForClient = "";
+        if (!responseForClient.ok) {
+          try { errBodyForClient = await responseForClient.text(); } catch (e) {}
+        }
       }
-      throw new Error("OpenRouter error " + responseForClient.status + ": " + errBodyForClient.slice(0, 300));
+      if (!responseForClient.ok) {
+        if (responseForClient.status === 402) {
+          const creditsErr = new Error("Your OpenRouter account is out of credits. Please top up at openrouter.ai to continue.");
+          creditsErr.isCreditsError = true;
+          throw creditsErr;
+        }
+        throw new Error("OpenRouter error " + responseForClient.status + ": " + errBodyForClient.slice(0, 300));
+      }
     }
 
     const readerForClient = responseForClient.body.getReader();

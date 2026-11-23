@@ -1989,7 +1989,8 @@
                   ok: true,
                   base64: base64ForApply,
                   mimeType: DOCX_MIME_TYPE_FOR_DOCX_EDIT,
-                  size: Math.floor(base64ForApply.length * 3 / 4),
+                  // Each '=' at the end of base64 stands for a byte that is not there.
+                  size: Math.floor(base64ForApply.length * 3 / 4) - (/==$/.test(base64ForApply) ? 2 : (/=$/.test(base64ForApply) ? 1 : 0)),
                   results: outcomeForApply.results,
                   summary: outcomeForApply.summary
                 };

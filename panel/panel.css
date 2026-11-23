@@ -115,8 +115,10 @@
   backdrop-filter: blur(3px);
 }
 .panel-host.mode-expanded .panel {
-  width: 60%;
-  max-width: calc(100vw - 40px);
+  /* 80% of the window from 1000px to 2000px. It stops growing at 1600px, so
+     a 2560px or ultrawide screen does not get a 2000px-plus panel. */
+  width: 80%;
+  max-width: min(1600px, calc(100vw - 40px));
   /* A bare 800px min-width overrides the max-width, so below an 840px
      viewport the centred panel ran off both sides. It stops shrinking at
      300px, the same floor as the reduced panel. */
@@ -1259,6 +1261,19 @@
 .msg-text strong, .abchat-lt-text strong { font-weight: 600; }
 .msg-text ul, .msg-text ol, .abchat-lt-text ul, .abchat-lt-text ol { padding-left: 18px; margin-bottom: 8px; }
 .msg-text li, .abchat-lt-text li { margin-bottom: 3px; }
+/* In a wide expanded panel a reply's paragraphs, lists, headings and quotes
+   stop at 750px, about 115 characters with the Mac system font, so the eye
+   can find the start of the next line. Tables, code blocks, diagrams and
+   images keep the whole chat column. A paragraph holding an image (generated
+   ones included) or display maths is left out, since marked wraps an image
+   on its own line in a <p>. A table or code block inside a list item stays
+   at the list's width. The streaming copy (.abchat-lt-text) takes the same
+   rule, or a reply would change width when its stream ends. Pixels rather
+   than ch, which would resolve wider on every heading. */
+.msg-bubble.asst > .msg-text > :is(p:not(:has(img, mjx-container[display="true"])), ul, ol, h1, h2, h3, h4, h5, h6, blockquote, dl),
+.abchat-lt-text > :is(p:not(:has(img, mjx-container[display="true"])), ul, ol, h1, h2, h3, h4, h5, h6, blockquote, dl) {
+  max-width: 750px;
+}
 .msg-text code:not(.hljs), .abchat-lt-text code:not(.hljs) { background: var(--abchat-bg-chip); border: 1px solid var(--abchat-border); padding: 1px 5px; border-radius: 4px; font-family: "SF Mono","Fira Code",monospace; font-size: 12.5px; color: var(--abchat-text-primary); }
 .panel-host[data-theme="dark"] .msg-text code:not(.hljs), .panel-host[data-theme="dark"] .abchat-lt-text code:not(.hljs) { background: #4b607e; border-color: #3b6fa8; color: #bde9ff; }
 .msg-text a, .abchat-lt-text a, .ne-preview a, .im-msg.asst a { color: var(--abchat-text-accent); text-decoration: underline; text-underline-offset: 2px; }
@@ -1817,14 +1832,20 @@ pre code:not(.hljs) { border: 0 !important; border-color: transparent !important
 .mp-filter-chip.mp-vision-filter.active.novision { background: #dc2626; border-color: #dc2626; color: #fff; }
 .mp-price-caret { display: inline-flex; align-items: center; transition: transform 0.15s ease; }
 .mp-price-toggle[aria-expanded="true"] .mp-price-caret { transform: rotate(180deg); }
-.mp-price-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; flex-shrink: 0; margin-bottom: 6px; }
-.mp-price-field {
-  display: inline-flex; align-items: center; gap: 4px;
-  font-size: 11px; font-weight: 600; color: var(--abchat-text-secondary);
-  white-space: nowrap; cursor: text;
+/* Two rows of label, unit, min, dash, max, with the clear button beside both. About 230px wide with
+   the button, which fits the dropdown at a 300px panel once it is kept inside the panel
+   (fitModelPickerDropdownToPanelForPanelRuntime). The grid does not wrap, so a wider box or label
+   needs that width checked again at 300px. */
+.mp-price-row { display: flex; align-items: center; gap: 10px; flex-shrink: 0; margin: 2px 0 6px; padding-left: 2px; }
+.mp-price-grid {
+  display: grid; grid-template-columns: auto auto 52px auto 52px; align-items: center; gap: 6px;
+  font-size: 11px; white-space: nowrap;
 }
+.mp-price-label { font-weight: 600; color: var(--abchat-text-secondary); cursor: text; }
+.mp-price-unit { font-weight: 400; color: var(--abchat-text-secondary); padding-left: 2px; }
+.mp-price-sep { color: var(--abchat-text-secondary); text-align: center; }
 .mp-price-input {
-  width: 54px; box-sizing: border-box;
+  width: 100%; min-width: 0; box-sizing: border-box;
   border: 1px solid var(--abchat-border); border-radius: var(--abchat-r-sm);
   padding: 3px 6px; background: var(--abchat-bg-input);
   color: var(--abchat-text-primary); font-family: var(--abchat-font);
@@ -1832,12 +1853,13 @@ pre code:not(.hljs) { border: 0 !important; border-color: transparent !important
 }
 .mp-price-input::placeholder { color: var(--abchat-text-secondary); font-weight: 400; }
 .mp-price-input:focus { border-color: var(--abchat-accent); }
+/* A minimum above the maximum on the same axis matches nothing; both boxes say so. */
+.mp-price-input.is-invalid, .mp-price-input.is-invalid:focus { border-color: #dc2626; }
 .mp-price-input::-webkit-outer-spin-button,
 .mp-price-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
-.mp-price-suffix { color: var(--abchat-text-secondary); font-weight: 400; }
 .mp-price-clear {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 22px; height: 22px; padding: 0; margin-left: auto;
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  width: 22px; height: 22px; padding: 0;
   border: 1px solid var(--abchat-border); border-radius: var(--abchat-r-sm);
   background: var(--abchat-bg-input); color: var(--abchat-text-secondary);
   cursor: pointer; transition: background 0.12s, color 0.12s, border-color 0.12s;
@@ -1890,6 +1912,64 @@ pre code:not(.hljs) { border: 0 !important; border-color: transparent !important
 .mp-tier-mid      { background: rgba(234, 179, 8, 0.15); color: #b45309; }
 .mp-tier-expensive { background: rgba(239, 68, 68, 0.15); color: #dc2626; }
 .mp-tier-extreme  { background: rgba(147, 51, 234, 0.15); color: #9333ea; }
+
+/* Reasoning effort control. At 300px the row has 146px for the model picker and this button
+   together, so the button is a 28px circle and the picker keeps 112px, above its 100px floor. The
+   level's word is shown only with effort-wide on .input-bottom, which the runtime sets from the
+   row's measured width when the picker can keep its full 150px beside the wider button. It is not
+   a container query: container-type would make the composer a stacking context, and the open
+   model and attach menus would then paint under the jump-to-bottom button (z-index 3). */
+.effort-wrap { position: relative; display: flex; align-items: center; flex-shrink: 0; }
+.effort-btn {
+  display: flex; align-items: center; justify-content: center; gap: 4px;
+  height: 28px; min-width: 28px; padding: 0; box-sizing: border-box;
+  border: 1px solid var(--abchat-border); border-radius: 14px;
+  background: var(--abchat-bg-input); color: var(--abchat-text-secondary);
+  font-family: var(--abchat-font); font-size: 11px; font-weight: 500; line-height: 1; white-space: nowrap;
+  cursor: pointer; transition: background 0.1s, color 0.1s, border-color 0.1s;
+}
+.effort-btn:hover, .effort-btn.open {
+  background: var(--abchat-bg-hover); color: var(--abchat-text-primary); border-color: var(--abchat-accent);
+}
+/* A level the user picked, as against the model's default, shows in the accent colour at every
+   width, so a raised level is visible even when there is no room for its word. */
+.effort-btn.is-changed, .effort-btn.is-changed:hover { color: var(--abchat-accent); }
+.effort-icon-slot { display: flex; align-items: center; }
+.effort-icon-slot svg { display: block; flex-shrink: 0; }
+.effort-label { display: none; }
+.input-bottom.effort-wide .effort-btn { padding: 0 9px 0 7px; }
+.input-bottom.effort-wide .effort-label { display: inline; }
+
+/* Anchored to the button's right edge: the button sits about 173px in at 300px, so a menu anchored
+   on its left edge would run past the panel. */
+.effort-menu {
+  position: absolute; bottom: calc(100% + 8px); right: 0;
+  background: var(--abchat-bg-panel); border: 1px solid var(--abchat-border);
+  border-radius: var(--abchat-r-md); box-shadow: 0 4px 20px rgba(0,0,0,0.12);
+  padding: 4px; min-width: 176px; z-index: 10; display: none;
+}
+.effort-menu.open { display: block; }
+.effort-menu-title {
+  padding: 6px 10px 4px; font-size: 11px; font-weight: 600;
+  color: var(--abchat-text-secondary); letter-spacing: 0.01em;
+}
+.effort-item {
+  display: flex; align-items: center; gap: 8px;
+  width: 100%; border: none; background: transparent;
+  padding: 7px 10px; border-radius: var(--abchat-r-sm);
+  font-family: var(--abchat-font); font-size: 13px;
+  color: var(--abchat-text-primary); cursor: pointer; text-align: left;
+  transition: background 0.1s;
+}
+.effort-item:hover, .effort-item:focus-visible { background: var(--abchat-bg-hover); outline: none; }
+.effort-item-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.effort-item-default { flex-shrink: 0; font-size: 11px; color: var(--abchat-text-secondary); }
+.effort-item-check { display: inline-flex; flex-shrink: 0; width: 14px; color: var(--abchat-accent); visibility: hidden; }
+.effort-item[aria-checked="true"] .effort-item-check { visibility: visible; }
+.effort-menu-note {
+  margin-top: 4px; padding: 7px 10px 5px; border-top: 1px solid var(--abchat-border);
+  font-size: 11px; line-height: 1.35; color: var(--abchat-text-secondary);
+}
 
 .send-btn {
   border: none; border-radius: 50%;
@@ -2992,6 +3072,9 @@ pre code:not(.hljs) { border: 0 !important; border-color: transparent !important
   font-size: 13px;
 }
 .log-detail-row:last-child { border-bottom: none; }
+/* A value beside the label may hold a long unbroken token, such as a URL in a search purpose.
+   Without these it keeps its min-content width and runs past the row in a narrow panel. */
+.log-detail-row > :not(.log-detail-label) { min-width: 0; overflow-wrap: anywhere; }
 .log-detail-label {
   font-size: 12px; font-weight: 600; color: var(--abchat-text-muted);
   text-transform: uppercase; letter-spacing: 0.05em; flex-shrink: 0;

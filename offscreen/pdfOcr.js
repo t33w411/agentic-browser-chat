@@ -20,6 +20,11 @@
 (function () {
   var globalScopeForPdfOcr = globalThis;
   var nsForPdfOcr = globalScopeForPdfOcr.ABChatOffscreen || {};
+  // The worker sends a job's PDF in pieces before the job message (shared/byteTransfer.js), since
+  // a large PDF's base64 is past the 64 MiB one message may carry. This is the document's one
+  // receiver; offscreen/agentRun.js asks for it too, and listen() gives both the same one.
+  var byteTransferForPdfOcr = (globalScopeForPdfOcr.ABChatShared || {}).byteTransfer || null;
+  var byteReceiverForPdfOcr = byteTransferForPdfOcr ? byteTransferForPdfOcr.listen('offscreen', chrome.runtime.onMessage) : null;
 
   var PDF_OCR_ENDPOINT_FOR_PDF_OCR = 'https://openrouter.ai/api/v1/chat/completions';
   // The whole-document engine's model never sees a question; it exists only because the
@@ -804,7 +809,9 @@
       jobId: jobIdForPdfOcr,
       tabId: typeof messageForPdfOcr.tabId === 'number' ? messageForPdfOcr.tabId : null,
       pages: messageForPdfOcr.pages || [],
-      pdfBase64: messageForPdfOcr.pdfBase64 || '',
+      pdfBase64: messageForPdfOcr.pdfBase64
+        || (messageForPdfOcr.pdfTransferId && byteReceiverForPdfOcr ? byteReceiverForPdfOcr.take(messageForPdfOcr.pdfTransferId) : '')
+        || '',
       fileName: messageForPdfOcr.fileName || 'document.pdf',
       apiKey: messageForPdfOcr.apiKey || '',
       contentHash: String(messageForPdfOcr.contentHash || ''),

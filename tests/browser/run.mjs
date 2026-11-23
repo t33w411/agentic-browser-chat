@@ -20,7 +20,7 @@ const onlyArg = argv.find((a) => a.startsWith('--only='));
 const only = onlyArg ? onlyArg.slice('--only='.length).split(',').filter(Boolean) : null;
 
 const PAGE_SUITES = ['scan-basics', 'field-variants', 'replay', 'dashboard', 'hidden-content', 'large-pages', 'flattener', 'perf'];
-const EXTENSION_SUITES = ['feed', 'reload', 'staleCopies', 'qa', 'panel', 'applyAll', 'apiLogs', 'models', 'panelSize', 'tabRow', 'narrowLayout', 'composer', 'sidebarSync', 'picker', 'generatedFiles', 'fileView'];
+const EXTENSION_SUITES = ['feed', 'reload', 'staleCopies', 'qa', 'panel', 'applyAll', 'apiLogs', 'models', 'priceFilter', 'panelSize', 'tabRow', 'narrowLayout', 'composer', 'sidebarSync', 'picker', 'generatedFiles', 'fileView', 'pageView', 'attachedPdf', 'largeFiles', 'observe', 'noteEditor'];
 const wanted = (name) => !only || only.includes(name);
 
 const results = [];
@@ -104,6 +104,7 @@ async function runExtensionSuites() {
   const urls = {
     feed: 'http://127.0.0.1:' + server.port + '/feed.html',
     qa: 'http://127.0.0.1:' + server.port + '/qa.html',
+    observe: 'http://127.0.0.1:' + server.port + '/observe.html',
     feedOtherOrigin: 'http://localhost:' + server.port + '/feed.html'
   };
   try {

@@ -35,6 +35,7 @@
     "shared/storage.js",
     "lib/flexsearch.min.js",
     "shared/panelDataRepo.js",
+    "shared/byteTransfer.js",
     "shared/search.js",
     "utils/dom.js",
     "utils/clipboard.js",
@@ -56,6 +57,7 @@
     "panel/panelComposerCopy.js",
     "panel/panelPickerSelection.js",
     "panel/panelChipIdentity.js",
+    "panel/panelReasoningEffort.js",
     "panel/panelSpeechChunk.js",
     "panel/panelGeneratedFiles.js",
     "agent/apiLogger.js",
@@ -67,6 +69,8 @@
     "agent/documentGeneration.js",
     "agent/cdpClient.js",
     "agent/embeddedRegions.js",
+    "agent/observeRegions.js",
+    "agent/pageViewRules.js",
     "agent/toolExec.js",
     "agent/contextBuilder.js",
     "agent/client.js",
@@ -85,6 +89,7 @@
     "tools/contentSelector.js",
     "tools/pageLayoutRules.js",
     "tools/pageLayout.js",
+    "tools/pageView.js",
     "content/main.js"
   ];
 

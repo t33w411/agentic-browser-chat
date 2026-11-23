@@ -995,7 +995,8 @@
       if (kidForPieces.nodeType === Node.TEXT_NODE) {
         piecesForCut[piecesForCut.length - 1] += kidForPieces.nodeValue || "";
       } else if (kidForPieces.nodeType === Node.COMMENT_NODE) {
-        piecesForCut.push(kidForPieces, "");
+        // A text-only note says nothing once the child holding it is text as well.
+        if (!textOnlyNotesForFlattenedContent.has(kidForPieces)) piecesForCut.push(kidForPieces, "");
       } else if (kidForPieces.nodeType === Node.ELEMENT_NODE) {
         piecesForCut[piecesForCut.length - 1] += " ";
         collectCutPiecesForFlattenedContent(kidForPieces, piecesForCut);
@@ -1108,9 +1109,20 @@
   // Any other child (a table, list or quote among paragraphs) stays whole, and so does a child
   // holding a <pre>, whose whitespace would be lost as text. Cut text and whole children draw on
   // one budget, and the children after it runs out are dropped behind an "N items omitted" comment.
+  // Each run of children cut to text opens with a note saying how many follow as text only. Without
+  // it the cut was silent: in a 60-row table, rows 46 to 55 came out as bare text between rows that
+  // kept their links and buttons, and read as rows that have none.
   // Sync with: truncateOverloadedChildrenForFetch in agent/toolExec.js
   const MIDDLE_TEXT_BUDGET_FOR_FLATTENED_CONTENT = 20000;
   const MIN_REPEATS_TO_SHORTEN_FOR_FLATTENED_CONTENT = 30;
+  const textOnlyNotesForFlattenedContent = new WeakSet();
+
+  // Sync with: textOnlyNoteTextForFetch in agent/toolExec.js
+  function textOnlyNoteTextForFlattenedContent(countForNote) {
+    return countForNote === 1
+      ? " the next item is shown as text only, without its links, images or controls "
+      : " the next " + countForNote + " items are shown as text only, without their links, images or controls ";
+  }
   function truncateOverloadedChildrenForFlattenedContent(rootNodeForFlattenedContent) {
     if (!rootNodeForFlattenedContent || !rootNodeForFlattenedContent.querySelectorAll || !document || !document.createComment) {
       return;
@@ -1139,6 +1151,10 @@
 
       let budgetUsedForFlattenedContent = 0;
       const omittedForFlattenedContent = [];
+      // Runs of children cut to text, each { first, count }. A whole child, a kept paragraph or
+      // heading, or the budget running out ends a run; a child removed for having no text does not.
+      const textOnlyRunsForFlattenedContent = [];
+      let currentRunForFlattenedContent = null;
 
       for (
         let indexForMiddle = 45;
@@ -1147,10 +1163,12 @@
       ) {
         const childForFlattenedContent = childrenForFlattenedContent[indexForMiddle];
         if (isProtectedChildForFlattenedContent(childForFlattenedContent)) {
+          currentRunForFlattenedContent = null;
           continue;
         }
         if (budgetUsedForFlattenedContent >= MIDDLE_TEXT_BUDGET_FOR_FLATTENED_CONTENT) {
           omittedForFlattenedContent.push(childForFlattenedContent);
+          currentRunForFlattenedContent = null;
           continue;
         }
         const isRepeatForFlattenedContent =
@@ -1160,9 +1178,19 @@
           !childForFlattenedContent.querySelector("pre");
         if (!isRepeatForFlattenedContent) {
           budgetUsedForFlattenedContent += childForFlattenedContent.outerHTML.replace(/\s+/g, " ").length;
+          currentRunForFlattenedContent = null;
           continue;
         }
-        budgetUsedForFlattenedContent += cutToTextForFlattenedContent(childForFlattenedContent);
+        const keptCharsForFlattenedContent = cutToTextForFlattenedContent(childForFlattenedContent);
+        budgetUsedForFlattenedContent += keptCharsForFlattenedContent;
+        if (!keptCharsForFlattenedContent) {
+          continue;
+        }
+        if (!currentRunForFlattenedContent) {
+          currentRunForFlattenedContent = { first: childForFlattenedContent, count: 0 };
+          textOnlyRunsForFlattenedContent.push(currentRunForFlattenedContent);
+        }
+        currentRunForFlattenedContent.count += 1;
       }
 
       if (omittedForFlattenedContent.length) {
@@ -1183,6 +1211,14 @@
           childForFlattenedContent.remove();
         });
       }
+
+      // Added after the omitted note above, which takes every comment among this parent's children
+      // for a count to merge.
+      textOnlyRunsForFlattenedContent.forEach((runForNote) => {
+        const noteForRun = document.createComment(textOnlyNoteTextForFlattenedContent(runForNote.count));
+        textOnlyNotesForFlattenedContent.add(noteForRun);
+        elForFlattenedContent.insertBefore(noteForRun, runForNote.first);
+      });
     });
   }
 

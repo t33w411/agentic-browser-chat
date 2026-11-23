@@ -484,6 +484,15 @@
     const CLIP_EXCERPT_LENGTH_FOR_PANEL_RUNTIME = 500;
     var clipRetentionDaysForPanelRuntime = DEFAULT_CLIP_RETENTION_DAYS_FOR_PANEL_RUNTIME;
     var filterForcedTaskIdsForPanelRuntime = new Set();
+    // The active chat's reasoning effort, staged for the next send like the model in the picker:
+    // '' for the model's default. Loaded from the chat's lastReasoningEffort on a chat switch,
+    // written back to it at send (panel/panelReasoningEffort.js has the rules).
+    var composerReasoningEffortForPanelRuntime = '';
+    // The active chat's stored level as this tab last saw it. A cross-tab refresh applies the stored
+    // level only when it differs from this, so a level picked here and not sent yet survives an
+    // unrelated refresh of the chat.
+    var storedReasoningEffortSeenForPanelRuntime = '';
+    var effortRowResizeObserverForPanelRuntime = null;
     var searchForcedQuizIdsForPanelRuntime = new Set();
     CHAT_DATA.forEach(function(srcForStore) {
       const createdAtForStore = typeof srcForStore.createdAt === 'string' ? srcForStore.createdAt : '';
@@ -495,6 +504,7 @@
         isPinned:  Boolean(srcForStore.isPinned),
         hasAttachments: Boolean(srcForStore.hasAttachments),
         lastModel: typeof srcForStore.lastModel === 'string' ? srcForStore.lastModel : '',
+        lastReasoningEffort: typeof srcForStore.lastReasoningEffort === 'string' ? srcForStore.lastReasoningEffort : '',
         compactionSummary: typeof srcForStore.compactionSummary === 'string' ? srcForStore.compactionSummary : '',
         compactedThroughMessageId: srcForStore.compactedThroughMessageId != null ? srcForStore.compactedThroughMessageId : null,
         compactionUpdatedAt: typeof srcForStore.compactionUpdatedAt === 'string' ? srcForStore.compactionUpdatedAt : '',
@@ -578,6 +588,7 @@
         systemNotice: Boolean(safeMessageForPanelRuntime.systemNotice),
         displayOnly: Boolean(safeMessageForPanelRuntime.displayOnly),
         research: safeMessageForPanelRuntime.research === true,
+        reasoningEffort: typeof safeMessageForPanelRuntime.reasoningEffort === 'string' ? safeMessageForPanelRuntime.reasoningEffort : '',
         createdAt: typeof safeMessageForPanelRuntime.createdAt === 'string' ? safeMessageForPanelRuntime.createdAt : '',
         _persistedToDb: safeMessageForPanelRuntime._persistedToDb === false ? false : true
       };
@@ -652,6 +663,7 @@
         createdAt: createdAtForPanelRuntime,
         updatedAt: updatedAtForPanelRuntime,
         lastModel: typeof safeChatForPanelRuntime.lastModel === 'string' ? safeChatForPanelRuntime.lastModel : '',
+        lastReasoningEffort: typeof safeChatForPanelRuntime.lastReasoningEffort === 'string' ? safeChatForPanelRuntime.lastReasoningEffort : '',
         compactionSummary: typeof safeChatForPanelRuntime.compactionSummary === 'string' ? safeChatForPanelRuntime.compactionSummary : '',
         compactedThroughMessageId: safeChatForPanelRuntime.compactedThroughMessageId != null
           ? safeChatForPanelRuntime.compactedThroughMessageId
@@ -4534,7 +4546,7 @@
     // instead of closing the dropdown.
     const OPEN_DROPDOWN_SELECTOR_FOR_PANEL_RUNTIME =
       '.ci-dropdown.open, .ni-dropdown.open, #attach-picker.open, ' +
-      '#model-picker-dropdown.open, #new-menu-dropdown.open';
+      '#model-picker-dropdown.open, #new-menu-dropdown.open, #effort-menu.open';
 
     function closeAllDropdownsForPanelRuntime(evtForCloseDropdowns) {
       root.querySelectorAll('.ci-dropdown.open').forEach(function(d) {
@@ -4542,6 +4554,7 @@
         d.closest('.chat-item')?.classList.remove('ci-dropdown-open');
       });
       closeAttachPicker();
+      closeReasoningEffortMenuForPanelRuntime();
       const modelDropdown = root.getElementById('model-picker-dropdown');
       const modelBtn = root.getElementById('model-picker-btn');
       const pathForCloseDropdowns = (evtForCloseDropdowns && typeof evtForCloseDropdowns.composedPath === 'function')
@@ -5637,6 +5650,11 @@
         || (chatModelSelectForFork && chatModelSelectForFork.value)
         || loadedGlobalDefaultModelForPanelRuntime
         || DEFAULT_MODEL_FOR_PANEL_RUNTIME;
+      // The level goes with the model it was chosen for: the chat's saved pair, or the composer's
+      // when the chat has never sent.
+      const forkReasoningEffortForPanelRuntime = activeChatForPanelRuntime.lastModel
+        ? (activeChatForPanelRuntime.lastReasoningEffort || '')
+        : composerReasoningEffortForPanelRuntime;
       const panelDataRepoForPanelRuntime = getPanelDataRepoForPanelRuntime();
 
       if (panelDataRepoForPanelRuntime && typeof panelDataRepoForPanelRuntime.createChat === 'function' && typeof panelDataRepoForPanelRuntime.createMessage === 'function') {
@@ -5646,7 +5664,8 @@
             summary: getChatSummaryFromMessagesForPanelRuntime(forkMessagesForPanelRuntime),
             type: activeChatForPanelRuntime.type === 'quickq' ? 'quickq' : 'chat',
             isPinned: false,
-            lastModel: forkModelForPanelRuntime
+            lastModel: forkModelForPanelRuntime,
+            lastReasoningEffort: forkReasoningEffortForPanelRuntime
           });
           for (let messageIndexForPanelRuntime = 0; messageIndexForPanelRuntime < forkMessagesForPanelRuntime.length; messageIndexForPanelRuntime++) {
             await panelDataRepoForPanelRuntime.createMessage(createdChatForPanelRuntime.id, forkMessagesForPanelRuntime[messageIndexForPanelRuntime], {
@@ -5664,7 +5683,8 @@
       }
 
       const fallbackChatIdForPanelRuntime = await createNewChatForPanelRuntime(forkTitleForPanelRuntime, {
-        lastModel: forkModelForPanelRuntime
+        lastModel: forkModelForPanelRuntime,
+        lastReasoningEffort: forkReasoningEffortForPanelRuntime
       });
       CHAT_STORE_FOR_PANEL_RUNTIME[fallbackChatIdForPanelRuntime].messages = forkMessagesForPanelRuntime;
       CHAT_STORE_FOR_PANEL_RUNTIME[fallbackChatIdForPanelRuntime].summary = getChatSummaryFromMessagesForPanelRuntime(forkMessagesForPanelRuntime);
@@ -5865,6 +5885,11 @@
         chatModelSelectForNew.value = loadedGlobalDefaultModelForPanelRuntime;
         syncModelPickerLabelForPanelRuntime();
       }
+      // A new chat starts at the model's default level. Nothing carries over from the last chat, so
+      // a raised level costs that one chat and not every chat after it.
+      composerReasoningEffortForPanelRuntime = '';
+      storedReasoningEffortSeenForPanelRuntime = '';
+      syncReasoningEffortControlForPanelRuntime();
     }
 
     function usePrompt(btn) {
@@ -5898,6 +5923,12 @@
         el.classList.toggle('active', Number(el.dataset.chatId) === id);
       });
       const chatForSelect = CHAT_STORE_FOR_PANEL_RUNTIME[id];
+      // The chat's reasoning effort, staged for the next send like its model. Set before the model
+      // below, whose label sync redraws the effort control.
+      composerReasoningEffortForPanelRuntime = (chatForSelect && typeof chatForSelect.lastReasoningEffort === 'string')
+        ? chatForSelect.lastReasoningEffort
+        : '';
+      storedReasoningEffortSeenForPanelRuntime = composerReasoningEffortForPanelRuntime;
       const chatModelSelect = root.getElementById('chat-model-select');
       if (chatModelSelect) {
         const lastModelForChat = chatForSelect && chatForSelect.lastModel;
@@ -5997,10 +6028,19 @@
     let reasoningFilterActiveForPanelRuntime = false;
     // Tri-state vision filter: 'all' -> 'vision' (image-input only) -> 'novision' (text/tools only).
     let visionFilterStateForPanelRuntime = 'all';
-    // Independent per-axis price caps in USD per 1M tokens; null means no cap on that axis. A row
-    // with an unknown cost on a capped axis is hidden, since the cap cannot be honored for it.
-    let maxInputCostPerMillionForModelPicker = null;
-    let maxOutputCostPerMillionForModelPicker = null;
+    // A price range per axis in USD per 1M tokens, both ends inclusive; null leaves that end open.
+    // A row with an unknown cost on an axis with either end set is hidden, since the range cannot be
+    // checked for it.
+    const priceRangeForModelPicker = { input: { min: null, max: null }, output: { min: null, max: null } };
+    const PRICE_RANGE_FIELD_IDS_FOR_MODEL_PICKER = {
+      input: { min: 'mp-min-input-cost', max: 'mp-max-input-cost' },
+      output: { min: 'mp-min-output-cost', max: 'mp-max-output-cost' }
+    };
+    // Costs are per-token prices times a million, so some carry float error (1.425 arrives as
+    // 1.4249999999999998). Comparing within this slack keeps a typed bound equal to the listed price.
+    const PRICE_RANGE_SLACK_FOR_MODEL_PICKER = 1e-9;
+    // The dropdown keeps this far inside the panel's edges when it is fitted.
+    const MODEL_PICKER_PANEL_MARGIN_PX_FOR_PANEL_RUNTIME = 8;
 
     function toggleModelPickerForPanelRuntime() {
       const wasOpen = preclickOpenStateForPanelRuntime;
@@ -6020,12 +6060,7 @@
         }
         visionFilterStateForPanelRuntime = 'all';
         renderVisionFilterChipForPanelRuntime();
-        maxInputCostPerMillionForModelPicker = null;
-        maxOutputCostPerMillionForModelPicker = null;
-        const maxInputCostFieldForOpen = root.getElementById('mp-max-input-cost');
-        if (maxInputCostFieldForOpen) maxInputCostFieldForOpen.value = '';
-        const maxOutputCostFieldForOpen = root.getElementById('mp-max-output-cost');
-        if (maxOutputCostFieldForOpen) maxOutputCostFieldForOpen.value = '';
+        resetPriceRangeForModelPickerForPanelRuntime();
         const priceRowForOpen = root.getElementById('mp-price-row');
         if (priceRowForOpen) priceRowForOpen.classList.add('hidden');
         const priceChipForOpen = root.getElementById('mp-price-filter');
@@ -6039,11 +6074,42 @@
           filterModelPickerForPanelRuntime('');
           setTimeout(function () { try { searchForOpen.focus(); } catch (e) {} }, 0);
         }
+        fitModelPickerDropdownToPanelForPanelRuntime();
+      }
+    }
+
+    // The dropdown is as wide as its longest model name, about 440px with OpenRouter's list, and
+    // opens from the picker button's left edge, about 56px into the panel. At a 300px panel it ran
+    // 190px past the panel's right edge, out of view along with the price row's clear button. This
+    // caps it at the panel's width and moves it left by as much as it would overflow. Run when the
+    // dropdown opens, when its content changes width (the list rebuilt, the price row shown or
+    // hidden) and when the window resizes, not on every filter pass, so typing a search does not
+    // slide it sideways. Rows beyond the cap end in an ellipsis.
+    function fitModelPickerDropdownToPanelForPanelRuntime() {
+      const dropdownForFit = root.getElementById('model-picker-dropdown');
+      const panelForFit = root.querySelector('.panel');
+      if (!dropdownForFit || !panelForFit) return;
+      dropdownForFit.style.left = '';
+      dropdownForFit.style.maxWidth = '';
+      if (!dropdownForFit.classList.contains('open')) return;
+      const panelRectForFit = panelForFit.getBoundingClientRect();
+      const dropRectForFit = dropdownForFit.getBoundingClientRect();
+      if (!panelRectForFit.width || !dropRectForFit.width) return;
+      const marginForFit = MODEL_PICKER_PANEL_MARGIN_PX_FOR_PANEL_RUNTIME;
+      const maxWidthForFit = Math.max(0, Math.floor(panelRectForFit.width - marginForFit * 2));
+      if (dropRectForFit.width > maxWidthForFit) dropdownForFit.style.maxWidth = maxWidthForFit + 'px';
+      const widthForFit = Math.min(dropRectForFit.width, maxWidthForFit);
+      const overflowForFit = dropRectForFit.left + widthForFit - (panelRectForFit.right - marginForFit);
+      if (overflowForFit > 0) {
+        const roomLeftForFit = Math.max(0, dropRectForFit.left - (panelRectForFit.left + marginForFit));
+        dropdownForFit.style.left = -Math.ceil(Math.min(overflowForFit, roomLeftForFit)) + 'px';
       }
     }
 
     function syncModelPickerLabelForPanelRuntime() {
       syncFreeModelNoticeForPanelRuntime();
+      // Every path that changes the chat model ends here, so the effort control follows the model.
+      syncReasoningEffortControlForPanelRuntime();
       const chatSelect = root.getElementById('chat-model-select');
       const label = root.getElementById('model-picker-label');
       if (!chatSelect || !label) return;
@@ -6059,6 +6125,150 @@
           item.setAttribute('aria-selected', item.dataset.modelId === currentModelId ? 'true' : 'false');
         });
       }
+    }
+
+    /* ============================================================
+      REASONING EFFORT
+    ============================================================ */
+    // Read per call, never captured: a re-injection replaces the rules file, and a copy held from
+    // before it would be stale.
+    function getReasoningEffortRulesForPanelRuntime() {
+      const nsForEffortRules = globalThis.ABChatContent || {};
+      return nsForEffortRules.reasoningEffort || null;
+    }
+
+    // The mapped model from the loaded list, or null when it is not there (the list may still be
+    // loading). The rules keep a chat's level for an unknown model rather than dropping it.
+    function findLoadedChatModelForPanelRuntime(modelIdForFind) {
+      if (!modelIdForFind) return null;
+      return loadedChatModelsForPanelRuntime.find(function (mForFind) { return mForFind.id === modelIdForFind; }) || null;
+    }
+
+    // Redraws the control for the chat model and the staged level. Hidden when the model offers no
+    // choice, which includes a model not in the loaded list. The icon is a brain, struck through for
+    // Off; the level's word beside it shows when the row has room (effort-wide).
+    function syncReasoningEffortControlForPanelRuntime() {
+      const wrapForEffortSync = root.getElementById('effort-wrap');
+      const btnForEffortSync = root.getElementById('effort-btn');
+      const iconSlotForEffortSync = root.getElementById('effort-icon-slot');
+      const labelForEffortSync = root.getElementById('effort-label');
+      if (!wrapForEffortSync || !btnForEffortSync || !iconSlotForEffortSync || !labelForEffortSync) return;
+      const rulesForEffortSync = getReasoningEffortRulesForPanelRuntime();
+      const chatSelectForEffortSync = root.getElementById('chat-model-select');
+      const modelForEffortSync = chatSelectForEffortSync ? findLoadedChatModelForPanelRuntime(chatSelectForEffortSync.value) : null;
+      const displayForEffortSync = rulesForEffortSync
+        ? rulesForEffortSync.display(modelForEffortSync, composerReasoningEffortForPanelRuntime)
+        : null;
+      if (!displayForEffortSync || !displayForEffortSync.show) {
+        wrapForEffortSync.classList.add('hidden');
+        closeReasoningEffortMenuForPanelRuntime();
+        return;
+      }
+      wrapForEffortSync.classList.remove('hidden');
+      const iconKeyForEffortSync = displayForEffortSync.off ? 'brain-off' : 'brain';
+      if (iconSlotForEffortSync.dataset.icon !== iconKeyForEffortSync) {
+        iconSlotForEffortSync.innerHTML = (displayForEffortSync.off ? ic.brainOff14 : ic.brain14) || '';
+        iconSlotForEffortSync.dataset.icon = iconKeyForEffortSync;
+      }
+      labelForEffortSync.textContent = displayForEffortSync.shortLabel;
+      btnForEffortSync.classList.toggle('is-changed', displayForEffortSync.changed);
+      btnForEffortSync.title = displayForEffortSync.title;
+      btnForEffortSync.setAttribute('aria-label', displayForEffortSync.title);
+      const menuForEffortSync = root.getElementById('effort-menu');
+      if (menuForEffortSync && menuForEffortSync.classList.contains('open')) renderReasoningEffortMenuForPanelRuntime();
+    }
+
+    function renderReasoningEffortMenuForPanelRuntime() {
+      const itemsForEffortMenu = root.getElementById('effort-menu-items');
+      if (!itemsForEffortMenu) return;
+      const rulesForEffortMenu = getReasoningEffortRulesForPanelRuntime();
+      const chatSelectForEffortMenu = root.getElementById('chat-model-select');
+      const modelForEffortMenu = chatSelectForEffortMenu ? findLoadedChatModelForPanelRuntime(chatSelectForEffortMenu.value) : null;
+      const rowsForEffortMenu = rulesForEffortMenu
+        ? rulesForEffortMenu.menuRows(modelForEffortMenu, composerReasoningEffortForPanelRuntime)
+        : [];
+      itemsForEffortMenu.innerHTML = rowsForEffortMenu.map(function (rowForEffortMenu) {
+        return '<button type="button" class="effort-item" role="menuitemradio" aria-checked="' + (rowForEffortMenu.checked ? 'true' : 'false')
+          + '" data-action="select-reasoning-effort" data-effort="' + escapeHtmlForPanelRuntime(rowForEffortMenu.value) + '">'
+          + '<span class="effort-item-check" aria-hidden="true">' + (ic.check14 || '') + '</span>'
+          + '<span class="effort-item-label">' + escapeHtmlForPanelRuntime(rowForEffortMenu.label) + '</span>'
+          + (rowForEffortMenu.isDefault && rowForEffortMenu.value === '' && rowForEffortMenu.label !== 'Default'
+            ? '<span class="effort-item-default">default</span>'
+            : '')
+          + '</button>';
+      }).join('');
+    }
+
+    function toggleReasoningEffortMenuForPanelRuntime() {
+      const wasOpenForEffortMenu = preclickOpenStateForPanelRuntime;
+      preclickOpenStateForPanelRuntime = null;
+      // closeAllDropdownsForPanelRuntime already ran via the root capture handler
+      if (wasOpenForEffortMenu) return;
+      const menuForEffortToggle = root.getElementById('effort-menu');
+      const btnForEffortToggle = root.getElementById('effort-btn');
+      if (!menuForEffortToggle || !btnForEffortToggle) return;
+      renderReasoningEffortMenuForPanelRuntime();
+      menuForEffortToggle.classList.add('open');
+      btnForEffortToggle.classList.add('open');
+      btnForEffortToggle.setAttribute('aria-expanded', 'true');
+    }
+
+    function closeReasoningEffortMenuForPanelRuntime() {
+      const menuForEffortClose = root.getElementById('effort-menu');
+      const btnForEffortClose = root.getElementById('effort-btn');
+      if (menuForEffortClose) menuForEffortClose.classList.remove('open');
+      if (btnForEffortClose) {
+        btnForEffortClose.classList.remove('open');
+        btnForEffortClose.setAttribute('aria-expanded', 'false');
+      }
+    }
+
+    // A pick from the menu. Picking the model's default level stores '', so nothing is sent.
+    function selectReasoningEffortForPanelRuntime(pickedEffortForSelect) {
+      const rulesForEffortSelect = getReasoningEffortRulesForPanelRuntime();
+      if (!rulesForEffortSelect) return;
+      const chatSelectForEffortSelect = root.getElementById('chat-model-select');
+      const modelForEffortSelect = chatSelectForEffortSelect ? findLoadedChatModelForPanelRuntime(chatSelectForEffortSelect.value) : null;
+      composerReasoningEffortForPanelRuntime = rulesForEffortSelect.choose(modelForEffortSelect, pickedEffortForSelect);
+      closeReasoningEffortMenuForPanelRuntime();
+      syncReasoningEffortControlForPanelRuntime();
+      // Back to the message box, as a model pick and the Deep research switch do, so the user can
+      // keep typing.
+      const taForEffortPick = root.querySelector('.chat-textarea');
+      if (taForEffortPick && !taForEffortPick.disabled) taForEffortPick.focus();
+    }
+
+    // Mirrors a level another tab saved for the active chat, as the model sync beside each call does
+    // for the model. Only a change in the stored value is applied.
+    function applyStoredReasoningEffortForPanelRuntime(chatForStoredEffort) {
+      if (!chatForStoredEffort) return;
+      const storedForApplyEffort = typeof chatForStoredEffort.lastReasoningEffort === 'string' ? chatForStoredEffort.lastReasoningEffort : '';
+      if (storedForApplyEffort === storedReasoningEffortSeenForPanelRuntime) return;
+      storedReasoningEffortSeenForPanelRuntime = storedForApplyEffort;
+      composerReasoningEffortForPanelRuntime = storedForApplyEffort;
+      syncReasoningEffortControlForPanelRuntime();
+    }
+
+    // The row width at which the model picker keeps its full 150px beside the widest labelled
+    // button: 78px for the mic and send group, 28 + 6 for the + button, 150 + 6 for the picker, and
+    // about 80 for the button with "Minimal" in it, with room to spare.
+    const REASONING_EFFORT_LABEL_MIN_ROW_PX_FOR_PANEL_RUNTIME = 360;
+
+    // Sets effort-wide on the composer row from its measured width, so the label follows a panel
+    // resize, a mode change and the sidebar alike. Disconnected in teardownForPanelRuntime.
+    function bindReasoningEffortRowWidthForPanelRuntime() {
+      const rowForEffortWidth = root.querySelector('.chat-input-area .input-bottom');
+      if (!rowForEffortWidth || typeof ResizeObserver !== 'function') return;
+      const applyEffortRowWidthForPanelRuntime = function () {
+        const widthForEffortRow = rowForEffortWidth.clientWidth;
+        // 0 while the chat view is hidden. Keep the last state until it has a width again.
+        if (!widthForEffortRow) return;
+        rowForEffortWidth.classList.toggle('effort-wide', widthForEffortRow >= REASONING_EFFORT_LABEL_MIN_ROW_PX_FOR_PANEL_RUNTIME);
+      };
+      if (effortRowResizeObserverForPanelRuntime) effortRowResizeObserverForPanelRuntime.disconnect();
+      effortRowResizeObserverForPanelRuntime = new ResizeObserver(applyEffortRowWidthForPanelRuntime);
+      effortRowResizeObserverForPanelRuntime.observe(rowForEffortWidth);
+      applyEffortRowWidthForPanelRuntime();
     }
 
     function formatCostPerMillionForPanelRuntime(costForCostTooltip) {
@@ -6085,11 +6295,15 @@
         linesForHoverTooltip.push('Context: ' + formatTokenAmountForPanelRuntime(contextLenForHoverTooltip, false));
       }
       if (modelForHoverTooltip && modelForHoverTooltip.canReason) {
+        // A listing that does not say reasoning is on is not taken to mean it is off: Claude Haiku
+        // 5.5 is listed that way and thinks with nothing sent. So no default is claimed for it, and
+        // the default level is named only for a model listed as reasoning by default.
         const reasoningStateForHoverTooltip = modelForHoverTooltip.reasoningMandatory
           ? 'always on'
-          : (modelForHoverTooltip.reasoningDefaultOn ? 'on by default' : 'off by default');
-        const reasoningEffortForHoverTooltip = modelForHoverTooltip.reasoningDefaultEffort
-          ? ' (' + modelForHoverTooltip.reasoningDefaultEffort + ')'
+          : (modelForHoverTooltip.reasoningDefaultOn ? 'on by default' : 'supported');
+        const rulesForHoverTooltip = getReasoningEffortRulesForPanelRuntime();
+        const reasoningEffortForHoverTooltip = (modelForHoverTooltip.reasoningDefaultOn && modelForHoverTooltip.reasoningDefaultEffort)
+          ? ' (' + (rulesForHoverTooltip ? rulesForHoverTooltip.label(modelForHoverTooltip.reasoningDefaultEffort) : modelForHoverTooltip.reasoningDefaultEffort) + ')'
           : '';
         linesForHoverTooltip.push('Reasoning: ' + reasoningStateForHoverTooltip + reasoningEffortForHoverTooltip);
       }
@@ -6113,6 +6327,7 @@
         group.setAttribute('role', 'group');
         group.setAttribute('aria-label', groupLabel.textContent);
         group.appendChild(groupLabel);
+        const rulesForReasoningMark = getReasoningEffortRulesForPanelRuntime();
         models.forEach(function (m) {
           const btn = document.createElement('button');
           btn.className = 'mp-item';
@@ -6124,21 +6339,27 @@
           if (m.id === effectiveSelected) btn.classList.add('active');
           btn.dataset.action = 'select-model';
           btn.dataset.modelId = m.id;
-          btn.dataset.reasoningDefaultOn = m.reasoningDefaultOn ? '1' : '0';
+          // A model that can be made to reason here: listed as reasoning by default, or listing a
+          // level the effort control can send. The mark and the Reasoning filter both use it.
+          const reasonsForItem = rulesForReasoningMark ? rulesForReasoningMark.reasons(m) : Boolean(m.reasoningDefaultOn);
+          btn.dataset.reasons = reasonsForItem ? '1' : '0';
           const noVisionForItem = m.supportsVision === false;
           btn.dataset.supportsVision = noVisionForItem ? '0' : '1';
-          const promptCostForItem = Number(m.promptCostPerMillion);
-          if (Number.isFinite(promptCostForItem)) btn.dataset.promptCost = String(promptCostForItem);
-          const completionCostForItem = Number(m.completionCostPerMillion);
-          if (Number.isFinite(completionCostForItem)) btn.dataset.completionCost = String(completionCostForItem);
+          // Only a known price goes on the row, so the price filter hides the rest when it has a
+          // bound. Unknown arrives as null (Number(null) is 0, which would read as free) or as
+          // OpenRouter's -1 per token for routers such as Auto Router, which would pass any maximum.
+          const promptCostForItem = m.promptCostPerMillion === null ? NaN : Number(m.promptCostPerMillion);
+          if (Number.isFinite(promptCostForItem) && promptCostForItem >= 0) btn.dataset.promptCost = String(promptCostForItem);
+          const completionCostForItem = m.completionCostPerMillion === null ? NaN : Number(m.completionCostPerMillion);
+          if (Number.isFinite(completionCostForItem) && completionCostForItem >= 0) btn.dataset.completionCost = String(completionCostForItem);
           const displayNameForItem = getDisplayName(m, providerKey, models);
           const namePart = escHtml(displayNameForItem);
           const tierForBtn = getModelTierForPanelRuntime(m);
           btn.dataset.searchText = (String(displayNameForItem) + ' ' + String(m.id) + ' ' + (tierForBtn ? tierForBtn.label : '') + (noVisionForItem ? ' no vision' : ' vision')).toLowerCase();
           const hoverTooltipForItem = formatModelHoverTooltipForPanelRuntime(m);
           if (hoverTooltipForItem) btn.title = hoverTooltipForItem;
-          const reasoningMarkForItem = m.reasoningDefaultOn
-            ? ' <span class="mp-reasoning-mark" title="Reasoning on by default">' + (ic.brain13 || '') + '</span>'
+          const reasoningMarkForItem = reasonsForItem
+            ? ' <span class="mp-reasoning-mark" title="Reasoning model">' + (ic.brain13 || '') + '</span>'
             : '';
           const visionMarkForItem = noVisionForItem
             ? ' <span class="mp-vision-mark novision" title="Text and tools only, no image input">' + (ic.eyeOff13 || '') + '</span>'
@@ -6152,6 +6373,7 @@
       });
       const searchInputForRebuild = root.getElementById('model-picker-search');
       filterModelPickerForPanelRuntime(searchInputForRebuild ? searchInputForRebuild.value : '');
+      fitModelPickerDropdownToPanelForPanelRuntime();
     }
 
     function filterModelPickerForPanelRuntime(rawQueryForFilter) {
@@ -6160,9 +6382,9 @@
       const queryForFilter = String(rawQueryForFilter || '').trim().toLowerCase();
       const reasoningOnlyForFilter = reasoningFilterActiveForPanelRuntime;
       const visionStateForFilter = visionFilterStateForPanelRuntime;
-      const maxInputCostForFilter = maxInputCostPerMillionForModelPicker;
-      const maxOutputCostForFilter = maxOutputCostPerMillionForModelPicker;
-      const priceCapActiveForFilter = maxInputCostForFilter !== null || maxOutputCostForFilter !== null;
+      const inputRangeForFilter = priceRangeForModelPicker.input;
+      const outputRangeForFilter = priceRangeForModelPicker.output;
+      const priceCapActiveForFilter = isPriceRangeActiveForModelPickerForPanelRuntime();
       let totalVisibleForFilter = 0;
       let totalItemsForFilter = 0;
       listForFilter.querySelectorAll('.mp-group').forEach(function (groupForFilter) {
@@ -6171,22 +6393,14 @@
         groupForFilter.querySelectorAll('.mp-item').forEach(function (itemForFilter) {
           const haystackForFilter = itemForFilter.dataset.searchText || itemForFilter.textContent.toLowerCase();
           const matchesQueryForFilter = !queryForFilter || haystackForFilter.indexOf(queryForFilter) !== -1;
-          const matchesReasoningForFilter = !reasoningOnlyForFilter || itemForFilter.dataset.reasoningDefaultOn === '1';
+          const matchesReasoningForFilter = !reasoningOnlyForFilter || itemForFilter.dataset.reasons === '1';
           const supportsVisionForFilter = itemForFilter.dataset.supportsVision !== '0';
           const matchesVisionForFilter = visionStateForFilter === 'all'
             || (visionStateForFilter === 'vision' && supportsVisionForFilter)
             || (visionStateForFilter === 'novision' && !supportsVisionForFilter);
-          let matchesPriceForFilter = true;
-          if (maxInputCostForFilter !== null) {
-            const rawInCostForFilter = itemForFilter.dataset.promptCost;
-            const inCostForFilter = (rawInCostForFilter === undefined || rawInCostForFilter === '') ? NaN : Number(rawInCostForFilter);
-            matchesPriceForFilter = Number.isFinite(inCostForFilter) && inCostForFilter <= maxInputCostForFilter;
-          }
-          if (matchesPriceForFilter && maxOutputCostForFilter !== null) {
-            const rawOutCostForFilter = itemForFilter.dataset.completionCost;
-            const outCostForFilter = (rawOutCostForFilter === undefined || rawOutCostForFilter === '') ? NaN : Number(rawOutCostForFilter);
-            matchesPriceForFilter = Number.isFinite(outCostForFilter) && outCostForFilter <= maxOutputCostForFilter;
-          }
+          const matchesPriceForFilter = !priceCapActiveForFilter || (
+            costWithinPriceRangeForModelPickerForPanelRuntime(itemForFilter.dataset.promptCost, inputRangeForFilter)
+            && costWithinPriceRangeForModelPickerForPanelRuntime(itemForFilter.dataset.completionCost, outputRangeForFilter));
           const matchesForFilter = matchesQueryForFilter && matchesReasoningForFilter && matchesVisionForFilter && matchesPriceForFilter;
           itemForFilter.style.display = matchesForFilter ? '' : 'none';
           if (matchesForFilter) visibleInGroupForFilter++;
@@ -6408,17 +6622,66 @@
       filterModelPickerForPanelRuntime(searchForVisionFilter ? searchForVisionFilter.value : '');
     }
 
-    // The Price chip goes accent whenever a cap is set, matching the reasoning/vision chips'
-    // "a filter is narrowing the list" meaning, so a collapsed-but-active price filter stays visible.
+    function isPriceRangeActiveForModelPickerForPanelRuntime() {
+      return ['input', 'output'].some(function (axisForActive) {
+        const rangeForActive = priceRangeForModelPicker[axisForActive];
+        return rangeForActive.min !== null || rangeForActive.max !== null;
+      });
+    }
+
+    // True when a row's cost (its data-prompt-cost or data-completion-cost string) lies within the
+    // range, ends included. An axis with neither end set passes every row, unknown cost included.
+    function costWithinPriceRangeForModelPickerForPanelRuntime(rawCostForRange, rangeForRange) {
+      if (rangeForRange.min === null && rangeForRange.max === null) return true;
+      const costForRange = (rawCostForRange === undefined || rawCostForRange === '') ? NaN : Number(rawCostForRange);
+      if (!Number.isFinite(costForRange)) return false;
+      if (rangeForRange.min !== null && costForRange < rangeForRange.min - PRICE_RANGE_SLACK_FOR_MODEL_PICKER) return false;
+      if (rangeForRange.max !== null && costForRange > rangeForRange.max + PRICE_RANGE_SLACK_FOR_MODEL_PICKER) return false;
+      return true;
+    }
+
+    // The Price chip goes accent whenever either end of either range is set, matching the
+    // reasoning/vision chips' "a filter is narrowing the list" meaning, so a collapsed-but-active
+    // price filter stays visible.
     function syncPriceFilterChipActiveForPanelRuntime() {
       const chipForActive = root.getElementById('mp-price-filter');
       if (!chipForActive) return;
-      const activeForChip = maxInputCostPerMillionForModelPicker !== null || maxOutputCostPerMillionForModelPicker !== null;
-      chipForActive.classList.toggle('active', activeForChip);
+      chipForActive.classList.toggle('active', isPriceRangeActiveForModelPickerForPanelRuntime());
     }
 
-    // Shows or hides the price-cap row without touching the caps themselves; the chevron and
-    // aria-expanded follow, and expanding focuses the first field. Collapsing keeps any active cap.
+    // A minimum above the maximum matches nothing, so both boxes of that axis are marked. The values
+    // are never swapped: a box passes through such a pair while a number is being typed into it.
+    function syncPriceRangeValidityForModelPickerForPanelRuntime(axisForValidity) {
+      const rangeForValidity = priceRangeForModelPicker[axisForValidity];
+      const idsForValidity = PRICE_RANGE_FIELD_IDS_FOR_MODEL_PICKER[axisForValidity];
+      if (!rangeForValidity || !idsForValidity) return;
+      const invalidForValidity = rangeForValidity.min !== null && rangeForValidity.max !== null
+        && rangeForValidity.min > rangeForValidity.max + PRICE_RANGE_SLACK_FOR_MODEL_PICKER;
+      ['min', 'max'].forEach(function (boundForValidity) {
+        const fieldForValidity = root.getElementById(idsForValidity[boundForValidity]);
+        if (!fieldForValidity) return;
+        fieldForValidity.classList.toggle('is-invalid', invalidForValidity);
+        if (invalidForValidity) fieldForValidity.setAttribute('aria-invalid', 'true');
+        else fieldForValidity.removeAttribute('aria-invalid');
+      });
+    }
+
+    // Empties all four boxes and both ranges. Used when the picker opens and by the clear button.
+    function resetPriceRangeForModelPickerForPanelRuntime() {
+      ['input', 'output'].forEach(function (axisForReset) {
+        priceRangeForModelPicker[axisForReset].min = null;
+        priceRangeForModelPicker[axisForReset].max = null;
+        ['min', 'max'].forEach(function (boundForReset) {
+          const fieldForReset = root.getElementById(PRICE_RANGE_FIELD_IDS_FOR_MODEL_PICKER[axisForReset][boundForReset]);
+          if (fieldForReset) fieldForReset.value = '';
+        });
+        syncPriceRangeValidityForModelPickerForPanelRuntime(axisForReset);
+      });
+      syncPriceFilterChipActiveForPanelRuntime();
+    }
+
+    // Shows or hides the price row without touching the ranges themselves; the chevron and
+    // aria-expanded follow, and expanding focuses the first box. Collapsing keeps any active range.
     function togglePriceFilterRowForPanelRuntime() {
       const rowForToggle = root.getElementById('mp-price-row');
       const chipForToggle = root.getElementById('mp-price-filter');
@@ -6426,33 +6689,29 @@
       const willExpandForToggle = rowForToggle.classList.contains('hidden');
       rowForToggle.classList.toggle('hidden', !willExpandForToggle);
       chipForToggle.setAttribute('aria-expanded', willExpandForToggle ? 'true' : 'false');
+      fitModelPickerDropdownToPanelForPanelRuntime();
       if (willExpandForToggle) {
-        const firstFieldForToggle = root.getElementById('mp-max-input-cost');
+        const firstFieldForToggle = root.getElementById(PRICE_RANGE_FIELD_IDS_FOR_MODEL_PICKER.input.min);
         if (firstFieldForToggle) setTimeout(function () { try { firstFieldForToggle.focus(); } catch (e) {} }, 0);
       }
     }
 
-    // Reads a price-cap number field into a non-negative cap (null when blank/invalid/negative),
-    // then re-runs the picker filter with the current search text. Mirrors the reasoning/vision
-    // toggles, which also read the search box rather than owning the query.
-    function applyPriceCapInputForModelPickerForPanelRuntime(whichAxisForCap, rawValueForCap) {
-      const parsedForCap = parseFloat(rawValueForCap);
-      const capForCap = (Number.isFinite(parsedForCap) && parsedForCap >= 0) ? parsedForCap : null;
-      if (whichAxisForCap === 'input') maxInputCostPerMillionForModelPicker = capForCap;
-      else maxOutputCostPerMillionForModelPicker = capForCap;
+    // Reads one box of the price row into its end of the range (null when blank, not a number, or
+    // negative), then re-runs the picker filter with the current search text. Mirrors the
+    // reasoning/vision toggles, which also read the search box rather than owning the query.
+    function applyPriceBoundInputForModelPickerForPanelRuntime(axisForBound, boundForBound, rawValueForBound) {
+      const rangeForBound = priceRangeForModelPicker[axisForBound];
+      if (!rangeForBound || (boundForBound !== 'min' && boundForBound !== 'max')) return;
+      const parsedForBound = parseFloat(rawValueForBound);
+      rangeForBound[boundForBound] = (Number.isFinite(parsedForBound) && parsedForBound >= 0) ? parsedForBound : null;
+      syncPriceRangeValidityForModelPickerForPanelRuntime(axisForBound);
       syncPriceFilterChipActiveForPanelRuntime();
-      const searchForCap = root.getElementById('model-picker-search');
-      filterModelPickerForPanelRuntime(searchForCap ? searchForCap.value : '');
+      const searchForBound = root.getElementById('model-picker-search');
+      filterModelPickerForPanelRuntime(searchForBound ? searchForBound.value : '');
     }
 
-    function clearPriceCapsForModelPickerForPanelRuntime() {
-      maxInputCostPerMillionForModelPicker = null;
-      maxOutputCostPerMillionForModelPicker = null;
-      const inFieldForClear = root.getElementById('mp-max-input-cost');
-      if (inFieldForClear) inFieldForClear.value = '';
-      const outFieldForClear = root.getElementById('mp-max-output-cost');
-      if (outFieldForClear) outFieldForClear.value = '';
-      syncPriceFilterChipActiveForPanelRuntime();
+    function clearPriceRangeForModelPickerForPanelRuntime() {
+      resetPriceRangeForModelPickerForPanelRuntime();
       const searchForPriceClear = root.getElementById('model-picker-search');
       filterModelPickerForPanelRuntime(searchForPriceClear ? searchForPriceClear.value : '');
     }
@@ -6538,6 +6797,13 @@
       const chatSelect = root.getElementById('chat-model-select');
       if (!chatSelect) return;
       chatSelect.value = modelId;
+      // The level carries over only when the new model lists it. Otherwise the chat goes back to the
+      // model's default rather than to a guessed nearest level, which could be a dearer one.
+      const rulesForModelSwitch = getReasoningEffortRulesForPanelRuntime();
+      if (rulesForModelSwitch) {
+        composerReasoningEffortForPanelRuntime = rulesForModelSwitch.resolve(
+          findLoadedChatModelForPanelRuntime(modelId), composerReasoningEffortForPanelRuntime);
+      }
       syncModelPickerLabelForPanelRuntime();
       const dropdown = root.getElementById('model-picker-dropdown');
       const btn = root.getElementById('model-picker-btn');
@@ -6957,7 +7223,7 @@
         .catch(function () {});
     }
 
-    async function getAttachmentBlobForPanelRuntime(blobIdForPanelRuntime) {
+    async function getAttachmentBlobForPanelRuntime(blobIdForPanelRuntime, optionsForPanelRuntime) {
       const panelDataRepoForPanelRuntime = getPanelDataRepoForPanelRuntime();
       const numericBlobIdForPanelRuntime = Number(blobIdForPanelRuntime);
       if (!Number.isFinite(numericBlobIdForPanelRuntime)) return null;
@@ -6965,10 +7231,25 @@
         return null;
       }
       try {
-        return await panelDataRepoForPanelRuntime.getAttachmentBlob(numericBlobIdForPanelRuntime);
+        return optionsForPanelRuntime
+          ? await panelDataRepoForPanelRuntime.getAttachmentBlob(numericBlobIdForPanelRuntime, optionsForPanelRuntime)
+          : await panelDataRepoForPanelRuntime.getAttachmentBlob(numericBlobIdForPanelRuntime);
       } catch (errorForPanelRuntime) {
         return null;
       }
+    }
+
+    // A blob row for showing in the panel: its text always, its file only when it is a picture.
+    // A stored PDF or DOCX can be 50 MB, past the 64 MiB one message may carry as a dataUrl, and
+    // the panel shows nothing of it but its text.
+    async function getAttachmentBlobForDisplayForPanelRuntime(blobIdForDisplay) {
+      const rowForDisplay = await getAttachmentBlobForPanelRuntime(blobIdForDisplay, { bytes: false });
+      const isPictureForDisplay = rowForDisplay && (/^image\//i.test(String(rowForDisplay.mimeType || ''))
+        || ['image', 'screenshot', 'generated_image'].indexOf(String(rowForDisplay.kind || '')) !== -1);
+      if (isPictureForDisplay && rowForDisplay.hasBytes) {
+        return getAttachmentBlobForPanelRuntime(blobIdForDisplay);
+      }
+      return rowForDisplay;
     }
 
     function normalizeChipPreviewSourceForPanelRuntime(chipSourceForPanelRuntime) {
@@ -7199,6 +7480,19 @@
       });
     }
 
+    // Files whose blob row keeps the file itself as well as its text: a DOCX, so the model can read
+    // its structure and edit it, and a PDF, so view_file can draw its pages. Other formats keep only
+    // their text. The parse request says so too, so a stored copy without the bytes is not reused
+    // as it is (the worker copies its text into a new row instead).
+    function keepsFileBytesForPanelRuntime(mimeTypeForBytes, fileNameForBytes) {
+      const mimeForBytes = String(mimeTypeForBytes || '').toLowerCase().split(';')[0].trim();
+      const extensionForBytes = getFileExtensionForPanelRuntime(fileNameForBytes || '');
+      return mimeForBytes === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        || mimeForBytes === 'application/pdf'
+        || extensionForBytes === 'docx'
+        || extensionForBytes === 'pdf';
+    }
+
     function getFileExtensionForPanelRuntime(fileNameForPanelRuntime) {
       const normalizedNameForPanelRuntime = String(fileNameForPanelRuntime || '').trim().toLowerCase();
       const partsForPanelRuntime = normalizedNameForPanelRuntime.split('.');
@@ -7219,6 +7513,20 @@
       if (mimeTypeForPanelRuntime === 'application/vnd.openxmlformats-officedocument.presentationml.presentation') return true;
       const extensionForPanelRuntime = getFileExtensionForPanelRuntime(fileForPanelRuntime.name || '');
       return SUPPORTED_UPLOAD_EXTENSIONS_FOR_PANEL_RUNTIME.indexOf(extensionForPanelRuntime) >= 0;
+    }
+
+    // Hands a file's bytes to the worker in pieces (shared/byteTransfer.js) and resolves to the
+    // transfer id that the message using them carries. One message holding the whole file is
+    // refused by Chrome past 64 MiB, which an array of numbers reached at about 17 MB.
+    async function sendFileBytesToWorkerForPanelRuntime(arrayBufferForTransfer) {
+      const transferForPanelRuntime = (globalThis.ABChatShared || {}).byteTransfer;
+      if (!transferForPanelRuntime || typeof transferForPanelRuntime.send !== 'function') {
+        throw new Error('The file could not be handed over: the transfer helper is not loaded. Reload the page and try again.');
+      }
+      return transferForPanelRuntime.send(
+        transferForPanelRuntime.base64FromBytes(new Uint8Array(arrayBufferForTransfer || new ArrayBuffer(0))),
+        { to: 'worker', sendMessage: sendRuntimeMessageForPanelRuntime }
+      );
     }
 
     function sendRuntimeMessageForPanelRuntime(payloadForPanelRuntime) {
@@ -7320,7 +7628,7 @@
       const inlineContentForPanelRuntime = String(chipMetaForPanelRuntime.content || '');
       const blobIdForPanelRuntime = Number(chipMetaForPanelRuntime.refId);
       const blobRecordForPanelRuntime = Number.isFinite(blobIdForPanelRuntime)
-        ? await getAttachmentBlobForPanelRuntime(blobIdForPanelRuntime)
+        ? await getAttachmentBlobForDisplayForPanelRuntime(blobIdForPanelRuntime)
         : null;
       const imageDataUrlForPanelRuntime = blobRecordForPanelRuntime && typeof blobRecordForPanelRuntime.dataUrl === 'string'
         ? String(blobRecordForPanelRuntime.dataUrl || '')
@@ -8109,6 +8417,7 @@
               }
             }
           }
+          applyStoredReasoningEffortForPanelRuntime(activeStoreForModelSync);
         }
 
         CHAT_ORDER_FOR_PANEL_RUNTIME.forEach(function (idForRefresh, idxForRefresh) {
@@ -8797,6 +9106,7 @@
               }
             }
           }
+          applyStoredReasoningEffortForPanelRuntime(activeStoreForModelApply);
         }
 
         // Sidebar list item DOM sync — always, even when not active (because
@@ -11174,48 +11484,26 @@
       if (noteFormForPanelRuntime) noteFormForPanelRuntime.classList.toggle('hidden', !show);
     }
 
+    // A new note is the empty record drawn by the same function that draws a saved one, in edit
+    // mode. Whatever the last record left on the form (a clip's mode, its read-only body and
+    // source box, the search button, a conflict notice) is reset by the code that sets it, so a
+    // later piece of per-record state cannot be missed here. Resetting field by field is how a
+    // clip once left New note with no body field.
+    //
+    // The + New menu reaches this from any tab and sub-tab. A new note belongs in the Notes list,
+    // so the Clips sub-tab gives way to Notes. The switch clears the list's search and favourites
+    // filter, so it is made only from Clips; the sidebar's own New note button shows only on Notes.
     function newNote() {
+      if ((S.noteType || 'notes') !== 'notes') setNoteType('notes');
       S.activeNoteId = null;
       writePanelStateSyncForPanelRuntime({ activeNoteId: null });
-      root.querySelectorAll('.note-item').forEach(el => el.classList.remove('active'));
-      const noteTitleInputForPanelRuntime = root.getElementById('ne-title');
-      const noteBodyInputForPanelRuntime = root.getElementById('ne-body');
-      if (noteTitleInputForPanelRuntime) noteTitleInputForPanelRuntime.value = '';
-      if (noteBodyInputForPanelRuntime) noteBodyInputForPanelRuntime.value = '';
-      // Clear tags
-      const wrap = root.getElementById('ne-tags-wrap');
-      if (wrap) wrap.querySelectorAll('.tag-pill').forEach(p => p.remove());
-      // Clear attachments
-      const att = root.getElementById('ne-attachments');
-      if (att) att.querySelectorAll('.ic').forEach(c => c.remove());
-      refreshNoteSaveAvailabilityForPanelRuntime();
-      // New note starts in edit mode (nothing to preview yet)
-      const form = root.getElementById('note-editor-form');
-      if (!form) return;
-      form.classList.add('in-edit-mode');
-      // A previously previewed note with no tags/attachments leaves display:none on these
-      // sections; clear it so the new draft can always add tags and attachments.
-      syncNoteSectionsForPanelRuntime(
-        root.getElementById('ne-tags-section'),
-        root.getElementById('ne-attachments-section'),
-        false,
-        false,
-        true
-      );
-      setNoteBaseSnapshotForPanelRuntime(form, { title: '', body: '', tags: [], attachments: [] }, '');
-      const display = root.getElementById('ne-title-display');
-      if (display) {
-        display.textContent = 'Untitled';
-        display.classList.add('untitled');
-      }
-      const notePreviewForPanelRuntime = root.getElementById('ne-preview');
-      if (notePreviewForPanelRuntime) notePreviewForPanelRuntime.innerHTML = '';
+      if (!renderNoteDraftIntoMainEditorForPanelRuntime(null, { title: '', body: '', tags: [], attachments: [] }, true, {
+        baseUpdatedAt: ''
+      })) return;
       const deleteEditBtnForNewNote = root.getElementById('ne-delete-btn-edit');
       if (deleteEditBtnForNewNote) deleteEditBtnForNewNote.style.display = 'none';
-      showNoteForm(true);
-      S.inNoteView = true;
-      setReducedPaneForPanelRuntime('notes', 'detail');
-      if (noteTitleInputForPanelRuntime) noteTitleInputForPanelRuntime.focus();
+      const noteTitleInputForNewNote = root.getElementById('ne-title');
+      if (noteTitleInputForNewNote) noteTitleInputForNewNote.focus();
     }
 
     function selectNote(id) {
@@ -12411,7 +12699,7 @@
       let payloadSizeForSaveChip = inlineTextForSaveChip.length;
       let mimeTypeForSaveChip = String(normalizedChipForSaveChip.mimeType || '');
       if (!payloadTextForSaveChip && hasBlobForSaveChip) {
-        const blobForSaveChip = await getAttachmentBlobForPanelRuntime(blobIdForSaveChip);
+        const blobForSaveChip = await getAttachmentBlobForPanelRuntime(blobIdForSaveChip, { bytes: false });
         if (!blobForSaveChip) {
           showClipToastForPanelRuntime('Attachment content is no longer available.');
           return;
@@ -12482,7 +12770,7 @@
     async function getClipPayloadTextForPanelRuntime(clipRecordForPayload) {
       const blobIdForPayload = getClipBlobIdForPanelRuntime(clipRecordForPayload);
       if (blobIdForPayload == null) return { text: '', dataUrl: '', mimeType: '' };
-      const blobForPayload = await getAttachmentBlobForPanelRuntime(blobIdForPayload);
+      const blobForPayload = await getAttachmentBlobForDisplayForPanelRuntime(blobIdForPayload);
       if (!blobForPayload) return { text: '', dataUrl: '', mimeType: '' };
       return {
         text: String(blobForPayload.textContent || ''),
@@ -14348,7 +14636,9 @@
     var loadedGlobalDefaultModelForPanelRuntime = '';
     var loadedImageModelsForPanelRuntime = [];
     var loadedChatModelsForPanelRuntime = [];
-    const MODEL_CACHE_KEY_FOR_PANEL_RUNTIME = 'abchat_model_cache_v16';
+    // v17 added supportedEfforts. Bump on any change to the mapped model's fields, or cached entries
+    // without the new field serve for up to the 6-hour TTL.
+    const MODEL_CACHE_KEY_FOR_PANEL_RUNTIME = 'abchat_model_cache_v17';
     const ROUTER_EXCEPTION_MODEL_IDS_FOR_PANEL_RUNTIME = ['openrouter/auto', 'openrouter/free'];
     // OpenRouter variant suffixes this extension cannot drive. ':batch' queues the request and
     // returns within 24 hours, which is useless for an interactive streaming agent, and the id
@@ -14516,13 +14806,17 @@
         const reasoningMandatory = !!(reasoningInfo && reasoningInfo.mandatory === true);
         const reasoningDefaultOn = !!(reasoningInfo && (reasoningInfo.mandatory === true || reasoningInfo.default_enabled === true));
         const reasoningDefaultEffort = (reasoningInfo && typeof reasoningInfo.default_effort === 'string') ? reasoningInfo.default_effort : '';
+        // The levels the composer's effort control offers for this model (panelReasoningEffort.js).
+        const supportedEfforts = (reasoningInfo && Array.isArray(reasoningInfo.supported_efforts))
+          ? reasoningInfo.supported_efforts.filter(function (effortForMap) { return typeof effortForMap === 'string'; })
+          : [];
         // Router aliases (openrouter/auto, openrouter/free) have no fixed architecture and can route
         // to a vision model, so they are treated as vision-capable rather than tagged non-vision.
         const archForVision = m.architecture || {};
         const supportsVision = ROUTER_EXCEPTION_MODEL_IDS_FOR_PANEL_RUNTIME.includes(m.id)
           ? true
           : (Array.isArray(archForVision.input_modalities) && archForVision.input_modalities.includes('image'));
-        return { id: m.id, name: m.name || m.id, completionCostPerMillion: costPerMillion, promptCostPerMillion: promptCostPerMillion, contextLength: contextLength, canReason: canReason, reasoningMandatory: reasoningMandatory, reasoningDefaultOn: reasoningDefaultOn, reasoningDefaultEffort: reasoningDefaultEffort, supportsVision: supportsVision, created: m.created || 0 };
+        return { id: m.id, name: m.name || m.id, completionCostPerMillion: costPerMillion, promptCostPerMillion: promptCostPerMillion, contextLength: contextLength, canReason: canReason, reasoningMandatory: reasoningMandatory, reasoningDefaultOn: reasoningDefaultOn, reasoningDefaultEffort: reasoningDefaultEffort, supportedEfforts: supportedEfforts, supportsVision: supportsVision, created: m.created || 0 };
       }).filter(function (m) {
         if (ROUTER_EXCEPTION_MODEL_IDS_FOR_PANEL_RUNTIME.includes(m.id)) return true;
         if (isFreeModelVariantForPanelRuntime(m)) return true;
@@ -15205,6 +15499,8 @@
       const chatSelectAfterInit = root.getElementById('chat-model-select');
       if (chatSelectAfterInit) loadedGlobalDefaultModelForPanelRuntime = chatSelectAfterInit.value;
       reapplyActiveChatModelToPickerForPanelRuntime();
+      // The control is hidden until the list says what the chat model offers.
+      syncReasoningEffortControlForPanelRuntime();
       loadedImageModelsForPanelRuntime = imageModels;
       const imageModel = await getImageModelForPanelRuntime();
       populateImageModelSelectForPanelRuntime(imageModels, imageModel, unavailableReason);
@@ -15806,7 +16102,7 @@
       return maxId + 1;
     }
 
-    function createNewLocalChatForPanelRuntime(firstText, chatTypeForPanelRuntime, isPinnedForPanelRuntime, lastModelForPanelRuntime) {
+    function createNewLocalChatForPanelRuntime(firstText, chatTypeForPanelRuntime, isPinnedForPanelRuntime, lastModelForPanelRuntime, lastReasoningEffortForPanelRuntime) {
       const chatIdForPanelRuntime = getNextChatIdForPanelRuntime();
       const nowForPanelRuntime = new Date().toISOString();
       const titleForPanelRuntime = (firstText || 'New chat').slice(0, 80);
@@ -15818,6 +16114,7 @@
         isPinned: Boolean(isPinnedForPanelRuntime),
         hasAttachments: false,
         lastModel: typeof lastModelForPanelRuntime === 'string' ? lastModelForPanelRuntime : '',
+        lastReasoningEffort: typeof lastReasoningEffortForPanelRuntime === 'string' ? lastReasoningEffortForPanelRuntime : '',
         messages: [],
         createdAt: nowForPanelRuntime,
         updatedAt: nowForPanelRuntime
@@ -15833,6 +16130,7 @@
       const optsForPanelRuntime = optionsForPanelRuntime || {};
       const chatTypeForPanelRuntime = optsForPanelRuntime.chatType === 'quickq' ? 'quickq' : 'chat';
       const lastModelForPanelRuntime = typeof optsForPanelRuntime.lastModel === 'string' ? optsForPanelRuntime.lastModel : '';
+      const lastReasoningEffortForNewChat = typeof optsForPanelRuntime.lastReasoningEffort === 'string' ? optsForPanelRuntime.lastReasoningEffort : '';
       const panelDataRepoForPanelRuntime = getPanelDataRepoForPanelRuntime();
       if (panelDataRepoForPanelRuntime && typeof panelDataRepoForPanelRuntime.createChat === 'function') {
         try {
@@ -15841,16 +16139,17 @@
             summary: getChatSummaryFromTextForPanelRuntime(firstText),
             type: chatTypeForPanelRuntime,
             isPinned: Boolean(optsForPanelRuntime.isPinned),
-            lastModel: lastModelForPanelRuntime
+            lastModel: lastModelForPanelRuntime,
+            lastReasoningEffort: lastReasoningEffortForNewChat
           });
           refreshChatStoreFromPersistedForPanelRuntime(createdChatForPanelRuntime, { prepend: true });
           syncSearchIndexForPanelRuntime('chats', 'add', Number(createdChatForPanelRuntime.id), CHAT_STORE_FOR_PANEL_RUNTIME[Number(createdChatForPanelRuntime.id)]);
           return Number(createdChatForPanelRuntime.id);
         } catch (errorForPanelRuntime) {
-          return createNewLocalChatForPanelRuntime(firstText, chatTypeForPanelRuntime, Boolean(optsForPanelRuntime.isPinned), lastModelForPanelRuntime);
+          return createNewLocalChatForPanelRuntime(firstText, chatTypeForPanelRuntime, Boolean(optsForPanelRuntime.isPinned), lastModelForPanelRuntime, lastReasoningEffortForNewChat);
         }
       }
-      return createNewLocalChatForPanelRuntime(firstText, chatTypeForPanelRuntime, Boolean(optsForPanelRuntime.isPinned), lastModelForPanelRuntime);
+      return createNewLocalChatForPanelRuntime(firstText, chatTypeForPanelRuntime, Boolean(optsForPanelRuntime.isPinned), lastModelForPanelRuntime, lastReasoningEffortForNewChat);
     }
 
     function getChatMessagesAreaForPanelRuntime() {
@@ -16665,6 +16964,14 @@
           if (viewPagesForLt.length > 1) return 'Checking ' + viewPagesForLt.length + ' pages of the file';
           return 'Checking how the file looks';
         }
+        case 'page_view': {
+          var pageViewItemsForLt = Array.isArray(args.items) ? args.items.filter(function (n) { return Number.isInteger(Number(n)) && Number(n) > 0; }) : [];
+          if (pageViewItemsForLt.length === 1) return 'Looking closely at item ' + Number(pageViewItemsForLt[0]);
+          if (pageViewItemsForLt.length > 1) return 'Looking closely at ' + pageViewItemsForLt.length + ' items';
+          if (Array.isArray(args.pages) && args.pages.length) return 'Looking at the PDF\'s pages';
+          if (args.kind === 'videos') return 'Looking at the videos';
+          return args.scope === 'page' ? 'Looking at the page\'s images' : 'Looking at the images on screen';
+        }
         case 'eval':
           return 'Computing';
         case 'web_fetch': {
@@ -17194,7 +17501,7 @@
       const latency = latencyMsForLogRow ? (latencyMsForLogRow / 1000).toFixed(2) + 's' : '';
       const preview = statusMetaForLogRow.preview;
       const reqType = log.requestType || log.type || '';
-      const reqTypeLabels = { chat: 'Chat', 'inline-chat': 'Inline', title: 'Title', compaction: 'Compact', web_search: 'Search', generate_image: 'Image', 'web-fetch-vision': 'Vision', 'web-fetch-summary': 'Summarize', 'tab-read': 'Tab', 'screenshot-vision': 'Vision', 'image-vision': 'Vision', 'quiz-generate': 'Quiz', 'quiz-fix': 'Quiz Fix', 'quiz-review': 'Quiz Review', 'pdf-page-ocr': 'PDF OCR', 'pdf-document-ocr': 'PDF OCR', 'pdf-ocr-job': 'PDF Job', tts: 'Speech' };
+      const reqTypeLabels = { chat: 'Chat', 'inline-chat': 'Inline', title: 'Title', compaction: 'Compact', web_search: 'Search', generate_image: 'Image', 'web-fetch-vision': 'Vision', 'web-fetch-summary': 'Summarize', 'tab-read': 'Tab', 'screenshot-vision': 'Vision', 'image-vision': 'Vision', 'page-view-vision': 'Vision', 'quiz-generate': 'Quiz', 'quiz-fix': 'Quiz Fix', 'quiz-review': 'Quiz Review', 'pdf-page-ocr': 'PDF OCR', 'pdf-document-ocr': 'PDF OCR', 'pdf-ocr-job': 'PDF Job', tts: 'Speech' };
       const reqTypeLabel = reqTypeLabels[reqType] || escapeHtmlForPanelRuntime(reqType);
       const reqTypeBadge = reqType ? `<span class="log-request-type-badge">${reqTypeLabel}</span>` : '';
       const selectedForLogRow = apiSelectedLogIdsForPanelRuntime.has(log.id) ? ' checked' : '';
@@ -17326,7 +17633,7 @@
       const reqTypeRaw = log.requestType || log.type || '';
       const isChatLogDetailForPanelRuntime = reqTypeRaw === 'chat';
       const hasChatTurnsForPanelRuntime = isChatLogDetailForPanelRuntime && Array.isArray(log.turns) && log.turns.length > 0;
-      const reqTypeDisplayMap = { chat: 'Chat', 'inline-chat': 'Inline Chat', title: 'Title Generation', compaction: 'Compaction', web_search: 'Web Search', generate_image: 'Image Generation', 'web-fetch-vision': 'Web Fetch Vision', 'web-fetch-summary': 'Web Fetch Summary', 'tab-read': 'Tab Read', 'screenshot-vision': 'Screenshot Vision', 'image-vision': 'Image Vision', 'quiz-generate': 'Quiz Generation', 'quiz-fix': 'Quiz Question Fix', 'quiz-review': 'Quiz Self-Containment Review', 'pdf-page-ocr': 'Scanned PDF Page Transcription', 'pdf-document-ocr': 'Scanned PDF Document OCR', 'pdf-ocr-job': 'Scanned PDF OCR Job', tts: 'Text-to-Speech' };
+      const reqTypeDisplayMap = { chat: 'Chat', 'inline-chat': 'Inline Chat', title: 'Title Generation', compaction: 'Compaction', web_search: 'Web Search', generate_image: 'Image Generation', 'web-fetch-vision': 'Web Fetch Vision', 'web-fetch-summary': 'Web Fetch Summary', 'tab-read': 'Tab Read', 'screenshot-vision': 'Screenshot Vision', 'image-vision': 'Image Vision', 'page-view-vision': 'Page View Vision', 'quiz-generate': 'Quiz Generation', 'quiz-fix': 'Quiz Question Fix', 'quiz-review': 'Quiz Self-Containment Review', 'pdf-page-ocr': 'Scanned PDF Page Transcription', 'pdf-document-ocr': 'Scanned PDF Document OCR', 'pdf-ocr-job': 'Scanned PDF OCR Job', tts: 'Text-to-Speech' };
       const reqTypeDisplay = reqTypeDisplayMap[reqTypeRaw] || reqTypeRaw;
       let html = `<div class="log-detail-meta">` +
         `<div class="log-detail-row"><span class="log-detail-label">Status</span><span class="log-status-badge ${statusMetaForLogDetail.cssClass}">${escapeHtmlForPanelRuntime(statusMetaForLogDetail.label)}</span></div>` +
@@ -17355,6 +17662,7 @@
         html += `<div class="log-detail-section-title">Request</div>` +
           `<div class="log-detail-meta">` +
           `<div class="log-detail-row"><span class="log-detail-label">Query</span><span>${escapeHtmlForPanelRuntime(log.query)}</span></div>` +
+          (log.purpose ? `<div class="log-detail-row"><span class="log-detail-label">Purpose</span><span>${escapeHtmlForPanelRuntime(log.purpose)}</span></div>` : '') +
           (log.resultCount != null ? `<div class="log-detail-row"><span class="log-detail-label">Results</span><span>${Number(log.resultCount) || 0}</span></div>` : '') +
           `</div>`;
       }
@@ -18703,8 +19011,11 @@
       }
       let submittedDraftPayloadForSend = null;
 
-      // Capture model before any selectChat call can reset it
+      // Capture the model and the reasoning effort before any selectChat call can reset them. A
+      // new chat's first send selects the chat it creates, and selecting loads that chat's saved
+      // model and level, which are still empty.
       const userSelectedModelForSend = (modelSelectForSend && modelSelectForSend.value) ? modelSelectForSend.value : DEFAULT_MODEL_FOR_PANEL_RUNTIME;
+      const userSelectedReasoningEffortForSend = composerReasoningEffortForPanelRuntime;
 
       const apiKey = await getApiKeyForPanelRuntime();
       if (!apiKey) {
@@ -18749,11 +19060,14 @@
         }
         createdChatFromNewDraftForSend = true;
         selectChat(newChatId, { skipInputDraftSwitch: true });
-        // Restore user's model choice after selectChat resets the select for a new chat
+        // Restore the user's model and level after selectChat loads the new chat's empty ones.
+        // The level is set first, since the model label sync redraws the effort control.
+        composerReasoningEffortForPanelRuntime = userSelectedReasoningEffortForSend;
         if (modelSelectForSend) {
           modelSelectForSend.value = userSelectedModelForSend;
           syncModelPickerLabelForPanelRuntime();
         }
+        syncReasoningEffortControlForPanelRuntime();
       }
 
       const chatId = isResendForPanelRuntime
@@ -18805,7 +19119,19 @@
       // initiator included) renders the live turn from the broadcast stream events.
       if (offscreenInitiatedChatsForPanelRuntime.has(chatId)) return;
       const modelForOffscreen = (modelSelectForSend && modelSelectForSend.value) ? modelSelectForSend.value : DEFAULT_MODEL_FOR_PANEL_RUNTIME;
-      if (CHAT_STORE_FOR_PANEL_RUNTIME[chatId]) CHAT_STORE_FOR_PANEL_RUNTIME[chatId].lastModel = modelForOffscreen;
+      // The chat's level for this model, '' for the model's default. Saved and sent with the model.
+      const effortRulesForOffscreen = getReasoningEffortRulesForPanelRuntime();
+      const reasoningEffortForOffscreen = effortRulesForOffscreen
+        ? effortRulesForOffscreen.resolve(findLoadedChatModelForPanelRuntime(modelForOffscreen), composerReasoningEffortForPanelRuntime)
+        : '';
+      if (Number(S.activeChatId) === Number(chatId)) {
+        composerReasoningEffortForPanelRuntime = reasoningEffortForOffscreen;
+        storedReasoningEffortSeenForPanelRuntime = reasoningEffortForOffscreen;
+      }
+      if (CHAT_STORE_FOR_PANEL_RUNTIME[chatId]) {
+        CHAT_STORE_FOR_PANEL_RUNTIME[chatId].lastModel = modelForOffscreen;
+        CHAT_STORE_FOR_PANEL_RUNTIME[chatId].lastReasoningEffort = reasoningEffortForOffscreen;
+      }
       // Persist lastModel to the DB now, at handoff. Every tab (this initiator included)
       // reconciles from the DB on stream_end, overwriting the in-memory lastModel. The
       // offscreen loop's end-of-run lastModel write is skipped when a run errors or is
@@ -18813,7 +19139,7 @@
       // stream_end refresh would wipe the model the user actually used.
       const panelDataRepoForOffscreenModel = getPanelDataRepoForPanelRuntime();
       if (panelDataRepoForOffscreenModel && typeof panelDataRepoForOffscreenModel.updateChat === 'function' && CHAT_STORE_FOR_PANEL_RUNTIME[chatId]) {
-        try { await panelDataRepoForOffscreenModel.updateChat(chatId, { lastModel: modelForOffscreen }); } catch (eOffscreenModelPersist) {}
+        try { await panelDataRepoForOffscreenModel.updateChat(chatId, { lastModel: modelForOffscreen, lastReasoningEffort: reasoningEffortForOffscreen }); } catch (eOffscreenModelPersist) {}
       }
 
       if (!isResendForPanelRuntime) {
@@ -18915,6 +19241,17 @@
         });
       } catch (eAutoOffscreen) { automationEnabledOffscreen = false; }
 
+      // Read at send time, so a change made in another tab a moment ago applies. A failed read gives
+      // the defaults, which keep the hour-long cache on.
+      let longPromptCacheOffscreen = true;
+      try {
+        const storageManagerForLongCacheOffscreen = (globalThis.ABChatShared || {}).storageManager;
+        if (storageManagerForLongCacheOffscreen) {
+          const settingsForLongCacheOffscreen = await storageManagerForLongCacheOffscreen.getSettings();
+          longPromptCacheOffscreen = !settingsForLongCacheOffscreen || settingsForLongCacheOffscreen.longPromptCache !== false;
+        }
+      } catch (eLongCacheOffscreen) { longPromptCacheOffscreen = true; }
+
       offscreenInitiatedChatsForPanelRuntime.add(chatId);
       setSendingUIStateForPanelRuntime();
       syncMainChatListItemForPanelRuntime(chatId);
@@ -18928,6 +19265,8 @@
             apiKey: apiKey,
             imageModel: imageModelForOffscreen,
             automationEnabled: automationEnabledOffscreen,
+            longPromptCache: longPromptCacheOffscreen,
+            reasoningEffort: reasoningEffortForOffscreen,
             aboutUser: getEffectiveProfileTextForPanelRuntime('aboutUser'),
             agentRules: getEffectiveProfileTextForPanelRuntime('agentRules'),
             userText: getOriginatingUserTextForMemoryGuardForPanelRuntime(chatId, text),
@@ -18935,7 +19274,8 @@
             isResend: isResendForPanelRuntime,
             contextWindow: modelObjForCostOffscreen ? modelObjForCostOffscreen.contextLength : null,
             // True only when the cached model list says the model takes no images; the run then
-            // leaves out view_file, whose result is pictures. An unknown model is not marked.
+            // leaves out view_file, whose result is pictures, and page_view has its pictures
+            // described in words. An unknown model is not marked.
             modelKnownNonVision: !!(modelObjForCostOffscreen && modelObjForCostOffscreen.supportsVision === false),
             pricing: {
               completionCostPerMillion: completionCostPerMillionOffscreen,
@@ -19324,6 +19664,8 @@
       sendPageContextEnabledForPanelRuntime = settingsForBehaviour.sendPageContext !== false;
       const pageContextToggleForBehaviour = root.getElementById('settings-page-context-toggle');
       if (pageContextToggleForBehaviour) pageContextToggleForBehaviour.checked = sendPageContextEnabledForPanelRuntime;
+      const longPromptCacheToggleForBehaviour = root.getElementById('settings-long-prompt-cache-toggle');
+      if (longPromptCacheToggleForBehaviour) longPromptCacheToggleForBehaviour.checked = settingsForBehaviour.longPromptCache !== false;
       ttsEngineForPanelRuntime = settingsForBehaviour.ttsEngine === 'openrouter' ? 'openrouter' : 'browser';
       const ttsEngineSelectForBehaviour = root.getElementById('settings-tts-engine-select');
       if (ttsEngineSelectForBehaviour) ttsEngineSelectForBehaviour.value = ttsEngineForPanelRuntime;
@@ -19440,6 +19782,12 @@
       const storageManagerForPageContext = (globalThis.ABChatShared || {}).storageManager;
       if (!storageManagerForPageContext) return;
       await storageManagerForPageContext.saveSettings({ sendPageContext: Boolean(checked) });
+    }
+
+    async function saveLongPromptCacheForPanelRuntime(checked) {
+      const storageManagerForLongCache = (globalThis.ABChatShared || {}).storageManager;
+      if (!storageManagerForLongCache) return;
+      await storageManagerForLongCache.saveSettings({ longPromptCache: Boolean(checked) });
     }
 
     async function saveAlertSoundForPanelRuntime(checked) {
@@ -19650,7 +19998,7 @@
     }
 
     // Cross-tab sync for the abchatSettings-backed fields that had no listener: alert sound, reminder
-    // lead time, and the two retention selects. The page-context toggle and profile fields keep their
+    // lead time, the hour-long prompt cache toggle, and the two retention selects. The page-context toggle and profile fields keep their
     // own dedicated listeners (the latter needs unsaved-edit conflict handling), so they are not
     // repainted here.
     var syncSettingsStorageSyncListenerForPanelRuntime = null;
@@ -19906,6 +20254,7 @@
         }
         refreshNarrowLayoutForPanelRuntime();
         reclampPanelPositionForPanelRuntime();
+        fitModelPickerDropdownToPanelForPanelRuntime();
       }
       window.addEventListener('resize', onViewportChangedForPanelReclamp);
       window.addEventListener('orientationchange', onViewportChangedForPanelReclamp);
@@ -20743,6 +21092,12 @@
     async function parseUploadedFileForPanelRuntime(fileForParse, arrayBufferForParse, chipNodeForParse, blobIdentityForParse) {
       const sharedActionsForParse = getSharedActionsForPanelRuntime();
       const identityForParse = blobIdentityForParse || {};
+      let bufferTransferIdForParse = '';
+      try {
+        bufferTransferIdForParse = await sendFileBytesToWorkerForPanelRuntime(arrayBufferForParse);
+      } catch (errForTransfer) {
+        return { ok: false, error: (errForTransfer && errForTransfer.message) || 'The file could not be handed over for reading.' };
+      }
       const responseForParse = await sendRuntimeMessageForPanelRuntime({
         action: sharedActionsForParse.parseUploadedFile || 'parseUploadedFile',
         fileName: String(fileForParse.name || ''),
@@ -20751,7 +21106,8 @@
         blobName: String(identityForParse.name || ''),
         blobMimeType: String(identityForParse.mimeType || ''),
         blobKind: String(identityForParse.kind || 'file'),
-        buffer: Array.from(new Uint8Array(arrayBufferForParse))
+        blobKeepsBytes: identityForParse.keepsBytes === true,
+        bufferTransferId: bufferTransferIdForParse
       });
       if (!responseForParse || !responseForParse.ok || !responseForParse.deferred) return responseForParse;
 
@@ -20801,11 +21157,12 @@
       const arrayBufferForPanelRuntime = await fileToArrayBufferForPanelRuntime(fileForPanelRuntime);
       const resolvedMimeTypeForPanelRuntime = String(fileForPanelRuntime.type || 'application/octet-stream');
       const blobNameForPanelRuntime = String(fileForPanelRuntime.name || 'File');
+      const keepsBytesForPanelRuntime = keepsFileBytesForPanelRuntime(resolvedMimeTypeForPanelRuntime, fileForPanelRuntime.name);
       const parseResponseForPanelRuntime = await parseUploadedFileForPanelRuntime(
         fileForPanelRuntime,
         arrayBufferForPanelRuntime,
         chipNodeForPanelRuntime,
-        { name: blobNameForPanelRuntime, mimeType: resolvedMimeTypeForPanelRuntime, kind: 'file' }
+        { name: blobNameForPanelRuntime, mimeType: resolvedMimeTypeForPanelRuntime, kind: 'file', keepsBytes: keepsBytesForPanelRuntime }
       );
       if (!parseResponseForPanelRuntime || !parseResponseForPanelRuntime.ok) {
         // A cancelled job means the chip is already gone; there is nothing left to report on.
@@ -20825,11 +21182,6 @@
       let blobIdForPanelRuntime = Number(parseResponseForPanelRuntime.reusedBlobId) || 0;
       if (!blobIdForPanelRuntime) {
         const extractedTextForPanelRuntime = String(parseResponseForPanelRuntime.text || '');
-        // Retain raw bytes for DOCX only, so the model can later re-read the file as
-        // structured HTML (read_document_structure) when a task needs its layout.
-        // Other formats keep just the extracted text to avoid storing large blobs.
-        const isDocxAttachmentForPanelRuntime = resolvedMimeTypeForPanelRuntime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-          || getFileExtensionForPanelRuntime(fileForPanelRuntime.name || '') === 'docx';
         const fileBlobInputForPanelRuntime = {
           name: blobNameForPanelRuntime,
           kind: 'file',
@@ -20843,7 +21195,9 @@
           truncationNote: String(parseResponseForPanelRuntime.truncationNote || ''),
           contentHash: String(parseResponseForPanelRuntime.contentHash || '')
         };
-        if (isDocxAttachmentForPanelRuntime) {
+        if (keepsBytesForPanelRuntime) {
+          // A large dataUrl does not go in the write's message: the repo proxy sends it ahead in
+          // pieces (shared/panelDataRepo.js).
           fileBlobInputForPanelRuntime.dataUrl = arrayBufferToDataUrlForPanelRuntime(arrayBufferForPanelRuntime, resolvedMimeTypeForPanelRuntime);
         }
         const persistedBlobForPanelRuntime = await createAttachmentBlobForPanelRuntime(fileBlobInputForPanelRuntime);
@@ -20983,11 +21337,12 @@
         } else {
           const noteFileMimeTypeForNoteAttach = String(fileForPanelRuntime.type || '');
           const noteBlobNameForNoteAttach = String(fileForPanelRuntime.name || 'file');
+          const noteKeepsBytesForNoteAttach = keepsFileBytesForPanelRuntime(noteFileMimeTypeForNoteAttach, fileForPanelRuntime.name);
           const parseResponseForNoteAttach = await parseUploadedFileForPanelRuntime(
             fileForPanelRuntime,
             arrayBufferForNoteAttach,
             null,
-            { name: noteBlobNameForNoteAttach, mimeType: noteFileMimeTypeForNoteAttach, kind: 'file' }
+            { name: noteBlobNameForNoteAttach, mimeType: noteFileMimeTypeForNoteAttach, kind: 'file', keepsBytes: noteKeepsBytesForNoteAttach }
           );
           if (!parseResponseForNoteAttach || !parseResponseForNoteAttach.ok) {
             // An error chip belongs to the surface that asked for the file. Once that surface has
@@ -21022,10 +21377,6 @@
           }
           if (!noteBlobIdForNoteAttach) {
             const extractedTextForNoteAttach = String(parseResponseForNoteAttach.text || '');
-            // Retain raw bytes for DOCX only, matching the chat attachment path, so the
-            // model can later re-read a note's DOCX as structured HTML when needed.
-            const isDocxNoteAttachForPanelRuntime = noteFileMimeTypeForNoteAttach === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-              || getFileExtensionForPanelRuntime(fileForPanelRuntime.name || '') === 'docx';
             const noteFileBlobInputForPanelRuntime = {
               name: noteBlobNameForNoteAttach,
               kind: 'file',
@@ -21039,7 +21390,7 @@
               truncationNote: String(parseResponseForNoteAttach.truncationNote || ''),
               contentHash: String(parseResponseForNoteAttach.contentHash || '')
             };
-            if (isDocxNoteAttachForPanelRuntime) {
+            if (noteKeepsBytesForNoteAttach) {
               noteFileBlobInputForPanelRuntime.dataUrl = arrayBufferToDataUrlForPanelRuntime(arrayBufferForNoteAttach, noteFileMimeTypeForNoteAttach);
             }
             const persistedBlobForNoteFile = await createAttachmentBlobForPanelRuntime(noteFileBlobInputForPanelRuntime);
@@ -22598,8 +22949,10 @@
             case 'toggle-reasoning-filter': toggleReasoningFilterForPanelRuntime(); break;
             case 'toggle-vision-filter': toggleVisionFilterForPanelRuntime(); break;
             case 'toggle-price-filter': togglePriceFilterRowForPanelRuntime(); break;
-            case 'clear-price-filters': clearPriceCapsForModelPickerForPanelRuntime(); break;
+            case 'clear-price-filters': clearPriceRangeForModelPickerForPanelRuntime(); break;
             case 'select-model':         selectModelForPanelRuntime(tgtForRuntime.dataset.modelId); break;
+            case 'toggle-effort-menu':   toggleReasoningEffortMenuForPanelRuntime(); evtForRuntime.stopPropagation(); break;
+            case 'select-reasoning-effort': selectReasoningEffortForPanelRuntime(tgtForRuntime.dataset.effort || ''); break;
             case 'open-image-upload':    openImageUploadForPanelRuntime(); break;
             case 'capture-screenshot':   captureScreenshotForPanelRuntime(); break;
             case 'open-file-upload':     openFileUploadForPanelRuntime(); break;
@@ -22841,6 +23194,7 @@
             case 'toggle-agent-rules-enabled':     saveProfileFieldEnabledForPanelRuntime('agentRules', tgtForRuntime.checked); break;
             case 'save-alert-sound':               saveAlertSoundForPanelRuntime(tgtForRuntime.checked); break;
             case 'toggle-page-context':            savePageContextEnabledForPanelRuntime(tgtForRuntime.checked); break;
+            case 'toggle-long-prompt-cache':       saveLongPromptCacheForPanelRuntime(tgtForRuntime.checked); break;
             case 'toggle-automation':              handleAutomationToggleForPanelRuntime(tgtForRuntime.checked); break;
             case 'toggle-pdf-print':               savePdfPrintModeForPanelRuntime(tgtForRuntime.checked); break;
             case 'save-reminder-lead-time':        saveReminderLeadTimeForPanelRuntime(tgtForRuntime.value); break;
@@ -22918,8 +23272,7 @@
               if (wrapForModelSearch) wrapForModelSearch.classList.toggle('has-value', tgtForRuntime.value.length > 0);
               break;
             }
-            case 'filter-input-cost': applyPriceCapInputForModelPickerForPanelRuntime('input', tgtForRuntime.value); break;
-            case 'filter-output-cost': applyPriceCapInputForModelPickerForPanelRuntime('output', tgtForRuntime.value); break;
+            case 'filter-price': applyPriceBoundInputForModelPickerForPanelRuntime(tgtForRuntime.dataset.priceAxis, tgtForRuntime.dataset.priceBound, tgtForRuntime.value); break;
             case 'content-search-input': {
               const scForCsInput = tgtForRuntime.closest('[data-content-search-scope]');
               if (scForCsInput) scheduleContentSearchForPanelRuntime(scForCsInput);
@@ -22941,6 +23294,7 @@
       bindEditableFocusIsolationForPanelRuntime(root);
       bindDragDropForPanelRuntime(root);
       bindSelectorTabHoverTooltipForPanelRuntime(root);
+      bindReasoningEffortRowWidthForPanelRuntime();
 
       // Snapshot the dropdown's open state on mousedown, before the capture-phase
       // click handler closes everything. Toggle functions read this to decide
@@ -22962,6 +23316,11 @@
           case 'toggle-model-picker': {
             const ddForModel = root.getElementById('model-picker-dropdown');
             preclickOpenStateForPanelRuntime = ddForModel ? ddForModel.classList.contains('open') : false;
+            break;
+          }
+          case 'toggle-effort-menu': {
+            const menuForEffortSnap = root.getElementById('effort-menu');
+            preclickOpenStateForPanelRuntime = menuForEffortSnap ? menuForEffortSnap.classList.contains('open') : false;
             break;
           }
           case 'toggle-note-dropdown': {
@@ -23436,12 +23795,17 @@
       }
 
       try {
-        var approxSizeForCtxMenu = Math.floor(dataUrlForCtxMenu.length * 0.75);
+        // The stored image's bytes, from its data URL (shared/byteTransfer.js). 0.75 of the whole
+        // URL counted its "data:image/png;base64," header and the padding as bytes.
+        var byteTransferForCtxMenu = (globalThis.ABChatShared || {}).byteTransfer;
+        var sizeForCtxMenu = byteTransferForCtxMenu && typeof byteTransferForCtxMenu.dataUrlByteLength === 'function'
+          ? byteTransferForCtxMenu.dataUrlByteLength(dataUrlForCtxMenu)
+          : Math.floor(dataUrlForCtxMenu.length * 0.75);
         var persistedBlobForCtxMenu = await createAttachmentBlobForPanelRuntime({
           name: displayNameForCtxMenu,
           kind: 'image',
           mimeType: mimeTypeForCtxMenu,
-          size: approxSizeForCtxMenu,
+          size: sizeForCtxMenu,
           dataUrl: dataUrlForCtxMenu
         });
         if (!pendingChipForCtxMenu) return;
@@ -23449,7 +23813,7 @@
         pendingChipForCtxMenu.dataset.attachName = displayNameForCtxMenu;
         pendingChipForCtxMenu.dataset.attachRefId = String(Number(persistedBlobForCtxMenu && persistedBlobForCtxMenu.id) || '');
         pendingChipForCtxMenu.dataset.attachMimeType = mimeTypeForCtxMenu;
-        pendingChipForCtxMenu.dataset.attachSize = String(approxSizeForCtxMenu);
+        pendingChipForCtxMenu.dataset.attachSize = String(sizeForCtxMenu);
         pendingChipForCtxMenu.dataset.attachKind = 'image';
         pendingChipForCtxMenu.dataset.attachContent = '';
         pendingChipForCtxMenu.dataset.attachPageUrl = pageUrlForCtxMenu;
@@ -23951,6 +24315,10 @@
         pageChangeUnsubscribeForPanelRuntime = null;
       }
       pageChangeSubscribedRuntimeForPanelRuntime = null;
+      if (effortRowResizeObserverForPanelRuntime) {
+        try { effortRowResizeObserverForPanelRuntime.disconnect(); } catch (e) {}
+        effortRowResizeObserverForPanelRuntime = null;
+      }
     };
 
     // Kick off the libs ready gate as the final step of initialisation so all

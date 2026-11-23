@@ -15,10 +15,35 @@
 // and one whose pictures the provider refused, and checks that only the second is attached. With
 // the shown check in panel/panelGeneratedFiles.js turned off (every shown image attached, as
 // before), that check fails with both images attached.
+//
+// The reasoning effort control is measured the same way, on a chat whose model lists levels: the
+// row at every width down to 300px, the menu, the model-switch rule, and the level going with the
+// run and staying with its chat. Run against the code before the control, 18 of its 19 checks fail;
+// the one that passes checks the control is hidden on a chat whose model lists no levels.
+//
+// A model not listed as reasoning by default (Claude Haiku 5.5, which thinks with nothing sent) is
+// checked too: the control shows Default, Off and Medium are picks that change it, and the model
+// list's tooltip claims no default. Against the code that took Off as such a model's default, 6 of
+// those 7 checks fail; the one that passes checks the first model's default after switching back.
+// There the control read Off while the model thought, and an Off pick stored nothing. The model
+// list's brain mark and Reasoning filter are checked on the same models: against the rule that used
+// the listing's on-by-default flag alone, both checks fail, with Haiku 5.5 unmarked and filtered out.
+//
+// Last, a level picked in a new chat goes with that chat's first message. Against the send path
+// that did not restore the level after selecting the chat it creates, 3 of those 5 checks fail: the
+// run started with no level, the control fell back to Off, and the chat was saved with none.
+//
+// In a wide expanded panel a reply's paragraphs, lists and headings stop at 750px, while its table,
+// code block and image, the message list and the composer use the whole chat column. A streaming
+// reply's paragraph stops at 750px too. Against the earlier 80ch cap on the message list and the
+// composer, 3 of these 5 checks fail, everything held to 705px. With no prose cap, the paragraph and
+// streaming checks fail at 950px. With the image paragraph capped too, the image check fails at
+// 750px. Without the streaming rule, the streaming check fails at 950px. With the whole reply
+// capped at 750px, the paragraph check fails, since the reply itself is no wider than 750px.
 import { createRequire } from 'node:module';
 import { waitUntil } from '../lib/cdp.mjs';
 import { checkList, startWithExtension } from '../lib/extension.mjs';
-import { openPage, panelHelpers, prepareExtension, togglePanel, waitForPanelReady } from '../lib/panelPage.mjs';
+import { DEFAULT_MODEL, MODEL_CACHE_KEY, openPage, panelHelpers, prepareExtension, togglePanel, waitForPanelReady } from '../lib/panelPage.mjs';
 
 // The texts the agent loop writes into an image's result, taken from the loop's own rules so this
 // check does not lean on the panel's copy.
@@ -77,6 +102,34 @@ export async function run({ extPath, urls }) {
       await add({ role: 'assistant', content: 'Here are both pictures.', md: 'Here are both pictures.' });
       return { chatId: chat.id, seen: seen.id, unseen: unseen.id };
     })()`);
+    // A reasoning model with levels to choose from, added to the seeded list, and a chat that uses it.
+    // The default model lists none, so the effort control stays hidden in the checks before its own.
+    const REASONING_MODEL = { id: 'anthropic/claude-opus-5.5', name: 'Anthropic: Claude Opus 5.5', promptCostPerMillion: 5, completionCostPerMillion: 25, contextLength: 1000000, supportsVision: true, canReason: true, reasoningMandatory: true, reasoningDefaultOn: true, reasoningDefaultEffort: 'high', supportedEfforts: ['max', 'xhigh', 'high', 'medium', 'low'] };
+    // Off by default, as OpenRouter lists it: not mandatory, no default_enabled, and a default_effort
+    // that applies only once reasoning is turned on.
+    const OFF_BY_DEFAULT_MODEL = { id: 'anthropic/claude-haiku-5.5', name: 'Anthropic: Claude Haiku 5.5', promptCostPerMillion: 0.1, completionCostPerMillion: 0.5, contextLength: 1000000, supportsVision: true, canReason: true, reasoningMandatory: false, reasoningDefaultOn: false, reasoningDefaultEffort: 'medium', supportedEfforts: ['max', 'xhigh', 'high', 'medium', 'low', 'none'] };
+    await chrome.evaluate(worker, `new Promise((r) => chrome.storage.local.get(${JSON.stringify(MODEL_CACHE_KEY)}, (o) => { const e = o[${JSON.stringify(MODEL_CACHE_KEY)}]; e.chatModels.push(${JSON.stringify(REASONING_MODEL)}, ${JSON.stringify(OFF_BY_DEFAULT_MODEL)}); chrome.storage.local.set({ ${JSON.stringify(MODEL_CACHE_KEY)}: e }, r); }))`);
+    const effortChatId = await chrome.evaluate(worker, `(async () => {
+      const repo = ABChatShared.panelDataRepo;
+      const chat = await repo.createChat({ title: 'Effort test', type: 'chat', lastModel: ${JSON.stringify(REASONING_MODEL.id)} });
+      await repo.createMessage(chat.id, { role: 'user', content: 'plan my week', md: 'plan my week' }, { touchChat: false });
+      await repo.createMessage(chat.id, { role: 'assistant', content: 'a plan', md: 'a plan' }, { touchChat: false });
+      return chat.id;
+    })()`);
+    // A reply with a long paragraph, a list, a heading, a table, a code block and an image 1400px
+    // wide, for the prose width checks.
+    const WIDE_SVG = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="40"><rect width="1400" height="40" fill="#8aa"/></svg>').toString('base64');
+    const LONG_LINE = 'A heat pump moves heat rather than making it, which is why its efficiency is quoted as a coefficient of performance instead of a percentage, and why that ratio falls as the outdoor air gets colder.';
+    const PROSE_MD = ['## ' + LONG_LINE, '', LONG_LINE + ' ' + LONG_LINE, '', '- ' + LONG_LINE, '- short item', '',
+      '| Option | Install cost | Yearly running cost | Lifespan |', '|---|---|---|---|', '| Air source heat pump | $9,000 to $14,000 | $900 | 15 to 20 years |', '',
+      '```js', 'const yearlySaving = (gasCost - heatPumpCost) * years;', '```', '', '![wide](' + WIDE_SVG + ')'].join('\n');
+    const proseChatId = await chrome.evaluate(worker, `(async () => {
+      const repo = ABChatShared.panelDataRepo;
+      const chat = await repo.createChat({ title: 'Prose width', type: 'chat' });
+      await repo.createMessage(chat.id, { role: 'user', content: 'compare them', md: 'compare them' }, { touchChat: false });
+      await repo.createMessage(chat.id, { role: 'assistant', content: ${JSON.stringify(PROSE_MD)}, md: ${JSON.stringify(PROSE_MD)} }, { touchChat: false });
+      return chat.id;
+    })()`);
     const page = await openPage(ext, pageUrl);
     await togglePanel(ext, pageUrl);
     await waitForPanelReady(ext, page);
@@ -97,6 +150,21 @@ export async function run({ extPath, urls }) {
       if (c) { const cr = c.getBoundingClientRect(); const range = document.createRange(); range.selectNodeContents(c); const tr = range.getBoundingClientRect(); counter = { text: c.textContent, boxW: Math.round(cr.width), textW: Math.round(tr.width), shown: tr.width > 0 && tr.top >= cr.top - 0.5 && tr.bottom <= cr.bottom + 0.5 }; }
       return { vw: innerWidth, narrow: host.classList.contains('layout-narrow'), panelW: Math.round(panel.width), mainW: Math.round(main.width), rowW: Math.round(ibr.width), pickW: Math.round(pick.width), truncated: label.scrollWidth > label.clientWidth, pickInside: pick.left >= ibr.left - 0.5 && pick.right <= mic.left, sendInside: send.right <= ibr.right + 0.5 && send.left >= pick.right, overflow: ib.scrollWidth > ib.clientWidth + 1, counter };`);
     const counterOk = (r) => !r.counter || !r.counter.shown || r.counter.boxW >= r.counter.textW - 1;
+    const effort = () => inPanel(`const btn = root.getElementById('effort-btn'); const menu = root.getElementById('effort-menu'); const ibEl = root.querySelector('.input-bottom'); const ib = ibEl.getBoundingClientRect(); const pick = root.getElementById('model-picker-btn').getBoundingClientRect(); const mic = root.getElementById('voice-input-btn').getBoundingClientRect(); const send = root.querySelector('.send-btn').getBoundingClientRect(); const b = btn.getBoundingClientRect(); const panel = root.querySelector('.panel').getBoundingClientRect(); const m = menu.getBoundingClientRect(); const lab = root.getElementById('model-picker-label');
+      return { truncated: lab.scrollWidth > lab.clientWidth, shown: vis('#effort-wrap') === true, wide: vis('#effort-label') === true, label: root.getElementById('effort-label').textContent, title: btn.title, changed: btn.classList.contains('is-changed'), icon: root.getElementById('effort-icon-slot').dataset.icon, btnW: Math.round(b.width), btnH: Math.round(b.height), panelW: Math.round(panel.width), rowW: Math.round(ib.width), pickW: Math.round(pick.width), between: b.left >= pick.right - 0.5 && b.right <= mic.left + 0.5, sendInside: send.right <= ib.right + 0.5, overflow: ibEl.scrollWidth > ibEl.clientWidth + 1, menuOpen: menu.classList.contains('open'), menuInPanel: m.left >= panel.left - 0.5 && m.right <= panel.right + 0.5,
+        rows: Array.from(root.querySelectorAll('#effort-menu-items .effort-item')).map((e) => (e.getAttribute('aria-checked') === 'true' ? '* ' : '') + e.querySelector('.effort-item-label').textContent + (e.querySelector('.effort-item-default') ? ' (default)' : '')),
+        model: root.getElementById('chat-model-select').value };`);
+    const pickModel = async (modelId) => {
+      await mouseClick('#model-picker-btn');
+      await clickWhenPresent(`[data-action="select-model"][data-model-id="${modelId}"]`, 'model ' + modelId);
+    };
+    // Widths in the open reply, plus a streaming reply's paragraph, staged in the message list
+    // and removed again.
+    const prose = () => inPanel(`const main = root.getElementById('chat-main').getBoundingClientRect(); const list = root.getElementById('chat-messages-content'); const comp = root.querySelector('.chat-input-area').getBoundingClientRect(); const text = root.querySelector('#chat-messages-content .msg-bubble.asst .msg-text');
+      const w = (sel) => { const el = text && text.querySelector(sel); return el ? Math.round(el.getBoundingClientRect().width) : -1; };
+      const live = document.createElement('div'); live.className = 'msg-wrap'; live.innerHTML = '<div class="msg-bubble asst"><div class="abchat-lt-text"><p>' + 'streamed words '.repeat(80) + '</p></div></div>'; list.appendChild(live); const liveP = Math.round(live.querySelector('p').getBoundingClientRect().width); live.remove();
+      const img = text && text.querySelector('img');
+      return { mainW: Math.round(main.width), listW: Math.round(list.getBoundingClientRect().width), compW: Math.round(comp.width), textW: text ? Math.round(text.getBoundingClientRect().width) : -1, p: w(':scope > p:not(:has(img))'), ul: w(':scope > ul'), h2: w(':scope > h2'), table: w(':scope > table'), code: w(':scope > .code-block-wrapper'), img: img ? Math.round(img.getBoundingClientRect().width) : -1, liveP };`);
     const tasksRow = async () => {
       await showTab('tasks');
       const out = await inPanel(`const m = root.querySelector('.tasks-main').getBoundingClientRect(); const f = root.querySelector('.tasks-row1 .filter-tabs').getBoundingClientRect(); const n = root.querySelector('.tasks-row1 .sec-btn').getBoundingClientRect(); return { mainR: Math.round(m.right), filterR: Math.round(f.right), wrapped: f.top > n.bottom - 1 };`);
@@ -218,11 +286,98 @@ export async function run({ extPath, urls }) {
     await openChat();
     await checkSoon('with no stored draft the composer opens empty with Deep research off', () => inPanel(`return { n: root.querySelectorAll('.input-chips-row .ic').length, on: vis('#composer-research-chip') === true, text: root.querySelector('.chat-textarea').value };`), (x) => x.n === 0 && !x.on && x.text === '');
 
+    // Reasoning effort, on a chat whose model lists levels.
+    await clickWhenPresent(`[data-action="select-chat"][data-chat-id="${effortChatId}"]`, 'effort chat');
+    const effortAt600 = await checkSoon('a chat on a model with levels shows the effort control at the model default', effort,
+      (x) => x.shown && x.model === REASONING_MODEL.id && x.label === 'High' && x.icon === 'brain' && !x.changed && x.title === 'Reasoning effort: High (model default)');
+    check('600px panel: the level\'s word shows and the model name is whole', effortAt600.wide && effortAt600.label === 'High' && !effortAt600.truncated && effortAt600.between && effortAt600.sendInside && !effortAt600.overflow, effortAt600);
+    const effortSweep = [];
+    for (const width of [520, 470, 440, 420, 400, 380, 360, 336, 320]) {
+      await setViewport(width);
+      effortSweep.push(await effort());
+    }
+    check('narrowing to 300px with the effort control: mic and send stay in the row and nothing overflows', effortSweep.every((x) => x.sendInside && !x.overflow), effortSweep.filter((x) => !x.sendInside || x.overflow));
+    check('narrowing to 300px: the picker never drops below 100px and the control sits between it and the mic', effortSweep.every((x) => x.pickW >= 100 && x.between), effortSweep.map((x) => [x.panelW, x.pickW, x.btnW]));
+    // The word never costs the model name any width: while it shows, the picker is as wide as it is
+    // with room to spare, and its label is not cut.
+    check('the level\'s word shows only while the picker keeps its natural width', effortSweep.some((x) => x.wide) && effortSweep.every((x) => !x.wide || (x.pickW >= effortAt600.pickW - 1 && !x.truncated)), effortSweep.map((x) => [x.panelW, x.wide, x.pickW, x.truncated]));
+    const effortFloor = effortSweep[effortSweep.length - 1];
+    check('300px panel: the control is a 28px round button with no word, and the picker keeps more than its floor', effortFloor.panelW === 300 && !effortFloor.wide && effortFloor.btnW === 28 && effortFloor.btnH === 28 && effortFloor.pickW >= 110, effortFloor);
+    await mouseClick('#effort-btn');
+    await checkSoon('300px panel: the menu opens inside the panel with the model\'s levels, highest first, and the default ticked', effort,
+      (x) => x.menuOpen && x.menuInPanel && JSON.stringify(x.rows) === JSON.stringify(['Max', 'Extra high', '* High (default)', 'Medium', 'Low']));
+    await mouseClick('#effort-menu-items .effort-item[data-effort="max"]');
+    await checkSoon('picking Max closes the menu and shows Max in the accent colour, with the default in the tooltip', effort,
+      (x) => !x.menuOpen && x.changed && x.label === 'Max' && x.icon === 'brain' && x.title === 'Reasoning effort: Max. The model default is High.');
+    await mouseClick('#effort-btn');
+    await checkSoon('the menu ticks Max when it opens again', effort, (x) => x.menuOpen && x.rows.indexOf('* Max') === 0);
+    await mouseClick('#effort-btn');
+    await checkSoon('a second click on the button closes the menu', effort, (x) => !x.menuOpen);
+    await pickModel(DEFAULT_MODEL.id);
+    await checkSoon('a model with no levels hides the control', effort, (x) => !x.shown && x.model === DEFAULT_MODEL.id);
+    await pickModel(REASONING_MODEL.id);
+    await checkSoon('switching back shows the default: Max did not carry over through a model without it', effort, (x) => x.shown && !x.changed && x.label === 'High' && x.icon === 'brain');
+    await setViewport(1600, 1000);
+
+    // A model not listed as reasoning by default. The listing does not say what it does with nothing
+    // sent (Haiku 5.5 thinks anyway), so the control shows Default and every level is a pick that is
+    // sent, Off included.
+    await mouseClick('#model-picker-btn');
+    const pickerTooltips = await waitUntil(() => inPanel(`const t = (id) => { const b = root.querySelector('[data-action="select-model"][data-model-id="' + id + '"]'); return b ? b.title : null; }; return { off: t(${JSON.stringify(OFF_BY_DEFAULT_MODEL.id)}), on: t(${JSON.stringify(REASONING_MODEL.id)}) };`), (x) => typeof x.off === 'string' && typeof x.on === 'string');
+    check('the model list claims no default for that model, and names the default level of one that is always on',
+      /\nReasoning: supported$/.test(pickerTooltips.off) && /\nReasoning: always on \(High\)$/.test(pickerTooltips.on), pickerTooltips);
+    // The brain mark and the Reasoning filter cover every model that can be made to reason here, so
+    // Haiku 5.5 has the mark and passes the filter, and a model with no levels has neither.
+    const markRead = () => inPanel(`const rowFor = (id) => root.querySelector('[data-action="select-model"][data-model-id="' + id + '"]');
+      const markOf = (id) => { const b = rowFor(id); return b ? !!b.querySelector('.mp-reasoning-mark') : null; };
+      const shownOf = (id) => { const b = rowFor(id); return b ? b.getClientRects().length > 0 : null; };
+      return { marks: { haiku: markOf(${JSON.stringify(OFF_BY_DEFAULT_MODEL.id)}), opus: markOf(${JSON.stringify(REASONING_MODEL.id)}), plain: markOf(${JSON.stringify(DEFAULT_MODEL.id)}) },
+        shown: { haiku: shownOf(${JSON.stringify(OFF_BY_DEFAULT_MODEL.id)}), opus: shownOf(${JSON.stringify(REASONING_MODEL.id)}), plain: shownOf(${JSON.stringify(DEFAULT_MODEL.id)}) },
+        filterOn: root.getElementById('mp-reasoning-filter').getAttribute('aria-pressed') === 'true' };`);
+    const marksBefore = await markRead();
+    check('the brain mark is on Haiku 5.5 and Opus 5.5, and not on a model with no levels',
+      marksBefore.marks.haiku === true && marksBefore.marks.opus === true && marksBefore.marks.plain === false, marksBefore);
+    await mouseClick('#mp-reasoning-filter');
+    await checkSoon('the Reasoning filter keeps Haiku 5.5 and Opus 5.5 and hides the model with no levels', markRead,
+      (x) => x.filterOn && x.shown.haiku === true && x.shown.opus === true && x.shown.plain === false);
+    await mouseClick('#mp-reasoning-filter');
+    await checkSoon('turning the filter off shows every model again', markRead, (x) => !x.filterOn && x.shown.plain === true);
+    await clickWhenPresent(`[data-action="select-model"][data-model-id="${OFF_BY_DEFAULT_MODEL.id}"]`, 'model ' + OFF_BY_DEFAULT_MODEL.id);
+    await checkSoon('that model shows Default, not a level', effort,
+      (x) => x.shown && x.model === OFF_BY_DEFAULT_MODEL.id && x.label === 'Default' && x.icon === 'brain' && x.label === 'Default' && !x.changed && x.title === 'Reasoning effort: model default');
+    await mouseClick('#effort-btn');
+    await checkSoon('its menu ticks Default first and lists every level, Off included, as a pick', effort,
+      (x) => x.menuOpen && JSON.stringify(x.rows) === JSON.stringify(['* Default', 'Max', 'Extra high', 'High', 'Medium', 'Low', 'Off']));
+    await mouseClick('#effort-menu-items .effort-item[data-effort="none"]');
+    await checkSoon('picking Off shows it in the accent colour as a change', effort,
+      (x) => !x.menuOpen && x.changed && x.label === 'Off' && x.icon === 'brain-off' && x.label === 'Off' && x.title === 'Reasoning effort: Off');
+    await mouseClick('#effort-btn');
+    await mouseClick('#effort-menu-items .effort-item[data-effort="medium"]');
+    await checkSoon('picking Medium shows it in the accent colour as a change', effort,
+      (x) => !x.menuOpen && x.changed && x.label === 'Medium' && x.icon === 'brain' && x.label === 'Medium' && x.title === 'Reasoning effort: Medium');
+    // Back to Default before switching, so Medium does not carry over to the model the checks below use.
+    await mouseClick('#effort-btn');
+    await mouseClick('#effort-menu-items .effort-item[data-effort=""]');
+    await checkSoon('picking Default goes back to it', effort, (x) => !x.menuOpen && !x.changed && x.label === 'Default' && x.icon === 'brain');
+    await pickModel(REASONING_MODEL.id);
+    await checkSoon('back on the first model, the control shows its default', effort, (x) => x.shown && !x.changed && x.label === 'High' && x.icon === 'brain');
+
     await setMode('expanded');
     await openChat();
     r = await row();
     let t = await tasksRow();
     check('expanded at 1600px: picker not truncated, tasks filter on one row', !r.truncated && r.sendInside && !t.wrapped && t.filterR <= t.mainR, { r, t });
+    await clickWhenPresent(`[data-action="select-chat"][data-chat-id="${proseChatId}"]`, 'prose chat');
+    let pr = await checkSoon('expanded at 1600px: the message list and the composer fill the chat column', prose,
+      (x) => x.table > 0 && x.listW >= x.mainW - 30 && Math.abs(x.compW - (x.mainW - 20)) <= 1);
+    check('expanded at 1600px: a reply\'s paragraph, list and heading stop at 750px', pr.textW > 900 && pr.p === 750 && pr.ul === 750 && pr.h2 === 750, pr);
+    check('expanded at 1600px: its table, code block and image use the whole reply width', pr.table === pr.textW && pr.code === pr.textW && pr.img === pr.textW, pr);
+    check('expanded at 1600px: a streaming reply\'s paragraph stops at 750px too', pr.liveP === 750, pr);
+    await setViewport(720);
+    pr = await prose();
+    check('expanded at 720px, under 750px: the paragraph and the composer fill their columns', pr.textW < 750 && pr.p === pr.textW && Math.abs(pr.compW - (pr.mainW - 20)) <= 1, pr);
+    await setViewport(1600, 1000);
+    await openChat();
     for (const width of [900, 720]) {
       await setViewport(width);
       r = await row();
@@ -244,7 +399,7 @@ export async function run({ extPath, urls }) {
     // off. The hand-off to the agent loop is swallowed in this world, so no request leaves the
     // browser; the chat already has messages, so no title is generated either.
     await inPanel(`const sendForTest = chrome.runtime.sendMessage.bind(chrome.runtime);
-      chrome.runtime.sendMessage = function (m, cb) { if (m && m.action === 'agentRunStart') { if (typeof cb === 'function') cb({ ok: true }); return undefined; } return sendForTest.apply(null, arguments); };
+      chrome.runtime.sendMessage = function (m, cb) { if (m && m.action === 'agentRunStart') { (window.__runStartsForTest = window.__runStartsForTest || []).push(m.params || {}); if (typeof cb === 'function') cb({ ok: true }); return undefined; } return sendForTest.apply(null, arguments); };
       return 1;`);
     await mouseClick('#attach-btn');
     await mouseClick('#ap-research-item');
@@ -261,6 +416,11 @@ export async function run({ extPath, urls }) {
       const sent = chat.messages.filter((m) => m.role === 'user' && m.content === 'deep research send check');
       return sent.length === 1 && sent[0].research === true;
     })()`), (x) => x === true);
+    // The hour-long prompt cache setting goes with the run, read at send time. Nothing is stored, so
+    // it is on. Fails against the code before the setting, where the run start carries no such field.
+    const runStartsCache = () => inPanel(`return (window.__runStartsForTest || []).map((p) => p.longPromptCache);`);
+    await checkSoon('the run starts with the hour-long prompt cache on, the default', runStartsCache, (x) => Array.isArray(x) && x.length === 1 && x[0] === true);
+    await chrome.evaluate(worker, `new Promise((r) => chrome.storage.sync.get('abchatSettings', (v) => chrome.storage.sync.set({ abchatSettings: Object.assign({}, v.abchatSettings, { longPromptCache: false }) }, r)))`);
 
     // The next message in the image chat carries only the image the model has not seen. The hand-off
     // is still swallowed, so the saved user message is what the next request would be built from.
@@ -274,6 +434,53 @@ export async function run({ extPath, urls }) {
       const sent = chat.messages.filter((m) => m.role === 'user' && m.content === 'image staging check');
       return sent.length === 1 ? (sent[0].chips || []).map((c) => Number(c.refId)) : null;
     })()`), (x) => Array.isArray(x) && x.length === 1 && x[0] === imageChat.unseen);
+    await checkSoon('with the setting turned off, the next run starts with longPromptCache: false', runStartsCache, (x) => Array.isArray(x) && x.length === 2 && x[1] === false);
+
+    // A level picked in a chat goes with the run and is saved on the chat, which keeps it: another
+    // chat does not show it, coming back does, and a new chat starts at the default. Against the
+    // code before the level was sent, the run starts carry no reasoningEffort.
+    const runStartsEffort = () => inPanel(`return (window.__runStartsForTest || []).map((p) => p.reasoningEffort);`);
+    await clickWhenPresent(`[data-action="select-chat"][data-chat-id="${effortChatId}"]`, 'effort chat');
+    await checkSoon('the effort chat shows its default level', effort, (x) => x.shown && !x.changed && x.model === REASONING_MODEL.id);
+    await mouseClick('#effort-btn');
+    await checkSoon('the effort menu opens', effort, (x) => x.menuOpen);
+    await mouseClick('#effort-menu-items .effort-item[data-effort="low"]');
+    await checkSoon('Low is picked, and the word shows at 1600px', effort, (x) => x.changed && x.label === 'Low' && x.icon === 'brain' && x.wide && x.label === 'Low');
+    await inPanel(`const ta = root.querySelector('.chat-textarea'); ta.value = 'effort send check'; ta.dispatchEvent(new Event('input', { bubbles: true })); return 1;`);
+    await mouseClick('.send-btn');
+    await checkSoon('runs on a model with no levels send none, and the effort chat\'s run sends Low', runStartsEffort,
+      (x) => Array.isArray(x) && x.length === 3 && x[0] === '' && x[1] === '' && x[2] === 'low');
+    await checkSoon('the chat is saved with its level', () => chrome.evaluate(worker, `(async () => (await ABChatShared.panelDataRepo.getChat(${effortChatId})).lastReasoningEffort)()`), (x) => x === 'low');
+    await clickWhenPresent(`[data-action="select-chat"][data-chat-id="${chatId}"]`, 'test chat');
+    await checkSoon('a chat on a model with no levels hides the control', effort, (x) => !x.shown);
+    await clickWhenPresent(`[data-action="select-chat"][data-chat-id="${effortChatId}"]`, 'effort chat');
+    await checkSoon('coming back, the effort chat still shows Low', effort, (x) => x.shown && x.changed && x.label === 'Low' && x.icon === 'brain' && x.label === 'Low');
+    await clickWhenPresent('[data-action="new-chat"]', 'new chat button');
+    await pickModel(REASONING_MODEL.id);
+    await checkSoon('a new chat on the same model starts at the default, not the last chat\'s Low', effort, (x) => x.shown && !x.changed && x.label === 'High' && x.icon === 'brain');
+
+    // A level picked before a new chat's first send goes with that send. The send creates the chat
+    // and selects it, and selecting loads the new chat's saved level, which is still empty. The
+    // title request a first send makes is stubbed, so no request leaves the browser. The three runs
+    // started above were swallowed and never end, which would hold the panel at its cap of three
+    // active runs, so each is ended the way a real run's end reaches the panel.
+    await inPanel(`const relayForRunEnd = ((globalThis.ABChatContent || {}).ui || {}).panelRuntime;
+      (window.__runStartsForTest || []).forEach((p) => relayForRunEnd.handleRemoteStreamEvent('stream_end', p.chatId, {}));
+      return 1;`);
+    await pickModel(OFF_BY_DEFAULT_MODEL.id);
+    await mouseClick('#effort-btn');
+    await checkSoon('the new chat\'s effort menu opens on the off-by-default model', effort, (x) => x.menuOpen && x.model === OFF_BY_DEFAULT_MODEL.id);
+    await mouseClick('#effort-menu-items .effort-item[data-effort="medium"]');
+    await checkSoon('Medium is picked in the new chat', effort, (x) => !x.menuOpen && x.changed && x.label === 'Medium');
+    await inPanel(`const clientForTitleStub = (globalThis.ABChatAgent || {}).client; if (clientForTitleStub) clientForTitleStub.generateTitle = async () => ({ title: 'Stubbed title', model: 'stub' });
+      const ta = root.querySelector('.chat-textarea'); ta.value = 'new chat effort check'; ta.dispatchEvent(new Event('input', { bubbles: true })); return 1;`);
+    await mouseClick('.send-btn');
+    const newChatRuns = await checkSoon('a new chat\'s first send carries the level picked before it', () => inPanel(`return (window.__runStartsForTest || []).map((p) => ({ chatId: p.chatId, model: p.model, effort: p.reasoningEffort }));`),
+      (x) => Array.isArray(x) && x.length === 4 && x[3].model === OFF_BY_DEFAULT_MODEL.id && x[3].effort === 'medium');
+    await checkSoon('after that send the control still shows Medium', effort, (x) => x.shown && x.changed && x.label === 'Medium' && x.model === OFF_BY_DEFAULT_MODEL.id);
+    const newChatIdForEffort = newChatRuns && newChatRuns[3] ? newChatRuns[3].chatId : 0;
+    await checkSoon('the new chat is saved with the level', () => chrome.evaluate(worker, `(async () => { const c = await ABChatShared.panelDataRepo.getChat(${Number(newChatIdForEffort) || 0}); return c ? { model: c.lastModel, effort: c.lastReasoningEffort } : null; })()`),
+      (x) => x && x.model === OFF_BY_DEFAULT_MODEL.id && x.effort === 'medium');
     return checks;
   } finally {
     await chrome.close();

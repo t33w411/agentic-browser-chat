@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Observe fixture</title>
+<style>
+  body { margin: 0; font: 12px/1.2 sans-serif; }
+  header nav { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; }
+  .layout { display: flex; gap: 12px; }
+  main { flex: 3; }
+  aside { flex: 1; }
+  h1, h2 { font-size: 13px; margin: 4px 0; }
+  .topbar h1 { margin: 0; font: inherit; }
+  [role="grid"] { display: grid; grid-template-columns: repeat(3, 1fr); }
+  [role="row"] { height: 18px; display: flex; gap: 4px; align-items: center; }
+  .spacer { height: 1600px; }
+  footer, .loose { padding: 4px; }
+</style>
+</head>
+<body>
+<!--
+  A page with more controls than one page_observe lists. In a 1600 x 1100 window everything above
+  the spacer is in view: 30 nav links, 6 toolbar buttons, 60 message rows of a checkbox and a link,
+  and 14 sidebar controls under two headings, 170 in all. Below the spacer, out of view: 3 buttons
+  in a labelled group inside main, 10 footer links, and 5 buttons that sit in no region.
+  The header sits inside an <h1>, as Gmail's top bar does. That heading wraps controls, so it is not
+  a title and must not turn the top bar into a section named after its links.
+-->
+<div class="topbar">
+  <h1>
+    <header>
+      <nav aria-label="Primary" id="nav"></nav>
+    </header>
+  </h1>
+</div>
+<div class="layout">
+  <main>
+    <h1>Inbox</h1>
+    <div role="toolbar" aria-label="Actions">
+      <button>Archive</button><button>Delete</button><button>Mark read</button>
+      <button>Move</button><button>Label</button><button>More</button>
+    </div>
+    <div role="grid" aria-label="Messages" id="grid"></div>
+    <div class="spacer"></div>
+    <div role="group" aria-label="Archive settings">
+      <button>Save archive settings</button><button>Reset archive settings</button><button>Export archive</button>
+    </div>
+  </main>
+  <aside>
+    <div>
+      <div>
+        <h2>Filters</h2>
+        <div id="filters"></div>
+      </div>
+      <div>
+        <h2>Saved searches</h2>
+        <div id="saved"></div>
+      </div>
+    </div>
+  </aside>
+</div>
+<footer id="footer"></footer>
+<div class="loose" id="loose"></div>
+<script>
+  (function () {
+    function add(parent, html) { parent.insertAdjacentHTML('beforeend', html); }
+    var nav = document.getElementById('nav');
+    for (var n = 1; n <= 30; n++) add(nav, '<a href="#nav-' + n + '">Nav ' + n + '</a>');
+    var grid = document.getElementById('grid');
+    for (var r = 1; r <= 60; r++) {
+      add(grid, '<div role="row"><input type="checkbox" aria-label="Select message ' + r + '"><a href="#m' + r + '">Message ' + r + ' subject</a></div>');
+    }
+    var filters = document.getElementById('filters');
+    for (var f = 1; f <= 8; f++) add(filters, '<label><input type="checkbox"> Filter ' + f + '</label> ');
+    var saved = document.getElementById('saved');
+    for (var s = 1; s <= 6; s++) add(saved, '<a href="#saved-' + s + '">Saved ' + s + '</a> ');
+    var footer = document.getElementById('footer');
+    for (var l = 1; l <= 10; l++) add(footer, '<a href="#foot-' + l + '">Footer ' + l + '</a> ');
+    var loose = document.getElementById('loose');
+    for (var b = 1; b <= 5; b++) add(loose, '<button>Loose ' + b + '</button> ');
+  })();
+</script>
+</body>
+</html>

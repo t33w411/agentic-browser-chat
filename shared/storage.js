@@ -42,6 +42,9 @@
       alertSound: true,
       reminderLeadTime: 15,
       sendPageContext: true,
+      // Claude models only: the tools and system prompt stay in the provider's cache for an hour
+      // instead of five minutes. Sent to the agent loop as agentRunStart's longPromptCache.
+      longPromptCache: true,
       ttsEngine: "browser"
     };
   }
@@ -205,6 +208,11 @@
         typeof safePatchSettingsForStorage.sendPageContext === "boolean"
           ? safePatchSettingsForStorage.sendPageContext
           : safeBaseSettingsForStorage.sendPageContext,
+      longPromptCache: mergeBooleanForStorage(
+        safeBaseSettingsForStorage.longPromptCache,
+        safePatchSettingsForStorage.longPromptCache,
+        true
+      ),
       ttsEngine:
         safePatchSettingsForStorage.ttsEngine === "browser" ||
         safePatchSettingsForStorage.ttsEngine === "openrouter"

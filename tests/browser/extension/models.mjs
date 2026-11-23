@@ -13,7 +13,7 @@ import { openPage, togglePanel, waitForPanelReady, waitForWorker } from '../lib/
 
 const NO_KEY_TEXT = 'Add your OpenRouter API key to load models';
 const LOAD_FAILED_TEXT = 'Could not load the model list. Open Settings to try again.';
-const CACHE_KEY = 'abchat_model_cache_v16';
+const CACHE_KEY = 'abchat_model_cache_v17';
 // How long the panel is given to save an image model the user did not pick, before the check that
 // it saved none. It would save in the same pass that fills the selects, which the check waits for.
 const UNPICKED_SAVE_SETTLE_MS = 300;
@@ -159,6 +159,26 @@ export async function run({ extPath, urls }) {
       (s) => s.chat && s.chat.options[0].disabled && s.chat.options[0].text === LOAD_FAILED_TEXT && s.chat.value === 'testvendor/saved-chat');
     await checkSoon('when the list cannot load, the image select keeps the saved image model', selects,
       (s) => s.image && s.image.options[0].text === LOAD_FAILED_TEXT && s.image.value === 'retiredvendor/old-image');
+
+    // "Keep Claude's prompt cache for an hour", in the same settings section: on with nothing
+    // stored, a change saves it to the synced settings, and a change from another tab repaints it.
+    // Fails against the code before the setting, where the toggle does not exist.
+    const longCache = () => chrome.evaluate(page, `(() => {
+      const root = document.getElementById('abchat-panel-shadow-host').shadowRoot;
+      const toggle = root.getElementById('settings-long-prompt-cache-toggle');
+      return toggle ? { checked: toggle.checked } : null;
+    })()`, ctx);
+    const storedLongCache = () => inWorker(`new Promise((r) => chrome.storage.sync.get('abchatSettings', (v) => r(v.abchatSettings && 'longPromptCache' in v.abchatSettings ? v.abchatSettings.longPromptCache : 'unset')))`);
+    await checkSoon('the hour-long prompt cache toggle is on when nothing is stored', longCache, (x) => !!x && x.checked === true);
+    await chrome.evaluate(page, `(() => {
+      const toggle = document.getElementById('abchat-panel-shadow-host').shadowRoot.getElementById('settings-long-prompt-cache-toggle');
+      toggle.checked = false;
+      toggle.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })()`, ctx);
+    await checkSoon('turning the toggle off saves longPromptCache: false', storedLongCache, (x) => x === false);
+    await inWorker(`new Promise((r) => chrome.storage.sync.get('abchatSettings', (v) => chrome.storage.sync.set({ abchatSettings: Object.assign({}, v.abchatSettings, { longPromptCache: true }) }, r)))`);
+    await checkSoon('turning it on in another tab repaints the toggle here', longCache, (x) => !!x && x.checked === true);
     return checks;
   } finally {
     await chrome.close();

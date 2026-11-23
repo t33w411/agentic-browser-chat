@@ -266,6 +266,14 @@
     return idsForPictures.length ? idsForPictures.slice(0, MAX_PICTURE_BLOB_IDS_FOR_PANEL_DATA_REPO) : undefined;
   }
 
+  // A reasoning effort level from OpenRouter's model list ("high", "xhigh", "none"), or '' for the
+  // model's default. The pattern matches the one in panel/panelReasoningEffort.js and only keeps
+  // junk out; a new level OpenRouter adds still passes.
+  function normalizeReasoningEffortForPanelDataRepo(valueForEffort) {
+    var textForEffort = typeof valueForEffort === 'string' ? valueForEffort.trim().toLowerCase() : '';
+    return /^[a-z][a-z0-9_-]{0,23}$/.test(textForEffort) ? textForEffort : '';
+  }
+
   function normalizeMessageRecordForPanelDataRepo(chatIdForPanelDataRepo, messageInputForPanelDataRepo, fallbackTimestampForPanelDataRepo) {
     var inputForPanelDataRepo = messageInputForPanelDataRepo || {};
     var normalizedRoleForPanelDataRepo = normalizeMessageRoleForPanelDataRepo(inputForPanelDataRepo.role);
@@ -302,6 +310,9 @@
       displayOnly: Boolean(inputForPanelDataRepo.displayOnly),
       // A user message sent with Deep research on. The agent loop reads it from here.
       research: inputForPanelDataRepo.research === true,
+      // The reasoning effort the request for an assistant reply asked for, '' for the model default.
+      // A cost in a transcript reads differently at Max than at the default.
+      reasoningEffort: normalizeReasoningEffortForPanelDataRepo(inputForPanelDataRepo.reasoningEffort),
       createdAt: normalizeChatTimestampForPanelDataRepo(inputForPanelDataRepo.createdAt, fallbackTimestampForPanelDataRepo || getIsoNowForPanelDataRepo())
     };
   }
@@ -410,6 +421,8 @@
       hasAttachments: Boolean(inputForPanelDataRepo.hasAttachments),
       hasCustomTitle: Boolean(inputForPanelDataRepo.hasCustomTitle),
       lastModel: inputForPanelDataRepo.lastModel ? String(inputForPanelDataRepo.lastModel) : '',
+      // The chat's reasoning effort, '' for the model default. Written with lastModel.
+      lastReasoningEffort: normalizeReasoningEffortForPanelDataRepo(inputForPanelDataRepo.lastReasoningEffort),
       compactionSummary: String(inputForPanelDataRepo.compactionSummary || ''),
       compactedThroughMessageId: normalizeCompactedThroughMessageIdForPanelDataRepo(inputForPanelDataRepo.compactedThroughMessageId),
       compactionUpdatedAt: inputForPanelDataRepo.compactionUpdatedAt
@@ -456,6 +469,9 @@
     }
     if (patchForUpdate.lastModel != null) {
       updateForPanelDataRepo.lastModel = String(patchForUpdate.lastModel);
+    }
+    if (patchForUpdate.lastReasoningEffort != null) {
+      updateForPanelDataRepo.lastReasoningEffort = normalizeReasoningEffortForPanelDataRepo(patchForUpdate.lastReasoningEffort);
     }
     if (patchForUpdate.compactionSummary != null) {
       updateForPanelDataRepo.compactionSummary = String(patchForUpdate.compactionSummary);
@@ -853,6 +869,11 @@
   // Name and mimeType have to match as well. The bytes decide what the text is, but the row also
   // carries the file's identity, and reusing a row named report.pdf for a file the user attached
   // as report-final.pdf would show one name on the chip and report another to the model.
+  //
+  // criteria.withBytes is set for a file whose row keeps the file itself (a PDF or a DOCX). A match
+  // that holds the bytes wins; a match without them, stored before that format kept its bytes, is
+  // still returned so the caller can copy its text into a new row instead of parsing (or paying to
+  // transcribe) the file again. Reusing it as it is would leave the file unviewable for good.
   async function findAttachmentBlobByContentHashForPanelDataRepo(contentHashForPanelDataRepo, criteriaForPanelDataRepo) {
     var dbForPanelDataRepo = requireDbForPanelDataRepo();
     var hashForPanelDataRepo = String(contentHashForPanelDataRepo || '');
@@ -862,23 +883,61 @@
       .where('contentHash')
       .equals(hashForPanelDataRepo)
       .toArray();
+    var withoutBytesForPanelDataRepo = null;
     for (var iForPanelDataRepo = 0; iForPanelDataRepo < matchesForPanelDataRepo.length; iForPanelDataRepo++) {
       var candidateForPanelDataRepo = matchesForPanelDataRepo[iForPanelDataRepo];
       if (String(candidateForPanelDataRepo.name || '') !== String(criteriaObjForPanelDataRepo.name || '')) continue;
       if (String(candidateForPanelDataRepo.mimeType || '') !== String(criteriaObjForPanelDataRepo.mimeType || '')) continue;
       if (String(candidateForPanelDataRepo.kind || '') !== String(criteriaObjForPanelDataRepo.kind || '')) continue;
+      if (criteriaObjForPanelDataRepo.withBytes === true && !hasStoredBytesForPanelDataRepo(candidateForPanelDataRepo)) {
+        if (!withoutBytesForPanelDataRepo) withoutBytesForPanelDataRepo = candidateForPanelDataRepo;
+        continue;
+      }
       return candidateForPanelDataRepo;
     }
-    return null;
+    return withoutBytesForPanelDataRepo;
   }
 
-  async function getAttachmentBlobForPanelDataRepo(blobIdForPanelDataRepo) {
+  function hasStoredBytesForPanelDataRepo(rowForBytes) {
+    return !!rowForBytes && typeof rowForBytes.dataUrl === 'string' && rowForBytes.dataUrl.indexOf('data:') === 0;
+  }
+
+  // options.bytes === false returns the row without its dataUrl, with hasBytes saying whether it
+  // has one. A caller outside the service worker gets the row as a message, so a stored PDF or
+  // DOCX of tens of megabytes would cross the channel on every read; the context builder reads
+  // each attachment's row on every request and needs only its text.
+  async function getAttachmentBlobForPanelDataRepo(blobIdForPanelDataRepo, optionsForPanelDataRepo) {
     var dbForPanelDataRepo = requireDbForPanelDataRepo();
     var numericBlobIdForPanelDataRepo = Number(blobIdForPanelDataRepo);
     if (!Number.isFinite(numericBlobIdForPanelDataRepo)) {
       throw new Error('Invalid attachment blob id');
     }
-    return dbForPanelDataRepo.attachmentBlobs.get(numericBlobIdForPanelDataRepo);
+    var rowForPanelDataRepo = await dbForPanelDataRepo.attachmentBlobs.get(numericBlobIdForPanelDataRepo);
+    if (!rowForPanelDataRepo || !optionsForPanelDataRepo || optionsForPanelDataRepo.bytes !== false) return rowForPanelDataRepo;
+    var withoutBytesForPanelDataRepo = Object.assign({}, rowForPanelDataRepo);
+    withoutBytesForPanelDataRepo.hasBytes = hasStoredBytesForPanelDataRepo(rowForPanelDataRepo);
+    withoutBytesForPanelDataRepo.dataUrlLength = typeof rowForPanelDataRepo.dataUrl === 'string' ? rowForPanelDataRepo.dataUrl.length : 0;
+    withoutBytesForPanelDataRepo.dataUrl = '';
+    return withoutBytesForPanelDataRepo;
+  }
+
+  // One piece of a row's dataUrl, for a caller outside the worker that needs the file itself: a
+  // 50 MB PDF's dataUrl is about 70 million characters, past the 64 MiB one message may carry, so
+  // it is read in pieces of at most MAX_DATA_URL_SLICE_CHARS. Returns { total, slice }, or null
+  // when there is no such row.
+  var MAX_DATA_URL_SLICE_CHARS_FOR_PANEL_DATA_REPO = 16 * 1024 * 1024;
+  async function getAttachmentBlobDataUrlSliceForPanelDataRepo(blobIdForSlice, startForSlice, lengthForSlice) {
+    var dbForPanelDataRepo = requireDbForPanelDataRepo();
+    var numericBlobIdForSlice = Number(blobIdForSlice);
+    if (!Number.isFinite(numericBlobIdForSlice)) {
+      throw new Error('Invalid attachment blob id');
+    }
+    var rowForSlice = await dbForPanelDataRepo.attachmentBlobs.get(numericBlobIdForSlice);
+    if (!rowForSlice) return null;
+    var dataUrlForSlice = typeof rowForSlice.dataUrl === 'string' ? rowForSlice.dataUrl : '';
+    var fromForSlice = Math.max(0, Math.floor(Number(startForSlice) || 0));
+    var sizeForSlice = Math.min(MAX_DATA_URL_SLICE_CHARS_FOR_PANEL_DATA_REPO, Math.max(1, Math.floor(Number(lengthForSlice) || MAX_DATA_URL_SLICE_CHARS_FOR_PANEL_DATA_REPO)));
+    return { total: dataUrlForSlice.length, slice: dataUrlForSlice.slice(fromForSlice, fromForSlice + sizeForSlice) };
   }
 
   async function deleteAttachmentBlobForPanelDataRepo(blobIdForPanelDataRepo) {
@@ -1443,6 +1502,7 @@
     deleteQuestions:              deleteQuestionsForPanelDataRepo,
     createAttachmentBlob:         createAttachmentBlobForPanelDataRepo,
     getAttachmentBlob:            getAttachmentBlobForPanelDataRepo,
+    getAttachmentBlobDataUrlSlice: getAttachmentBlobDataUrlSliceForPanelDataRepo,
     findAttachmentBlobByContentHash: findAttachmentBlobByContentHashForPanelDataRepo,
     deleteAttachmentBlob:         deleteAttachmentBlobForPanelDataRepo,
     deleteAttachmentBlobIfUnreferenced: deleteAttachmentBlobIfUnreferencedForPanelDataRepo,

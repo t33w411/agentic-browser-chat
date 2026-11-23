@@ -16,9 +16,10 @@
        script) so an in-flight run survives a page reload. Scripts are loaded in the
        same dependency order the manifest uses for the content script. Page-DOM-bound
        tools (page_observe, page_act, page_read, page_spreadsheet, page_layout,
-       take_screenshot capture) are delegated back to the target tab's content script; everything else
-       runs here. -->
+       take_screenshot capture, page_view's collector) are delegated back to the target tab's content
+       script; everything else runs here. -->
   <script src="../shared/messages.js"></script>
+  <script src="../shared/byteTransfer.js"></script>
   <script src="../shared/agentRunStop.js"></script>
   <script src="../shared/toolRegistry.js"></script>
   <script src="../shared/storage.js"></script>
@@ -35,8 +36,11 @@
   <script src="pdfOcr.js"></script>
 
   <!-- view_file: its rules (pure, also required by tests/fileView.test.js) and the canvas code that
-       draws its pictures through pdfRaster. Only the agent loop uses them. -->
+       draws its pictures through pdfRaster. Only the agent loop uses them. page_view's rules come
+       next: its tool here draws with fileViewRender, and the content script's collector numbers the
+       page's items with the same file, so it is in the manifest and tabMessaging.js lists too. -->
   <script src="../agent/fileViewRules.js"></script>
+  <script src="../agent/pageViewRules.js"></script>
   <script src="fileViewRender.js"></script>
 
   <script src="../agent/tools.js"></script>

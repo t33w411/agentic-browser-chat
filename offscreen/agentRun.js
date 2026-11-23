@@ -25,6 +25,13 @@
   var globalScopeForAgentRun = globalThis;
   var nsForAgentRun = globalScopeForAgentRun.ABChatOffscreen || {};
 
+  // The worker sends a large answer to a tool here in pieces (an edited DOCX, a printed PDF, a
+  // DOCX's pictures), since one message may carry at most 64 MiB, and agent/toolExec.js takes them
+  // from this document's receiver. offscreen/pdfOcr.js registers the same receiver; listen() makes
+  // only one, whichever file loads first.
+  var byteTransferForAgentRun = (globalScopeForAgentRun.ABChatShared || {}).byteTransfer;
+  if (byteTransferForAgentRun) byteTransferForAgentRun.listen('offscreen', chrome.runtime.onMessage);
+
   var STREAM_TEXT_DEBOUNCE_MS_FOR_AGENT_RUN = 200;
   var TURN_TOTAL_TIMEOUT_MS_FOR_AGENT_RUN = 20 * 60 * 1000;
   // Idle limit: re-armed by every text, tool-call or reasoning chunk, so it measures silence from
@@ -271,6 +278,14 @@
     // content script, so it is delegated there.
     return function captureScreenshotDelegatedForAgentRun() {
       return delegatePageToolForAgentRun('__capture_screenshot__', {}, chatIdForCapture);
+    };
+  }
+
+  // page_view's collector runs in the target tab's content script, which can see the page and
+  // capture its screen; the tool that draws the pictures runs here (agent/toolExec.js).
+  function buildCollectPageMediaForAgentRun(chatIdForCollect) {
+    return function collectPageMediaDelegatedForAgentRun(argsForCollect) {
+      return delegatePageToolForAgentRun('__page_view_collect__', argsForCollect || {}, chatIdForCollect);
     };
   }
 
@@ -546,6 +561,16 @@
     var automationEnabledForRun = Boolean(paramsForRun.automationEnabled);
     var aboutUserForRun = String(paramsForRun.aboutUser || '');
     var agentRulesForRun = String(paramsForRun.agentRules || '');
+    // The settings toggle "Keep Claude's prompt cache for an hour", on unless the panel says false,
+    // so a run started by a panel copy from before the setting keeps the default.
+    var systemCacheTtlForRun = paramsForRun.longPromptCache === false ? '' : '1h';
+    // The chat's reasoning effort from the composer, '' for the model's default. The panel sends
+    // only a level the model lists in OpenRouter's model list; the pattern keeps junk out.
+    var reasoningEffortForRun = (typeof paramsForRun.reasoningEffort === 'string' && /^[a-z][a-z0-9_-]{0,23}$/.test(paramsForRun.reasoningEffort))
+      ? paramsForRun.reasoningEffort
+      : '';
+    // Set when the provider refuses the level. The run carries on at the model's default.
+    var reasoningEffortRefusedForRun = false;
     var targetTabIdForRun = (typeof paramsForRun.targetTabId === 'number') ? paramsForRun.targetTabId : null;
     var initiatorTabIdForRun = (typeof paramsForRun.initiatorTabId === 'number') ? paramsForRun.initiatorTabId : targetTabIdForRun;
     var visualPreflightSessionIdForRun = String(paramsForRun.visualPreflightSessionId || ('vp_' + Date.now().toString(36)));
@@ -1097,6 +1122,7 @@
             tool_choice: toolDefsForRun.length > 0 ? (toolChoiceForIterForRun || 'auto') : undefined,
             parallel_tool_calls: toolDefsForRun.length > 0 ? researchModeForRun : undefined,
             research: researchModeForRun || undefined,
+            reasoning: reasoningEffortForRun ? { effort: reasoningEffortForRun } : undefined,
             provider: { sort: 'throughput' },
             tools: toolDefsForRun.map(function (t) { return t && t.function ? t.function.name : (t.type || t.name || ''); })
           };
@@ -1132,9 +1158,11 @@
                 apiKey: apiKey,
                 messages: apiMessages,
                 sessionId: 'abchat-' + chatId,
+                systemCacheTtl: systemCacheTtlForRun,
                 tools: toolDefsForRun.length > 0 ? toolDefsForRun : undefined,
                 tool_choice: toolChoiceForIterForRun,
                 parallelToolCalls: researchModeForRun,
+                reasoningEffort: reasoningEffortRefusedForRun ? '' : reasoningEffortForRun,
                 signal: controllerForRun.signal,
                 onDelta: function (deltaForLoop) {
                   armStreamIdleTimeoutForRun();
@@ -1154,7 +1182,10 @@
               if (viewImagesMessageForIterForRun && fileViewRulesForRun && /^OpenRouter error (400|404|413|422)\b/.test(streamErrTextForRun)) {
                 var viewIndexForRun = apiMessages.indexOf(viewImagesMessageForIterForRun);
                 if (viewIndexForRun !== -1) {
-                  apiMessages.splice(viewIndexForRun, 1, { role: 'user', content: fileViewRulesForRun.refusedNote(streamErrTextForRun) });
+                  apiMessages.splice(viewIndexForRun, 1, {
+                    role: 'user',
+                    content: fileViewRulesForRun.refusedNote(streamErrTextForRun, fileViewRulesForRun.imagesMessageHasPagePictures(viewImagesMessageForIterForRun))
+                  });
                 }
                 if (viewBudgetForRun) {
                   viewBudgetForRun.refused = 'view_file is off for the rest of this reply: the model\'s provider refused the pictures it sent earlier. Do not tell the user you checked how the file looks.';
@@ -1164,15 +1195,25 @@
                 viewImagesMessageForIterForRun = null;
                 continue;
               }
+              var refusedBeforeStreamForRun = /^OpenRouter error (400|404|422)\b/.test(streamErrTextForRun);
               // A provider that cannot force a tool call rejects the request before streaming. Send
-              // the same step again without forcing, and stop forcing for the rest of the run. Any
-              // other error, or a second failure, goes to the run's normal error path.
-              if (toolChoiceForIterForRun !== 'required' || !/^OpenRouter error (400|404|422)\b/.test(streamErrTextForRun)) {
-                throw streamErrForRun;
+              // the same step again without forcing, and stop forcing for the rest of the run.
+              // Checked before the effort: Anthropic refuses forcing while thinking is on, so
+              // dropping the user's level first would cost a round trip and the level as well.
+              if (toolChoiceForIterForRun === 'required' && refusedBeforeStreamForRun) {
+                researchToolChoiceRefusedForRun = true;
+                toolChoiceForIterForRun = undefined;
+                continue;
               }
-              researchToolChoiceRefusedForRun = true;
-              toolChoiceForIterForRun = undefined;
-              continue;
+              // A provider that refuses the chat's reasoning effort (a model whose levels changed
+              // since the panel's model list was cached) rejects the request the same way. Send the
+              // step again at the model's default, and keep the default for the rest of the run.
+              // Any other error, or a second failure, goes to the run's normal error path.
+              if (reasoningEffortForRun && !reasoningEffortRefusedForRun && refusedBeforeStreamForRun) {
+                reasoningEffortRefusedForRun = true;
+                continue;
+              }
+              throw streamErrForRun;
             }
             if (resultForLoop && typeof resultForLoop.resolvedModel === 'string' && resultForLoop.resolvedModel) {
               logResolvedModelForRun = resultForLoop.resolvedModel;
@@ -1204,7 +1245,8 @@
         logTurnsForRun.push(Object.assign({
           turnIndex: iterCount,
           latencyMs: Date.now() - turnStartTimeForRun,
-          toolChoice: toolChoiceForIterForRun || undefined
+          toolChoice: toolChoiceForIterForRun || undefined,
+          reasoningEffort: (reasoningEffortForRun && !reasoningEffortRefusedForRun) ? reasoningEffortForRun : undefined
         }, turnRequestForLog, {
           responseText: resultForLoop && resultForLoop.message ? (resultForLoop.message.content || '') : '',
           responseToolCalls: resultForLoop && resultForLoop.message ? (resultForLoop.message.tool_calls || []) : [],
@@ -1273,7 +1315,9 @@
           usageTotalTokens: logUsageForRun ? (Number(logUsageForRun.total_tokens) || 0) : 0,
           usageReasoningTokens: (logUsageForRun && logUsageForRun.completion_tokens_details) ? (Number(logUsageForRun.completion_tokens_details.reasoning_tokens) || 0) : 0,
           usageCost: thisLLMCostForRun + unsavedSideCostForRecordForRun,
-          searchSources: !hasToolCalls ? sourcesForReplyForAgentRun(accumulatedSearchSourcesForRun, readPagesForRun) : []
+          searchSources: !hasToolCalls ? sourcesForReplyForAgentRun(accumulatedSearchSourcesForRun, readPagesForRun) : [],
+          // The level this request asked for, '' for the model default (or after a refusal).
+          reasoningEffort: reasoningEffortRefusedForRun ? '' : reasoningEffortForRun
         };
         var asstRecordPersisted = await repoForRun.createMessage(chatId, asstRecord, { touchChat: false });
         if (asstRecordPersisted) {
@@ -1373,6 +1417,7 @@
         };
 
         var captureScreenshotForRun = buildCaptureScreenshotForAgentRun(chatId);
+        var collectPageMediaForRun = buildCollectPageMediaForAgentRun(chatId);
         var toolExecPromisesForRun = toolCallsForLoop.map(async function (tc, tcIdxForExec) {
           var tcNameForExec = tc.function ? tc.function.name : '';
           var rawToolArgsForExec = (tc.function && typeof tc.function.arguments === 'string') ? tc.function.arguments : '';
@@ -1417,6 +1462,9 @@
               visualPreflightSessionId: visualPreflightSessionIdForRun,
               signal: controllerForRun.signal,
               captureScreenshot: captureScreenshotForRun,
+              collectPageMedia: collectPageMediaForRun,
+              // page_view has its pictures described in words for a model that cannot see them.
+              vision: visionForRun,
               viewBudget: viewBudgetForRun,
               viewSources: viewSourcesForRun
             })
@@ -1429,7 +1477,7 @@
           var nameForTimeout = tcForTimeout.function && tcForTimeout.function.name;
           if (nameForTimeout === 'generate_image') {
             toolExecTimeoutMsForRun = Math.max(toolExecTimeoutMsForRun, ITER_TOOL_IMAGE_TIMEOUT_MS_FOR_AGENT_RUN);
-          } else if (nameForTimeout === 'view_file') {
+          } else if (nameForTimeout === 'view_file' || nameForTimeout === 'page_view') {
             toolExecTimeoutMsForRun = Math.max(toolExecTimeoutMsForRun, ITER_TOOL_VIEW_TIMEOUT_MS_FOR_AGENT_RUN);
           } else if (nameForTimeout === 'generate_questions') {
             toolExecTimeoutMsForRun = Math.max(toolExecTimeoutMsForRun, ITER_TOOL_QUIZ_TIMEOUT_MS_FOR_AGENT_RUN);
@@ -1483,10 +1531,11 @@
           } else if (tcNameForResult === 'eval' && toolResult && toolResult.ok && toolResult._generatedDocument && typeof toolResult._generatedDocument.dataUrl === 'string') {
             toolResultForModel = { ok: true, result: toolResult.result, document: documentResultForModelForRun(toolResult._generatedDocument) };
           }
-          // view_file's pictures wait for the next request and are never saved with the result.
+          // view_file's and page_view's pictures wait for the next request and are never saved
+          // with the result.
           var viewPicturesQueuedForCallForRun = false;
           if (toolResultForModel && typeof toolResultForModel === 'object' && '_viewImages' in toolResultForModel) {
-            if (tcNameForResult === 'view_file' && Array.isArray(toolResultForModel._viewImages)) {
+            if ((tcNameForResult === 'view_file' || tcNameForResult === 'page_view') && Array.isArray(toolResultForModel._viewImages)) {
               Array.prototype.push.apply(pendingViewImagesForRun, toolResultForModel._viewImages);
               viewPicturesQueuedForCallForRun = toolResultForModel._viewImages.length > 0;
             }
@@ -1848,9 +1897,10 @@
       if (typeof repoForRun.updateChat === 'function') {
         try {
           await repoForRun.updateChat(chatId, {
-            summary: chatSummaryFromMessagesForRun(messagesForRun),
+            summary: chatSummaryFromMessagesForAgentRun(messagesForRun),
             updatedAt: new Date().toISOString(),
-            lastModel: model
+            lastModel: model,
+            lastReasoningEffort: reasoningEffortForRun
           });
         } catch (chatSyncErrForRun) {}
       }

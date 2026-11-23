@@ -243,26 +243,45 @@
                       <button class="s-clear mp-search-clear" data-action="clear-search" data-search-id="model-picker-search" title="Clear">${icForPanelTemplate.x10}</button>
                     </div>
                     <div class="mp-filter-row">
-                      <button type="button" class="mp-filter-chip" id="mp-reasoning-filter" data-action="toggle-reasoning-filter" aria-pressed="false" title="Show only models with reasoning on by default">${icForPanelTemplate.brain13}<span>Reasoning</span></button>
+                      <button type="button" class="mp-filter-chip" id="mp-reasoning-filter" data-action="toggle-reasoning-filter" aria-pressed="false" title="Show only reasoning models">${icForPanelTemplate.brain13}<span>Reasoning</span></button>
                       <button type="button" class="mp-filter-chip mp-vision-filter" id="mp-vision-filter" data-action="toggle-vision-filter" aria-label="Filter by vision: showing all models" title="Filter by vision support">${icForPanelTemplate.eye13}<span>Vision</span></button>
                       <button type="button" class="mp-filter-chip mp-price-toggle" id="mp-price-filter" data-action="toggle-price-filter" aria-expanded="false" aria-controls="mp-price-row" title="Filter by price">${icForPanelTemplate.dollar13}<span>Price</span><span class="mp-price-caret">${icForPanelTemplate.chevronDown10}</span></button>
                       <span class="mp-filter-count hidden" id="model-picker-count" role="status" aria-live="polite"></span>
                     </div>
+                    <!-- Price range per axis, both ends inclusive. The grid keeps the two rows' boxes
+                         in the same columns; the clear button sits beside both rows. -->
                     <div class="mp-price-row hidden" id="mp-price-row">
-                      <label class="mp-price-field">
-                        <span class="mp-price-label">Input &#8804; $</span>
-                        <input type="number" class="mp-price-input" id="mp-max-input-cost" data-action="filter-input-cost" min="0" step="0.1" inputmode="decimal" placeholder="any" autocomplete="off" aria-label="Maximum input cost in USD per 1M tokens" />
-                        <span class="mp-price-suffix">/1M</span>
-                      </label>
-                      <label class="mp-price-field">
-                        <span class="mp-price-label">Output &#8804; $</span>
-                        <input type="number" class="mp-price-input" id="mp-max-output-cost" data-action="filter-output-cost" min="0" step="0.1" inputmode="decimal" placeholder="any" autocomplete="off" aria-label="Maximum output cost in USD per 1M tokens" />
-                        <span class="mp-price-suffix">/1M</span>
-                      </label>
-                      <button type="button" class="mp-price-clear" id="mp-price-clear" data-action="clear-price-filters" title="Clear price caps" aria-label="Clear price caps">${icForPanelTemplate.x10}</button>
+                      <div class="mp-price-grid" role="group" aria-label="Price range in USD per 1M tokens">
+                        <label class="mp-price-label" for="mp-min-input-cost">Input</label>
+                        <span class="mp-price-unit" aria-hidden="true">$/1M</span>
+                        <input type="number" class="mp-price-input" id="mp-min-input-cost" data-action="filter-price" data-price-axis="input" data-price-bound="min" min="0" step="0.1" inputmode="decimal" placeholder="min" autocomplete="off" aria-label="Minimum input price in USD per 1M tokens" />
+                        <span class="mp-price-sep" aria-hidden="true">&#8211;</span>
+                        <input type="number" class="mp-price-input" id="mp-max-input-cost" data-action="filter-price" data-price-axis="input" data-price-bound="max" min="0" step="0.1" inputmode="decimal" placeholder="max" autocomplete="off" aria-label="Maximum input price in USD per 1M tokens" />
+                        <label class="mp-price-label" for="mp-min-output-cost">Output</label>
+                        <span class="mp-price-unit" aria-hidden="true">$/1M</span>
+                        <input type="number" class="mp-price-input" id="mp-min-output-cost" data-action="filter-price" data-price-axis="output" data-price-bound="min" min="0" step="0.1" inputmode="decimal" placeholder="min" autocomplete="off" aria-label="Minimum output price in USD per 1M tokens" />
+                        <span class="mp-price-sep" aria-hidden="true">&#8211;</span>
+                        <input type="number" class="mp-price-input" id="mp-max-output-cost" data-action="filter-price" data-price-axis="output" data-price-bound="max" min="0" step="0.1" inputmode="decimal" placeholder="max" autocomplete="off" aria-label="Maximum output price in USD per 1M tokens" />
+                      </div>
+                      <button type="button" class="mp-price-clear" id="mp-price-clear" data-action="clear-price-filters" title="Clear price range" aria-label="Clear price range">${icForPanelTemplate.x10}</button>
                     </div>
                     <div class="mp-list" id="model-picker-list" role="listbox" aria-label="Models"></div>
                     <div class="mp-empty" id="model-picker-empty" hidden>No matching models</div>
+                  </div>
+                </div>
+                <!-- Reasoning effort for this chat. Hidden unless the chat model lists levels to
+                     choose from. At narrow widths it is a round button with a brain icon, struck
+                     through for Off; the level's word shows only when the row has room for it beside
+                     a full-width model picker (effort-wide on .input-bottom). The runtime fills the
+                     icon, label and menu. -->
+                <div class="effort-wrap hidden" id="effort-wrap">
+                  <button type="button" class="effort-btn" id="effort-btn" data-action="toggle-effort-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="effort-menu" title="Reasoning effort" aria-label="Reasoning effort">
+                    <span class="effort-icon-slot" id="effort-icon-slot" aria-hidden="true"></span><span class="effort-label" id="effort-label"></span>
+                  </button>
+                  <div class="effort-menu" id="effort-menu" role="menu" aria-label="Reasoning effort">
+                    <div class="effort-menu-title" aria-hidden="true">Reasoning effort</div>
+                    <div class="effort-menu-items" id="effort-menu-items"></div>
+                    <div class="effort-menu-note">Higher levels think longer and cost more.</div>
                   </div>
                 </div>
               </div>
@@ -583,6 +602,13 @@
                 <span>Choose which model is used when generating images</span>
               </div>
               <select class="stg-select" id="settings-image-model-select" data-action="save-image-model"></select>
+            </div>
+            <div class="stg-row">
+              <div class="stg-label">
+                <strong>Keep Claude's prompt cache for an hour</strong>
+                <span>Claude models only. The assistant's tools and instructions stay cached for an hour instead of five minutes, so a new chat or a reply after a pause reads them for a tenth of the price or less. After an hour with no messages, the next one costs a little more, because an hour-long cache costs more to write.</span>
+              </div>
+              <label class="ts"><input type="checkbox" id="settings-long-prompt-cache-toggle" data-action="toggle-long-prompt-cache"><span class="ts-slider"></span></label>
             </div>
           </div>
 

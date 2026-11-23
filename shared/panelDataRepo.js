@@ -47,6 +47,57 @@
     });
   }
 
+  // A stored file can be past the 64 MiB one extension message may carry (a 50 MB file is about 70
+  // million characters as a dataUrl), so neither its write nor its read may go in one message.
+  // These two functions are the only place the proxy deals with that, so every caller of
+  // createAttachmentBlob and getAttachmentBlob is covered.
+
+  function runtimeAnswerForPanelDataRepo(messageForAnswer) {
+    return new Promise(function (resolve) {
+      try {
+        chrome.runtime.sendMessage(messageForAnswer, function (answer) {
+          if (chrome.runtime.lastError) { resolve(null); return; }
+          resolve(answer || null);
+        });
+      } catch (err) {
+        resolve(null);
+      }
+    });
+  }
+
+  // The large text fields go ahead as transfers (shared/byteTransfer.js), and background/dbHandler.js
+  // puts them back before the row is written.
+  async function createAttachmentBlobForPanelDataRepo(input) {
+    var transferForCreate = (globalScopeForPanelDataRepo.ABChatShared || {}).byteTransfer;
+    var packedForCreate = transferForCreate && typeof transferForCreate.packFields === 'function'
+      ? await transferForCreate.packFields(input, ['dataUrl', 'textContent', 'inlineText'], { to: 'worker', sendMessage: runtimeAnswerForPanelDataRepo })
+      : input;
+    return sendDbOpForPanelDataRepo('createAttachmentBlob', [packedForCreate]);
+  }
+
+  // background/dbHandler.js leaves a large dataUrl out of the row and says so with dataUrlInSlices;
+  // it is then read in slices, each its own message.
+  async function getAttachmentBlobForPanelDataRepo(id, options) {
+    var rowForGet = await sendDbOpForPanelDataRepo('getAttachmentBlob', [id, options]);
+    if (!rowForGet || !rowForGet.dataUrlInSlices) return rowForGet;
+    var partsForGet = [];
+    var readForGet = 0;
+    var totalForGet = Number(rowForGet.dataUrlLength) || 0;
+    while (readForGet < totalForGet) {
+      var pieceForGet = await sendDbOpForPanelDataRepo('getAttachmentBlobDataUrlSlice', [id, readForGet]);
+      if (!pieceForGet || typeof pieceForGet.slice !== 'string' || !pieceForGet.slice.length) {
+        throw new Error('The file could not be read whole.');
+      }
+      partsForGet.push(pieceForGet.slice);
+      readForGet += pieceForGet.slice.length;
+      totalForGet = Number(pieceForGet.total) || 0;
+    }
+    var wholeForGet = Object.assign({}, rowForGet);
+    delete wholeForGet.dataUrlInSlices;
+    wholeForGet.dataUrl = partsForGet.join('');
+    return wholeForGet;
+  }
+
   nsForPanelDataRepo.panelDataRepo = {
     listChats:                    function ()                                         { return sendDbOpForPanelDataRepo('listChats',                    []); },
     listChatsMeta:                function ()                                         { return sendDbOpForPanelDataRepo('listChatsMeta',                []); },
@@ -76,8 +127,9 @@
     updateQuestion:               function (id, patch, options)                       { return sendDbOpForPanelDataRepo('updateQuestion',               [id, patch, options]); },
     deleteQuestion:               function (id)                                       { return sendDbOpForPanelDataRepo('deleteQuestion',               [id]); },
     deleteQuestions:              function (ids)                                      { return sendDbOpForPanelDataRepo('deleteQuestions',              [ids]); },
-    createAttachmentBlob:         function (input)                                    { return sendDbOpForPanelDataRepo('createAttachmentBlob',         [input]); },
-    getAttachmentBlob:            function (id)                                       { return sendDbOpForPanelDataRepo('getAttachmentBlob',            [id]); },
+    createAttachmentBlob:         createAttachmentBlobForPanelDataRepo,
+    getAttachmentBlob:            getAttachmentBlobForPanelDataRepo,
+    getAttachmentBlobDataUrlSlice: function (id, start, length)                       { return sendDbOpForPanelDataRepo('getAttachmentBlobDataUrlSlice', [id, start, length]); },
     findAttachmentBlobByContentHash: function (hash, criteria)                        { return sendDbOpForPanelDataRepo('findAttachmentBlobByContentHash', [hash, criteria]); },
     deleteAttachmentBlob:         function (id)                                       { return sendDbOpForPanelDataRepo('deleteAttachmentBlob',         [id]); },
     deleteAttachmentBlobIfUnreferenced:

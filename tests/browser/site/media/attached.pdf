@@ -1,0 +1,43 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >> /Contents 4 0 R >>
+endobj
+4 0 obj
+<< /Length 280 >>
+stream
+BT /F1 28 Tf 72 700 Td (Quarterly report: sales by region) Tj ET BT /F1 14 Tf 72 670 Td (North sold the most this quarter; the chart below shows each region.) Tj ET 0.86 0.15 0.15 rg 72 300 100 300 re f 0.15 0.39 0.92 rg 212 300 100 200 re f 0.09 0.64 0.29 rg 352 300 100 120 re f
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >> /Contents 6 0 R >>
+endobj
+6 0 obj
+<< /Length 159 >>
+stream
+BT /F1 28 Tf 72 700 Td (Notes and next steps for the team) Tj ET BT /F1 14 Tf 72 670 Td (Hire two people in the South office and review prices in March.) Tj ET
+endstream
+endobj
+7 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000121 00000 n 
+0000000247 00000 n 
+0000000578 00000 n 
+0000000704 00000 n 
+0000000914 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R >>
+startxref
+984
+%%EOF

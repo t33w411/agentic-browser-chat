@@ -91,6 +91,16 @@ test('shouldSuppressUnnamedControlRow: any of name/value/placeholder/text keeps 
   assert.strictEqual(rulesForRegionTest.shouldSuppressUnnamedControlRow({ role: 'textbox', placeholder: 'Search' }, 'buttons'), false);
 });
 
+test('shouldSuppressUnnamedControlRow: a nameless control with a real box is kept', function () {
+  // An unlabelled icon button (a star or edit button in each table row) has a box and can be
+  // clicked. page_observe's within and after list it by its place in page order. Before, a within
+  // call on a table of such rows listed its checkboxes and links and none of its buttons.
+  const iconButtonRowForTest = { ref: 12, role: 'button', state: { offscreen: true } };
+  assert.strictEqual(rulesForRegionTest.shouldSuppressUnnamedControlRow(iconButtonRowForTest, 'buttons', true), false);
+  assert.strictEqual(rulesForRegionTest.shouldSuppressUnnamedControlRow(iconButtonRowForTest, 'buttons', false), true);
+  assert.strictEqual(rulesForRegionTest.shouldSuppressUnnamedControlRow(iconButtonRowForTest, 'buttons'), true);
+});
+
 test('shouldSuppressUnnamedControlRow: form fields are never suppressed even when nameless', function () {
   assert.strictEqual(
     rulesForRegionTest.shouldSuppressUnnamedControlRow({ ref: 5, role: 'textbox', type: 'text' }, 'form_fields'),

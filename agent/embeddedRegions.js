@@ -39,9 +39,15 @@
   // unnamed input is still worth offering. Pure over the already-built row, so the naming
   // fallbacks the row builder ran (aria-label, innerText, nested img alt, svg title, title attr)
   // are exactly what this judges; anything still blank after those is genuinely nameless.
-  function shouldSuppressUnnamedControlRowForEmbeddedRegions(rowForSuppress, categoryForSuppress) {
+  // A nameless control with a real box is kept (hasBox true): an icon button with no label, such
+  // as a star or edit button in each row of a table. The model finds it by its place in a list in
+  // page order, which is what page_observe's within and after give, and both include offscreen
+  // controls. Dropping it there hid every icon button in a table listed with within. A caller
+  // that does not pass hasBox gets the old rule, which drops every nameless row.
+  function shouldSuppressUnnamedControlRowForEmbeddedRegions(rowForSuppress, categoryForSuppress, hasBoxForSuppress) {
     if (!rowForSuppress) return false;
     if (categoryForSuppress === 'form_fields') return false;
+    if (hasBoxForSuppress === true) return false;
     if (rowForSuppress.name || rowForSuppress.value || rowForSuppress.placeholder || rowForSuppress.text) return false;
     return true;
   }

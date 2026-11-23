@@ -5,6 +5,7 @@ importScripts(
   "./apiLoggerImpl.js",
   "./pageActionLoggerImpl.js",
   "../shared/messages.js",
+  "../shared/byteTransfer.js",
   "../agent/docxFormat.js",
   "../agent/docxTextFromHtml.js",
   "../agent/pdfLinks.js",
@@ -39,6 +40,33 @@ const dbHandlerForServiceWorker = backgroundNamespaceForServiceWorker.dbHandler;
 const cdpAutomationForServiceWorker = backgroundNamespaceForServiceWorker.cdpAutomation || {};
 const crossFrameAxForServiceWorker = backgroundNamespaceForServiceWorker.crossFrameAx || {};
 const fetchBodyForServiceWorker = backgroundNamespaceForServiceWorker.fetchBody || {};
+// Files arrive from the panel in pieces (shared/byteTransfer.js). The listener is registered here,
+// at the top level, so a piece that wakes the worker is still heard.
+const byteTransferForServiceWorker = sharedNamespaceForServiceWorker.byteTransfer;
+const byteReceiverForServiceWorker = byteTransferForServiceWorker
+  ? byteTransferForServiceWorker.listen('worker', chrome.runtime.onMessage)
+  : null;
+
+// A request whose large fields the sender sent ahead as transfers, whole again. Throws when one
+// did not arrive.
+function unpackRequestForServiceWorker(messageForUnpack) {
+  if (!messageForUnpack || !messageForUnpack.__transfers) return messageForUnpack;
+  if (!byteTransferForServiceWorker) throw new Error("The request could not be received.");
+  return byteTransferForServiceWorker.unpackFields(messageForUnpack, byteReceiverForServiceWorker);
+}
+
+// An answer for the offscreen document with its large fields sent ahead as transfers, since a
+// document can be past the 64 MiB one message may carry. Only an extension page can be sent to
+// this way; an answer for a tab goes as it is.
+function packAnswerForOffscreenForServiceWorker(senderForPack, answerForPack, fieldsForPack) {
+  if (!byteTransferForServiceWorker || (senderForPack && senderForPack.tab)) return Promise.resolve(answerForPack);
+  return byteTransferForServiceWorker.packFields(answerForPack, fieldsForPack, {
+    to: "offscreen",
+    sendMessage: sendOffscreenMessageForServiceWorker
+  }).catch(function (errForPack) {
+    return { ok: false, code: "failed", error: "The result could not be handed back (" + ((errForPack && errForPack.message) || "unknown error") + ")." };
+  });
+}
 const agentNamespaceForServiceWorker = globalThis.ABChatAgent || {};
 const fileParsingForServiceWorker = agentNamespaceForServiceWorker.fileParsing || {};
 const runtimeRequestResponseCacheForServiceWorker = new Map();
@@ -1607,11 +1635,11 @@ function notifyDbChangeViaStorageForServiceWorker(storeForNotify, sourceIdForNot
   }, DB_SIGNAL_DEBOUNCE_MS_FOR_SERVICE_WORKER);
 }
 
-async function captureVisibleTabForServiceWorker(windowIdForServiceWorker) {
+async function captureVisibleTabForServiceWorker(windowIdForServiceWorker, formatForServiceWorker) {
   return new Promise((resolveForServiceWorker) => {
     chrome.tabs.captureVisibleTab(
       typeof windowIdForServiceWorker === "number" ? windowIdForServiceWorker : undefined,
-      { format: "png" },
+      formatForServiceWorker === "jpeg" ? { format: "jpeg", quality: 92 } : { format: "png" },
       (dataUrlForServiceWorker) => {
         if (chrome.runtime.lastError || typeof dataUrlForServiceWorker !== "string" || !dataUrlForServiceWorker) {
           resolveForServiceWorker(null);
@@ -1942,6 +1970,7 @@ async function handleAgentWebSearchForServiceWorker(msgForSearch, sendResponseFo
     10
   );
   var academicOnlyForSearch = msgForSearch.academicOnly === true;
+  var purposeForSearch = typeof msgForSearch.purpose === 'string' ? msgForSearch.purpose.trim() : '';
   var apiKeyForSearch = typeof msgForSearch.apiKey === 'string' ? msgForSearch.apiKey : '';
   var modelForSearch = (typeof msgForSearch.model === 'string' && msgForSearch.model.trim())
     ? msgForSearch.model.trim()
@@ -1964,6 +1993,15 @@ async function handleAgentWebSearchForServiceWorker(msgForSearch, sendResponseFo
     var searchToolParamsForSearch = { engine: 'auto', max_results: maxResultsForSearch };
     if (academicOnlyForSearch) {
       searchToolParamsForSearch.allowed_domains = academicDomainsForServiceWorker;
+    }
+    // The agent's purpose goes in the system message, never beside the query in the user message,
+    // because the search model writes its searches from the user message and would search for the
+    // purpose too.
+    var systemContentForSearch = 'You are a web search assistant. Always use the web search tool to find current, real information for the user\'s query, then briefly summarize what you found. Do not answer from prior knowledge without searching.';
+    if (purposeForSearch) {
+      systemContentForSearch += '\n\nThe query comes from an AI agent working on a task for a user. It says why it needs this and what it will do with your summary: "'
+        + purposeForSearch + '". Search for the query as written, and use this only to decide what your summary keeps: '
+        + 'keep the details that use depends on (figures with their units, dates, names), and if the results do not answer it, say so in your first sentence.';
     }
     var MAX_RETRIES_FOR_SEARCH = 2;
     var RETRY_DELAYS_FOR_SEARCH = [1500, 3000];
@@ -1994,7 +2032,7 @@ async function handleAgentWebSearchForServiceWorker(msgForSearch, sendResponseFo
             messages: [
               {
                 role: 'system',
-                content: 'You are a web search assistant. Always use the web search tool to find current, real information for the user\'s query, then briefly summarize what you found. Do not answer from prior knowledge without searching.'
+                content: systemContentForSearch
               },
               {
                 role: 'user',
@@ -2998,12 +3036,15 @@ async function handleAgentWebFetchForServiceWorker(msgForFetch, sendResponseForF
     var titleForFetch = titleMatchForFetch ? titleMatchForFetch[1].trim() : '';
     var isHtmlForFetch = contentTypeForFetch.includes('text/html') || rawTextForFetch.trimStart().startsWith('<');
 
+    // mimeType lets the tool tell a JSON answer, which it returns raw when no prompt was given,
+    // from a text page, which it summarizes.
     var successResponseForFetch = {
       ok: true,
       url: urlForFetch,
       title: titleForFetch,
       content: rawTextForFetch,
-      isHtml: isHtmlForFetch
+      isHtml: isHtmlForFetch,
+      mimeType: mimeTypeBaseForFetch
     };
     if (textBodyForFetch.truncated) {
       var readBytesForFetch = textBodyForFetch.bytes.length;
@@ -3329,13 +3370,41 @@ async function startPdfOcrJobForServiceWorker(paramsForJobStart) {
     });
     return;
   }
+  // Taken before the transfer, so a transfer that fails ends the job the way a delivery that is
+  // never acknowledged does, keep-alive count included.
   acquireOffscreenKeepAliveForServiceWorker();
+  // The PDF goes in pieces ahead of the job message: a 50 MB PDF is about 70 MB of base64, past
+  // the 64 MiB a single message may carry.
+  let pdfTransferIdForJobStart = '';
+  try {
+    pdfTransferIdForJobStart = await byteTransferForServiceWorker.send(String(paramsForJobStart.pdfBase64 || ''), {
+      to: 'offscreen',
+      sendMessage: sendOffscreenMessageForServiceWorker
+    });
+  } catch (errForJobTransfer) {
+    handlePdfOcrJobEventForServiceWorker({
+      jobId: paramsForJobStart.jobId,
+      tabId: paramsForJobStart.tabId,
+      event: 'done',
+      payload: {
+        pages: paramsForJobStart.pages,
+        wholeDocumentText: '',
+        notice: '',
+        engine: '',
+        blankPages: [],
+        transcribedCount: 0,
+        targetCount: 0,
+        error: 'The PDF could not be handed to the transcription job.'
+      }
+    });
+    return;
+  }
   deliverPdfOcrJobForServiceWorker({
     action: actionsForServiceWorker.pdfOcrJobRun || 'pdfOcrJobRun',
     jobId: paramsForJobStart.jobId,
     tabId: paramsForJobStart.tabId,
     fileName: paramsForJobStart.fileName || 'document.pdf',
-    pdfBase64: paramsForJobStart.pdfBase64,
+    pdfTransferId: pdfTransferIdForJobStart,
     pages: paramsForJobStart.pages,
     apiKey: paramsForJobStart.apiKey,
     contentHash: paramsForJobStart.contentHash || ''
@@ -3940,6 +4009,13 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
 
   if (messageForServiceWorker.action === (actionsForServiceWorker.ping || "ping")) {
     // Content script is pinging to wake service worker
+    return false;
+  }
+
+  if (byteTransferForServiceWorker && messageForServiceWorker.action === byteTransferForServiceWorker.CHUNK_ACTION) {
+    // A piece of a file transfer, answered by the receiver registered near the top of this file.
+    // Falling through would reach the "Unsupported message type." reply below, and only the order
+    // the two listeners were registered in would keep that from being the answer the sender gets.
     return false;
   }
 
@@ -4663,10 +4739,22 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
   }
 
   if (messageForServiceWorker.action === (actionsForServiceWorker.captureVisibleTabScreenshot || "captureVisibleTabScreenshot")) {
+    // captureVisibleTab takes whatever tab is in front in the window, not the tab that asked. An
+    // agent run can act on a tab behind another one, and the capture would then be of a different
+    // page, described or cut up as if it were this one.
+    if (senderForServiceWorker && senderForServiceWorker.tab && senderForServiceWorker.tab.active === false) {
+      sendResponseForServiceWorker({
+        ok: false,
+        code: "not-active",
+        error: "This tab is not the one showing in its window, so its screen cannot be captured. Bring it to the front with switch_tab first."
+      });
+      return false;
+    }
     captureVisibleTabForServiceWorker(
       senderForServiceWorker && senderForServiceWorker.tab
         ? senderForServiceWorker.tab.windowId
-        : undefined
+        : undefined,
+      messageForServiceWorker.format === "jpeg" ? "jpeg" : "png"
     )
       .then(function (dataUrlForServiceWorker) {
         if (!dataUrlForServiceWorker) {
@@ -4796,14 +4884,27 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
       });
       return false;
     }
-    var rawBufferForServiceWorker = messageForServiceWorker.buffer;
-    if (!rawBufferForServiceWorker) {
+    // The bytes come as a transfer the panel finished just before this message. A panel copy from
+    // before transfers existed still sends an array of numbers, which is read as it was.
+    var uploadBase64ForServiceWorker = "";
+    var parseBufferForServiceWorker = null;
+    if (messageForServiceWorker.bufferTransferId) {
+      var takenForServiceWorker = byteReceiverForServiceWorker
+        ? byteReceiverForServiceWorker.take(messageForServiceWorker.bufferTransferId)
+        : null;
+      if (takenForServiceWorker === null) {
+        sendResponseForServiceWorker({ ok: false, error: "The file did not arrive whole. Try attaching it again." });
+        return false;
+      }
+      uploadBase64ForServiceWorker = takenForServiceWorker;
+      parseBufferForServiceWorker = byteTransferForServiceWorker.bytesFromBase64(takenForServiceWorker).buffer;
+    } else if (Array.isArray(messageForServiceWorker.buffer)) {
+      parseBufferForServiceWorker = new Uint8Array(messageForServiceWorker.buffer).buffer;
+    }
+    if (!parseBufferForServiceWorker) {
       sendResponseForServiceWorker({ ok: false, error: "Missing file buffer." });
       return false;
     }
-    var parseBufferForServiceWorker = Array.isArray(rawBufferForServiceWorker)
-      ? new Uint8Array(rawBufferForServiceWorker).buffer
-      : rawBufferForServiceWorker;
     if (!fileParsingForServiceWorker || typeof fileParsingForServiceWorker.parseFileBuffer !== "function") {
       sendResponseForServiceWorker({ ok: false, error: "File parser is unavailable." });
       return false;
@@ -4826,7 +4927,8 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
     var blobCriteriaForServiceWorker = {
       name: String(messageForServiceWorker.blobName || ""),
       mimeType: String(messageForServiceWorker.blobMimeType || ""),
-      kind: String(messageForServiceWorker.blobKind || "file")
+      kind: String(messageForServiceWorker.blobKind || "file"),
+      withBytes: messageForServiceWorker.blobKeepsBytes === true
     };
 
     (async function () {
@@ -4865,7 +4967,7 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
           jobId: jobIdForUpload,
           tabId: senderTabIdForServiceWorker,
           fileName: messageForServiceWorker.fileName || "document.pdf",
-          pdfBase64: arrayBufferToBase64ForServiceWorker(parseBufferForServiceWorker),
+          pdfBase64: uploadBase64ForServiceWorker || arrayBufferToBase64ForServiceWorker(parseBufferForServiceWorker),
           pages: pagesForUploadOcr,
           apiKey: apiKeyForUpload,
           contentHash: contentHashForUpload
@@ -4884,9 +4986,21 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
     })()
       .then(function (outcomeForUpload) {
         if (outcomeForUpload && outcomeForUpload.reuse) {
+          var rowForUpload = outcomeForUpload.reuse;
+          var rowHasBytesForUpload = typeof rowForUpload.dataUrl === "string" && rowForUpload.dataUrl.indexOf("data:") === 0;
+          if (blobCriteriaForServiceWorker.withBytes && !rowHasBytesForUpload) {
+            // The stored copy is this file's text from before its format kept the file itself.
+            // Its text comes back as a fresh parse would, so the panel writes a new row with the
+            // bytes, and a scanned PDF is not transcribed and paid for a second time.
+            sendResponseForServiceWorker(buildParseResponseForServiceWorker(
+              { text: String(rowForUpload.textContent || ""), truncated: Boolean(rowForUpload.truncated), truncationNote: String(rowForUpload.truncationNote || "") },
+              String(rowForUpload.contentHash || ""),
+              messageForServiceWorker.mimeType
+            ));
+            return;
+          }
           // The panel references the stored row instead of writing a second copy, so the text
           // itself does not have to travel back at all.
-          var rowForUpload = outcomeForUpload.reuse;
           sendResponseForServiceWorker({
             ok: true,
             reused: true,
@@ -4995,13 +5109,22 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
       sendResponseForServiceWorker({ ok: false, code: "failed", error: "The PDF printer is unavailable." });
       return false;
     }
+    var printRequestForServiceWorker;
+    try {
+      printRequestForServiceWorker = unpackRequestForServiceWorker(messageForServiceWorker);
+    } catch (errForPrintRequest) {
+      sendResponseForServiceWorker({ ok: false, code: "failed", error: errForPrintRequest.message });
+      return false;
+    }
     acquireServiceWorkerKeepAliveForServiceWorker();
     printerForServiceWorker.printPdf({
-      html: messageForServiceWorker.html,
-      title: messageForServiceWorker.title,
-      fonts: messageForServiceWorker.fonts,
-      templates: messageForServiceWorker.templates,
-      noPrompt: messageForServiceWorker.noPrompt === true
+      html: printRequestForServiceWorker.html,
+      title: printRequestForServiceWorker.title,
+      fonts: printRequestForServiceWorker.fonts,
+      templates: printRequestForServiceWorker.templates,
+      noPrompt: printRequestForServiceWorker.noPrompt === true
+    }).then(function (printedForServiceWorker) {
+      return packAnswerForOffscreenForServiceWorker(senderForServiceWorker, printedForServiceWorker, ["base64"]);
     }).then(function (printedForServiceWorker) {
       releaseServiceWorkerKeepAliveForServiceWorker();
       sendResponseForServiceWorker(printedForServiceWorker);
@@ -5025,12 +5148,19 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
       sendResponseForServiceWorker({ ok: false, code: "failed", error: "The page loader is unavailable." });
       return false;
     }
+    var snapshotRequestForServiceWorker;
+    try {
+      snapshotRequestForServiceWorker = unpackRequestForServiceWorker(messageForServiceWorker);
+    } catch (errForSnapshotRequest) {
+      sendResponseForServiceWorker({ ok: false, code: "failed", error: errForSnapshotRequest.message });
+      return false;
+    }
     acquireServiceWorkerKeepAliveForServiceWorker();
     snapshotPrinterForServiceWorker.snapshotHtml({
-      html: messageForServiceWorker.html,
-      desktop: messageForServiceWorker.desktop,
-      phone: messageForServiceWorker.phone,
-      pictures: messageForServiceWorker.pictures !== false
+      html: snapshotRequestForServiceWorker.html,
+      desktop: snapshotRequestForServiceWorker.desktop,
+      phone: snapshotRequestForServiceWorker.phone,
+      pictures: snapshotRequestForServiceWorker.pictures !== false
     }).then(function (snappedForServiceWorker) {
       releaseServiceWorkerKeepAliveForServiceWorker();
       sendResponseForServiceWorker(snappedForServiceWorker);
@@ -5084,14 +5214,14 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
             });
             return;
           }
-          sendResponseForServiceWorker({
+          return packAnswerForOffscreenForServiceWorker(senderForServiceWorker, {
             ok: true,
             name: nameForEdit,
             mimeType: outcomeForEdit.mimeType,
             dataUrl: "data:" + outcomeForEdit.mimeType + ";base64," + outcomeForEdit.base64,
             size: outcomeForEdit.size,
             summary: outcomeForEdit.summary
-          });
+          }, ["dataUrl"]).then(sendResponseForServiceWorker);
         });
       })
       .catch(function (errorForEdit) {
@@ -5136,11 +5266,11 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
         }
         var bytesForImages = dataUrlToUint8ForServiceWorker(dataUrlForImages);
         return fileParsingForServiceWorker.extractDocxImages(bytesForImages.buffer).then(function (imagesForServiceWorker) {
-          sendResponseForServiceWorker({
+          return packAnswerForOffscreenForServiceWorker(senderForServiceWorker, {
             ok: true,
             images: Array.isArray(imagesForServiceWorker) ? imagesForServiceWorker : []
-          });
-        });
+          }, ["images"]);
+        }).then(sendResponseForServiceWorker);
       })
       .catch(function (errorForImages) {
         sendResponseForServiceWorker({

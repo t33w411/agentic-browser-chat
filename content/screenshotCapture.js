@@ -85,12 +85,17 @@
     return isPanelUiHiddenForScreenshotCapture(panelShadowHostForScreenshotCapture);
   }
 
-  function sendCaptureRequestForScreenshotCapture() {
+  // format 'jpeg' asks for a JPEG instead of a PNG. page_view cuts items out of the capture and
+  // re-encodes them anyway, and a full-screen PNG at a high pixel ratio is several megabytes on its
+  // way through the worker to the offscreen document.
+  function sendCaptureRequestForScreenshotCapture(formatForScreenshotCapture) {
     return new Promise(function (resolveForScreenshotCapture) {
       const actionForScreenshotCapture =
         getSharedActionsForScreenshotCapture().captureVisibleTabScreenshot || 'captureVisibleTabScreenshot';
+      const requestForScreenshotCapture = { action: actionForScreenshotCapture };
+      if (formatForScreenshotCapture === 'jpeg') requestForScreenshotCapture.format = 'jpeg';
       try {
-        chrome.runtime.sendMessage({ action: actionForScreenshotCapture }, function (responseForScreenshotCapture) {
+        chrome.runtime.sendMessage(requestForScreenshotCapture, function (responseForScreenshotCapture) {
           if (chrome.runtime.lastError) {
             resolveForScreenshotCapture({
               ok: false,
@@ -147,10 +152,11 @@
     if (panelShadowHostForScreenshotCapture) panelShadowHostForScreenshotCapture.style.display = 'block';
   }
 
-  // Single capture routine for both entry points: the panel's screenshot attachment and the
-  // offscreen loop's delegated __capture_screenshot__. Resolves { ok, dataUrl, size } or
-  // { ok: false, error }, and never rejects.
-  async function captureVisibleTabWithoutPanelUiForScreenshotCapture() {
+  // Single capture routine for every entry point: the panel's screenshot attachment, the offscreen
+  // loop's delegated __capture_screenshot__, and page_view's collector. Resolves { ok, dataUrl,
+  // size } or { ok: false, error, code }, and never rejects. options: { format: 'jpeg' } for a JPEG.
+  async function captureVisibleTabWithoutPanelUiForScreenshotCapture(optionsForScreenshotCapture) {
+    const formatForCapture = optionsForScreenshotCapture && optionsForScreenshotCapture.format === 'jpeg' ? 'jpeg' : '';
     const panelControllerForScreenshotCapture = getPanelControllerForScreenshotCapture();
     let didHidePanelForScreenshotCapture = false;
 
@@ -185,8 +191,11 @@
         if (attemptForScreenshotCapture > 0) {
           await waitForAnimationFramesForScreenshotCapture(2);
         }
-        const responseForScreenshotCapture = await sendCaptureRequestForScreenshotCapture();
+        const responseForScreenshotCapture = await sendCaptureRequestForScreenshotCapture(formatForCapture);
         lastResponseForScreenshotCapture = responseForScreenshotCapture;
+        // A tab that is not the one showing in its window cannot be captured, and waiting does not
+        // change that.
+        if (responseForScreenshotCapture && responseForScreenshotCapture.code === 'not-active') break;
         if (!responseForScreenshotCapture || !responseForScreenshotCapture.ok || !responseForScreenshotCapture.dataUrl) {
           continue;
         }

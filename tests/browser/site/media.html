@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Media fixture</title>
+<style>
+  body { font-family: Arial, Helvetica, sans-serif; margin: 0; padding: 24px; background: #f8fafc; }
+  h1 { margin: 0 0 16px; font-size: 22px; }
+  .row { display: flex; gap: 20px; align-items: flex-start; margin-bottom: 24px; }
+  figure { margin: 0; }
+  figure img { display: block; width: 240px; height: 160px; }
+  figcaption { font-size: 13px; color: #334155; margin-top: 4px; }
+  .icon { width: 24px; height: 24px; }
+  .spacer { height: 2600px; }
+</style>
+</head>
+<body>
+<h1>Media fixture</h1>
+<div class="row">
+  <figure><a href="/products/red"><img id="tile-1" src="media/tile-1.svg" alt="Red tile"></a><figcaption>Red running shoe</figcaption></figure>
+  <figure><img id="tile-2" src="media/tile-2.svg" alt="Blue tile"><figcaption>Blue running shoe</figcaption></figure>
+  <figure><img id="tile-3" src="media/tile-3.svg" alt="Green tile"><figcaption>Green running shoe</figcaption></figure>
+  <figure><img id="tile-4" src="media/tile-4.svg" alt="Amber tile"><figcaption>Amber running shoe</figcaption></figure>
+  <img class="icon" src="media/tile-1.svg" alt="">
+</div>
+<div class="row">
+  <canvas id="chart" width="360" height="220" aria-label="Weekly sales chart"></canvas>
+  <canvas id="blank" width="200" height="150"></canvas>
+  <video id="clip" width="320" height="180" muted playsinline aria-label="Product clip"></video>
+</div>
+<div class="spacer"></div>
+<!-- Below the screen: a copy of an on-screen tile, an image on another origin that has not loaded
+     (loading=lazy), and a lazy-loader image whose src is a placeholder. -->
+<div class="row">
+  <img id="tile-2-copy" src="media/tile-2.svg" alt="Blue tile again" style="width: 480px; height: 320px">
+  <img id="far" loading="lazy" alt="Purple tile on another origin" style="width: 240px; height: 160px">
+  <img id="lazy" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-src="media/tile-lazy.svg" alt="Pink tile, lazy loaded" style="width: 240px; height: 160px">
+</div>
+<script>
+  // The off-screen image on the other origin (localhost against 127.0.0.1, same server).
+  document.getElementById('far').src = location.protocol + '//localhost:' + location.port + '/media/tile-far.svg';
+
+  // A bar chart drawn on a canvas, which page_read cannot see.
+  (function () {
+    var context = document.getElementById('chart').getContext('2d');
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, 360, 220);
+    var bars = [60, 140, 100, 180, 120];
+    var colors = ['#0ea5e9', '#22c55e', '#eab308', '#ef4444', '#a855f7'];
+    bars.forEach(function (height, i) {
+      context.fillStyle = colors[i];
+      context.fillRect(30 + i * 64, 200 - height, 44, height);
+    });
+    context.fillStyle = '#0f172a';
+    context.font = 'bold 18px Arial';
+    context.fillText('Weekly sales', 120, 24);
+  })();
+
+  // A white canvas with nothing on it, which should be left out as blank.
+  (function () {
+    var context = document.getElementById('blank').getContext('2d');
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, 200, 150);
+  })();
+
+  // A playing video, fed from a canvas animation so no video file is needed. Its frames are 1280 x
+  // 720 and it is shown at 320 x 180, so a full-size look has more to read than the screen holds.
+  (function () {
+    var source = document.createElement('canvas');
+    source.width = 1280;
+    source.height = 720;
+    var context = source.getContext('2d');
+    var frame = 0;
+    function draw() {
+      frame++;
+      context.fillStyle = '#0f766e';
+      context.fillRect(0, 0, 1280, 720);
+      context.fillStyle = '#facc15';
+      context.beginPath();
+      context.arc(160 + (frame * 16) % 960, 360, 120, 0, Math.PI * 2);
+      context.fill();
+      context.fillStyle = '#ffffff';
+      context.font = 'bold 112px Arial';
+      context.fillText('LIVE CLIP', 360, 160);
+      context.font = '28px Arial';
+      context.fillText('Small print only a full-size frame can read', 360, 680);
+      requestAnimationFrame(draw);
+    }
+    draw();
+    var video = document.getElementById('clip');
+    video.srcObject = source.captureStream(30);
+    video.play().catch(function () {});
+  })();
+</script>
+</body>
+</html>

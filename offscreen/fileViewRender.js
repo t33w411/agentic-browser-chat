@@ -1,6 +1,8 @@
 // Draws the pictures view_file shows the agent: a picture scaled to the size the model can use,
 // the pages of a PDF at full size, or contact sheets of page thumbnails. Which pages and how many
-// is decided in agent/fileViewRules.js; this file only draws.
+// is decided in agent/fileViewRules.js; this file only draws. It also draws page_view's pictures:
+// items cut from a screen capture or downloaded, and the numbered grids they go into, laid out by
+// agent/pageViewRules.js.
 //
 // It needs a page canvas and pdf.js (through pdfRaster.js), so it lives in the offscreen
 // document, where the agent loop runs, and in no other script list. Canvases are encoded with
@@ -48,8 +50,13 @@
     var parsedForDecode = bytesFromDataUrlForFileViewRender(dataUrlForDecode);
     if (!parsedForDecode) return Promise.reject(new Error('The picture\'s data could not be read.'));
     var blobForDecode = new Blob([parsedForDecode.bytes], { type: parsedForDecode.mime || 'application/octet-stream' });
+    return decodeBlobForFileViewRender(blobForDecode, parsedForDecode.mime);
+  }
+
+  function decodeBlobForFileViewRender(blobForDecode, mimeForDecode) {
+    var mime = String(mimeForDecode || blobForDecode.type || '').toLowerCase().split(';')[0].trim();
     return createImageBitmap(blobForDecode).then(function (bitmapForDecode) {
-      return { mime: parsedForDecode.mime, source: bitmapForDecode, width: bitmapForDecode.width, height: bitmapForDecode.height, done: function () { if (bitmapForDecode.close) bitmapForDecode.close(); } };
+      return { mime: mime, source: bitmapForDecode, width: bitmapForDecode.width, height: bitmapForDecode.height, done: function () { if (bitmapForDecode.close) bitmapForDecode.close(); } };
     }, function () {
       return new Promise(function (resolveForImage, rejectForImage) {
         var urlForImage = URL.createObjectURL(blobForDecode);
@@ -58,7 +65,7 @@
           URL.revokeObjectURL(urlForImage);
           var widthForImage = elementForImage.naturalWidth || 1600;
           var heightForImage = elementForImage.naturalHeight || Math.round(widthForImage * 9 / 16);
-          resolveForImage({ mime: parsedForDecode.mime, source: elementForImage, width: widthForImage, height: heightForImage, done: function () {} });
+          resolveForImage({ mime: mime, source: elementForImage, width: widthForImage, height: heightForImage, done: function () {} });
         };
         elementForImage.onerror = function () {
           URL.revokeObjectURL(urlForImage);
@@ -229,9 +236,174 @@
     }
   }
 
+  // ---- page_view: pictures cut from a screen capture or downloaded, and labelled grids ----
+
+  function pageRulesForFileViewRender() {
+    var rulesForPage = (globalScopeForFileViewRender.ABChatAgent || {}).pageViewRules;
+    if (!rulesForPage) throw new Error('page_view rules are not loaded.');
+    return rulesForPage;
+  }
+
+  // Whether a drawn region is one flat colour, from a 24 x 24 copy of it on white.
+  function uniformForFileViewRender(sourceForUniform, sxForUniform, syForUniform, swForUniform, shForUniform) {
+    var sampleForUniform = canvasForFileViewRender(24, 24);
+    var contextForUniform = sampleForUniform.getContext('2d', { willReadFrequently: true });
+    contextForUniform.fillStyle = '#ffffff';
+    contextForUniform.fillRect(0, 0, 24, 24);
+    contextForUniform.drawImage(sourceForUniform, sxForUniform, syForUniform, swForUniform, shForUniform, 0, 0, 24, 24);
+    var resultForUniform = pageRulesForFileViewRender().isUniform(contextForUniform.getImageData(0, 0, 24, 24).data);
+    sampleForUniform.width = 0;
+    sampleForUniform.height = 0;
+    return resultForUniform;
+  }
+
+  // Draws one region of a decoded picture, on white, no larger than maxEdge, as a JPEG.
+  // Resolves to { dataUrl, width, height, uniform, mean }.
+  function drawRegionForFileViewRender(decodedForRegion, regionForDraw, maxEdgeForRegion, qualityForRegion) {
+    var sx = Math.max(0, Math.floor(regionForDraw.x));
+    var sy = Math.max(0, Math.floor(regionForDraw.y));
+    var sw = Math.min(decodedForRegion.width - sx, Math.ceil(regionForDraw.width));
+    var sh = Math.min(decodedForRegion.height - sy, Math.ceil(regionForDraw.height));
+    if (!(sw > 0 && sh > 0)) return { error: 'It is outside the captured screen.' };
+    var factor = Math.min(1, maxEdgeForRegion / Math.max(sw, sh));
+    if (decodedForRegion.mime === 'image/svg+xml') factor = maxEdgeForRegion / Math.max(sw, sh);
+    var canvasForRegion = canvasForFileViewRender(sw * factor, sh * factor);
+    var contextForRegion = canvasForRegion.getContext('2d');
+    contextForRegion.fillStyle = '#ffffff';
+    contextForRegion.fillRect(0, 0, canvasForRegion.width, canvasForRegion.height);
+    contextForRegion.drawImage(decodedForRegion.source, sx, sy, sw, sh, 0, 0, canvasForRegion.width, canvasForRegion.height);
+    var uniformForRegion = uniformForFileViewRender(canvasForRegion, 0, 0, canvasForRegion.width, canvasForRegion.height);
+    var encodedForRegion = canvasForRegion.toDataURL('image/jpeg', qualityForRegion);
+    var out = { dataUrl: encodedForRegion, width: canvasForRegion.width, height: canvasForRegion.height, uniform: uniformForRegion.uniform, mean: uniformForRegion.mean };
+    canvasForRegion.width = 0;
+    canvasForRegion.height = 0;
+    return out;
+  }
+
+  // Cuts regions out of a screen capture. regions: [{ x, y, width, height }] in CSS pixels of a
+  // viewport of viewportWidth x viewportHeight; the capture is in device pixels, so each region is
+  // scaled by the capture's own size over the viewport's, which also covers page zoom. Resolves to
+  // one entry per region, { dataUrl, width, height, uniform, mean } or { error }.
+  function cropRegionsForFileViewRender(captureDataUrlForCrop, regionsForCrop, optionsForCrop) {
+    var opts = optionsForCrop || {};
+    var maxEdge = Number(opts.maxEdge) > 0 ? Number(opts.maxEdge) : rulesForFileViewRender().LIMITS.imageEdge;
+    var quality = rulesForFileViewRender().LIMITS.pageQuality;
+    return decodeForFileViewRender(captureDataUrlForCrop).then(function (decodedForCrop) {
+      try {
+        var scaleX = decodedForCrop.width / (Number(opts.viewportWidth) || decodedForCrop.width);
+        var scaleY = decodedForCrop.height / (Number(opts.viewportHeight) || decodedForCrop.height);
+        return (Array.isArray(regionsForCrop) ? regionsForCrop : []).map(function (regionForCrop) {
+          try {
+            return drawRegionForFileViewRender(decodedForCrop, {
+              x: regionForCrop.x * scaleX,
+              y: regionForCrop.y * scaleY,
+              width: regionForCrop.width * scaleX,
+              height: regionForCrop.height * scaleY
+            }, maxEdge, quality);
+          } catch (errForRegion) {
+            return { error: 'It could not be cut from the screen: ' + ((errForRegion && errForRegion.message) || 'unknown error') + '.' };
+          }
+        });
+      } finally {
+        decodedForCrop.done();
+      }
+    });
+  }
+
+  // A picture from a Blob (a download) or a data URL (a canvas or inline image from the page), no
+  // larger than maxEdge, as a JPEG on white. Resolves to { dataUrl, width, height, naturalWidth,
+  // naturalHeight, uniform, mean }.
+  function loadPictureForFileViewRender(sourceForLoad, optionsForLoad) {
+    var opts = optionsForLoad || {};
+    var maxEdge = Number(opts.maxEdge) > 0 ? Number(opts.maxEdge) : rulesForFileViewRender().LIMITS.imageEdge;
+    var quality = rulesForFileViewRender().LIMITS.pageQuality;
+    var decodedPromise = typeof sourceForLoad === 'string'
+      ? decodeForFileViewRender(sourceForLoad)
+      : decodeBlobForFileViewRender(sourceForLoad, opts.mime);
+    return decodedPromise.then(function (decodedForLoad) {
+      try {
+        if (!(decodedForLoad.width > 0 && decodedForLoad.height > 0)) throw new Error('The picture has no size.');
+        var drawn = drawRegionForFileViewRender(decodedForLoad, { x: 0, y: 0, width: decodedForLoad.width, height: decodedForLoad.height }, maxEdge, quality);
+        if (drawn.error) throw new Error(drawn.error);
+        drawn.naturalWidth = decodedForLoad.width;
+        drawn.naturalHeight = decodedForLoad.height;
+        return drawn;
+      } finally {
+        decodedForLoad.done();
+      }
+    });
+  }
+
+  // One page_view grid. entries: [{ label, note, dataUrl, width, height }] in grid order; the
+  // layout comes from pageViewRules.gridLayout over the entries' shapes. Each cell has its number
+  // in the strip above it, and a note after the number in grey (such as a video's time).
+  function composeGridForFileViewRender(entriesForGrid) {
+    var rules = rulesForFileViewRender();
+    var entries = Array.isArray(entriesForGrid) ? entriesForGrid : [];
+    var layoutForGrid = pageRulesForFileViewRender().gridLayout(entries.map(function (entry) {
+      return entry.width > 0 && entry.height > 0 ? entry.width / entry.height : 1;
+    }), rules.LIMITS.sheetEdge);
+    var canvasForGrid = canvasForFileViewRender(layoutForGrid.width, layoutForGrid.height);
+    var contextForGrid = canvasForGrid.getContext('2d');
+    contextForGrid.fillStyle = SHEET_BACKGROUND_FOR_FILE_VIEW_RENDER;
+    contextForGrid.fillRect(0, 0, canvasForGrid.width, canvasForGrid.height);
+    var chainForGrid = Promise.resolve();
+    entries.forEach(function (entryForGrid, indexForGrid) {
+      chainForGrid = chainForGrid.then(function () {
+        var cell = layoutForGrid.cells[indexForGrid];
+        contextForGrid.textBaseline = 'middle';
+        contextForGrid.font = '700 20px system-ui, -apple-system, "Segoe UI", sans-serif';
+        contextForGrid.fillStyle = SHEET_LABEL_COLOR_FOR_FILE_VIEW_RENDER;
+        var midForLabel = cell.labelY + (cell.y - cell.labelY) / 2;
+        var numberText = String(entryForGrid.label);
+        contextForGrid.fillText(numberText, cell.labelX, midForLabel);
+        if (entryForGrid.note) {
+          var numberWidth = contextForGrid.measureText(numberText + '  ').width;
+          contextForGrid.font = '500 15px system-ui, -apple-system, "Segoe UI", sans-serif';
+          contextForGrid.fillStyle = '#4b5563';
+          var room = cell.width - numberWidth;
+          var fullNote = String(entryForGrid.note);
+          var note = fullNote;
+          if (contextForGrid.measureText(note).width > room) {
+            var cut = fullNote;
+            while (cut.length > 1 && contextForGrid.measureText(cut + '...').width > room) cut = cut.slice(0, -1);
+            note = cut + '...';
+          }
+          if (room > 20) contextForGrid.fillText(note, cell.labelX + numberWidth, midForLabel);
+        }
+        contextForGrid.fillStyle = '#ffffff';
+        contextForGrid.fillRect(cell.x, cell.y, cell.width, cell.height);
+        return decodeForFileViewRender(entryForGrid.dataUrl).then(function (decodedForCell) {
+          try {
+            var fit = Math.min(cell.width / decodedForCell.width, cell.height / decodedForCell.height);
+            var drawWidth = decodedForCell.width * fit;
+            var drawHeight = decodedForCell.height * fit;
+            contextForGrid.drawImage(decodedForCell.source, cell.x + (cell.width - drawWidth) / 2, cell.y + (cell.height - drawHeight) / 2, drawWidth, drawHeight);
+          } finally {
+            decodedForCell.done();
+          }
+        }, function () {}).then(function () {
+          contextForGrid.strokeStyle = SHEET_BORDER_FOR_FILE_VIEW_RENDER;
+          contextForGrid.lineWidth = 1;
+          contextForGrid.strokeRect(cell.x - 0.5, cell.y - 0.5, cell.width + 1, cell.height + 1);
+        });
+      });
+    });
+    return chainForGrid.then(function () {
+      var encodedForGrid = canvasForGrid.toDataURL('image/jpeg', rules.LIMITS.sheetQuality);
+      var out = { dataUrl: encodedForGrid, width: canvasForGrid.width, height: canvasForGrid.height };
+      canvasForGrid.width = 0;
+      canvasForGrid.height = 0;
+      return out;
+    });
+  }
+
   nsForFileViewRender.fileViewRender = {
     scaleImage: scaleImageForFileViewRender,
-    renderPdf: renderPdfForFileViewRender
+    renderPdf: renderPdfForFileViewRender,
+    cropRegions: cropRegionsForFileViewRender,
+    loadPicture: loadPictureForFileViewRender,
+    composeGrid: composeGridForFileViewRender
   };
   globalScopeForFileViewRender.ABChatOffscreen = nsForFileViewRender;
 })();

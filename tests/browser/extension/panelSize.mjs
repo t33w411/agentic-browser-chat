@@ -1,13 +1,18 @@
 // The panel's size and position with the real extension. The reduced panel's card is exactly as
 // wide as the element that is dragged and clamped, so a real mouse drag stops it at the left and
 // right edges of the window; in a narrow window it keeps 18px from each edge. The expanded panel
-// keeps 20px from each edge below an 840px window. Both stop shrinking at 300px.
+// is 80% of the window, never under 800px or over 1600px, and keeps 20px from each edge below an
+// 840px window. Both stop shrinking at 300px.
 //
 // Checked against the code before this change, where 13 of the 16 checks fail. The reduced card
 // was 600px wide inside a host the drag clamp measured as narrower, so a drag carried it past the
 // right edge, and the expanded panel's 800px minimum beat its maximum below an 840px window. The
 // three that pass are the expanded sizes at 1600, 1200 and 839px, which the change moved by under
 // a pixel.
+//
+// The expanded width later went from 60% to 80% with a 1600px cap. Against the 60% rule the 2400,
+// 1600 and 1200px checks fail (1440, 960 and 800px); against 80% with no cap the 2400px check
+// fails at 1920px.
 import { checkList, startWithExtension } from '../lib/extension.mjs';
 import { openPage, panelHelpers, prepareExtension, togglePanel, waitForPanelReady } from '../lib/panelPage.mjs';
 
@@ -51,11 +56,15 @@ export async function run({ extPath, urls }) {
     await setViewport(320);
     await checkSoon('in a 320px window the reduced panel stops at 300px', measure, (x) => Math.abs(x.panelW - 300) < 1);
 
-    await setViewport(1600, 1000);
+    await setViewport(2400, 1000);
     await setMode('expanded');
-    await checkSoon('expanded at 1600px: 60% of the window (960px)', measure, (x) => Math.abs(x.panelW - 960) < 1);
+    await checkSoon('expanded at 2400px: stops at 1600px', measure, (x) => Math.abs(x.panelW - 1600) < 1);
+    await setViewport(1600, 1000);
+    await checkSoon('expanded at 1600px: 80% of the window (1280px)', measure, (x) => Math.abs(x.panelW - 1280) < 1);
     await setViewport(1200);
-    await checkSoon('expanded at 1200px: the 800px minimum still applies', measure, (x) => Math.abs(x.panelW - 800) < 1);
+    await checkSoon('expanded at 1200px: 80% of the window (960px)', measure, (x) => Math.abs(x.panelW - 960) < 1);
+    await setViewport(900);
+    await checkSoon('expanded at 900px: the 800px minimum still applies', measure, (x) => Math.abs(x.panelW - 800) < 1);
     for (const width of [839, 720, 500, 390]) {
       await setViewport(width);
       await checkSoon('expanded at ' + width + 'px: 20px from each edge', measure, (x) => Math.abs(x.panelL - 20) < 1 && Math.abs(x.panelR - (width - 20)) < 1);

@@ -10,7 +10,7 @@ const SETUP_TIMEOUT_MS = 20000;
 // The model list is seeded so the suites need no network and every run measures the same label:
 // the default model under the name OpenRouter gives it, with its 1M token context, which the
 // token counter shows as "/ 1M tok". A fresh cache entry keeps the panel from fetching the list.
-const MODEL_CACHE_KEY = 'abchat_model_cache_v16';
+export const MODEL_CACHE_KEY = 'abchat_model_cache_v17';
 export const DEFAULT_MODEL = { id: 'google/gemini-3.1-flash-lite', name: 'Google: Gemini 3.1 Flash Lite', promptCostPerMillion: 0.1, completionCostPerMillion: 0.4, contextLength: 1048576, supportsVision: true };
 const STEP_TIMEOUT_MS = 5000;
 

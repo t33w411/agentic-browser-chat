@@ -531,6 +531,23 @@
       var delegatedToolForContentMain = messageForContentMain.tool;
       var delegatedArgsForContentMain = messageForContentMain.args || {};
       var domToolsForDelegate = { page_observe: 1, page_act: 1, page_read: 1, page_spreadsheet: 1, page_layout: 1 };
+      // page_view's collector (tools/pageView.js): finds and numbers the page's images and videos
+      // and takes the screen capture they are cut from. The tool itself runs in the offscreen
+      // document, which draws the pictures. It hides the panel for the capture on its own, so it
+      // needs no mounted panel either.
+      if (delegatedToolForContentMain === '__page_view_collect__') {
+        var pageViewNsForDelegate = contentNamespaceForContentMain.pageView;
+        if (!pageViewNsForDelegate || typeof pageViewNsForDelegate.collect !== 'function') {
+          sendResponseForContentMain({ ok: false, error: 'page_view is not available in this tab yet. The page may still be loading.' });
+          return true;
+        }
+        Promise.resolve(pageViewNsForDelegate.collect(delegatedArgsForContentMain))
+          .then(function (resultForPageView) { sendResponseForContentMain(resultForPageView); })
+          .catch(function (errForPageView) {
+            sendResponseForContentMain({ ok: false, error: (errForPageView && errForPageView.message) || 'page_view could not read the page.' });
+          });
+        return true;
+      }
       if (domToolsForDelegate[delegatedToolForContentMain]) {
         var agentNsForDelegate = (typeof globalThis !== 'undefined' ? globalThis : self).ABChatAgent || {};
         if (typeof agentNsForDelegate.executeTool !== 'function') {
