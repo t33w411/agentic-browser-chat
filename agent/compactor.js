@@ -3,7 +3,6 @@
   var nsForCompactor = globalScopeForCompactor.ABChatAgent || {};
 
   var OPENROUTER_URL_FOR_COMPACTOR = "https://openrouter.ai/api/v1/chat/completions";
-  var SUMMARIZER_PRIMARY_MODEL_FOR_COMPACTOR = "openai/gpt-4.1-nano";
 
   var DEFAULT_TOKEN_BUDGET_FOR_COMPACTOR = 128000;
   var THRESHOLD_FRACTION_FOR_COMPACTOR = 0.83;
@@ -169,6 +168,11 @@
   async function callSummarizerForCompactor(paramsForCompactor) {
     var apiKeyForCompactor = paramsForCompactor.apiKey;
     var fallbackModelForCompactor = paramsForCompactor.fallbackModel;
+    // The helper model from Settings. The loop passes it resolved; '' falls back to the default.
+    var secondaryModelsForCompactor = (globalThis.ABChatShared || {}).secondaryModels;
+    var summarizerModelForCompactor = secondaryModelsForCompactor
+      ? secondaryModelsForCompactor.cheapModel(paramsForCompactor.summarizerModel)
+      : String(paramsForCompactor.summarizerModel || "");
     var existingSummaryForCompactor = String(paramsForCompactor.existingSummary || "");
     var newMessagesTextForCompactor = String(paramsForCompactor.newMessagesText || "");
 
@@ -180,11 +184,11 @@
         'nvidia/nemotron-nano-9b-v2:free'
       ];
       bodyForCompactor.route = 'fallback';
-    } else if (fallbackModelForCompactor && fallbackModelForCompactor !== SUMMARIZER_PRIMARY_MODEL_FOR_COMPACTOR) {
-      bodyForCompactor.models = [SUMMARIZER_PRIMARY_MODEL_FOR_COMPACTOR, fallbackModelForCompactor];
+    } else if (fallbackModelForCompactor && fallbackModelForCompactor !== summarizerModelForCompactor) {
+      bodyForCompactor.models = [summarizerModelForCompactor, fallbackModelForCompactor];
       bodyForCompactor.route = "fallback";
     } else {
-      bodyForCompactor.model = SUMMARIZER_PRIMARY_MODEL_FOR_COMPACTOR;
+      bodyForCompactor.model = summarizerModelForCompactor;
     }
 
     var systemTextForCompactor = [
@@ -270,6 +274,7 @@
     var optsForCompactor = paramsForCompactor || {};
     var apiKeyForCompactor = optsForCompactor.apiKey;
     var modelForCompactor = optsForCompactor.model;
+    var summarizerModelOptForCompactor = optsForCompactor.summarizerModel;
     var messagesForCompactor = Array.isArray(optsForCompactor.messages) ? optsForCompactor.messages : [];
     var existingSummaryForCompactor = String(optsForCompactor.existingSummary || "");
     var alreadyFoldedThroughIdForCompactor = optsForCompactor.compactedThroughMessageId != null
@@ -380,6 +385,7 @@
     var summarizerResultForCompactor = await callSummarizerForCompactor({
       apiKey: apiKeyForCompactor,
       fallbackModel: modelForCompactor,
+      summarizerModel: summarizerModelOptForCompactor,
       existingSummary: existingSummaryForCompactor,
       newMessagesText: renderedLinesForCompactor.join("\n\n"),
       signal: optsForCompactor.signal

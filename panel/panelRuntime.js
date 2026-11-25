@@ -588,6 +588,10 @@
         systemNotice: Boolean(safeMessageForPanelRuntime.systemNotice),
         displayOnly: Boolean(safeMessageForPanelRuntime.displayOnly),
         research: safeMessageForPanelRuntime.research === true,
+        // Kept so a fork or a rewrite of this message keeps the tab note the agent loop builds from it.
+        sentFromTabId: (typeof safeMessageForPanelRuntime.sentFromTabId === 'number' && Number.isInteger(safeMessageForPanelRuntime.sentFromTabId) && safeMessageForPanelRuntime.sentFromTabId > 0)
+          ? safeMessageForPanelRuntime.sentFromTabId
+          : 0,
         reasoningEffort: typeof safeMessageForPanelRuntime.reasoningEffort === 'string' ? safeMessageForPanelRuntime.reasoningEffort : '',
         createdAt: typeof safeMessageForPanelRuntime.createdAt === 'string' ? safeMessageForPanelRuntime.createdAt : '',
         _persistedToDb: safeMessageForPanelRuntime._persistedToDb === false ? false : true
@@ -1605,6 +1609,18 @@
         const inputForOnboarding = root.getElementById('api-key-onboarding-input');
         if (inputForOnboarding) inputForOnboarding.focus();
       }
+    }
+
+    // Called when abchat_api_key changes. The panel prewarms in every open tab, so a key saved from
+    // the onboarding screen or Settings in one tab used to leave this screen covering the panel in
+    // every other tab until it was reloaded. It only asks for a key, so it closes once one exists.
+    // A key cleared later does not bring it back, here or in the tab that cleared it: the screen is
+    // shown only when the panel opens with no key.
+    async function closeApiKeyOnboardingIfKeyStoredForPanelRuntime() {
+      if (!apiKeyOnboardingOverlayForPanelRuntime) return;
+      if (apiKeyOnboardingOverlayForPanelRuntime.classList.contains('hidden')) return;
+      const keyForClose = await getApiKeyForPanelRuntime();
+      if (keyForClose) apiKeyOnboardingOverlayForPanelRuntime.classList.add('hidden');
     }
 
     /* ============================================================
@@ -10373,10 +10389,12 @@
       const titleLogStartForNoteTitle = Date.now();
       let titleLogStatusForNoteTitle = 'success';
       try {
+        const secondaryModelsForNoteTitle = await getStoredSecondaryModelsForPanelRuntime();
         titleResultForNoteTitle = await clientForAutoTitle.generateTitle({
           apiKey: apiKeyForAutoTitle,
           userMessage: bodyTextForAutoTitle,
-          fallbackModel: DEFAULT_MODEL_FOR_PANEL_RUNTIME
+          fallbackModel: DEFAULT_MODEL_FOR_PANEL_RUNTIME,
+          primaryModel: secondaryModelsForNoteTitle.cheap
         });
         if (!titleResultForNoteTitle || !titleResultForNoteTitle.title) titleLogStatusForNoteTitle = 'error';
       } catch (e) {
@@ -15205,6 +15223,177 @@
       });
     }
 
+    /* ---- Helper models (Settings, under Models) ----
+       The helper model writes titles, summarizes fetched pages and long chats, runs Deep research
+       searches and carries the OCR of fully scanned PDFs; the helper vision model describes images
+       and transcribes scanned pages. shared/secondaryModels.js holds the defaults and the storage
+       keys. A stored '' means the default, and picking the "(default)" line stores '' again, so a
+       release that changes a default reaches everyone who never picked a model. */
+    function getSecondaryModelsRulesForPanelRuntime() {
+      return (globalThis.ABChatShared || {}).secondaryModels || null;
+    }
+
+    // Both stored values in one read, as stored ('' for the default). A failed read gives '' for
+    // both, which is the defaults.
+    function getStoredSecondaryModelsForPanelRuntime() {
+      return new Promise(function (resolve) {
+        const rulesForStoredModels = getSecondaryModelsRulesForPanelRuntime();
+        if (!rulesForStoredModels) { resolve({ cheap: '', vision: '' }); return; }
+        const keysForStoredModels = rulesForStoredModels.STORAGE_KEYS;
+        try {
+          chrome.storage.local.get([keysForStoredModels.cheap, keysForStoredModels.vision], function (resForStoredModels) {
+            const itemsForStoredModels = (!chrome.runtime.lastError && resForStoredModels) ? resForStoredModels : {};
+            const cheapForStoredModels = itemsForStoredModels[keysForStoredModels.cheap];
+            const visionForStoredModels = itemsForStoredModels[keysForStoredModels.vision];
+            resolve({
+              cheap: typeof cheapForStoredModels === 'string' ? cheapForStoredModels : '',
+              vision: typeof visionForStoredModels === 'string' ? visionForStoredModels : ''
+            });
+          });
+        } catch (eForStoredModels) {
+          resolve({ cheap: '', vision: '' });
+        }
+      });
+    }
+
+    function saveSecondaryModelForPanelRuntime(kindForSave, modelIdForSave) {
+      const rulesForSave = getSecondaryModelsRulesForPanelRuntime();
+      const keyForSave = rulesForSave ? rulesForSave.STORAGE_KEYS[kindForSave] : '';
+      if (!keyForSave) return Promise.resolve();
+      return new Promise(function (resolve) {
+        try {
+          const dataForSave = {};
+          dataForSave[keyForSave] = typeof modelIdForSave === 'string' ? modelIdForSave.trim() : '';
+          chrome.storage.local.set(dataForSave, function () { resolve(); });
+        } catch (eForSave) {
+          resolve();
+        }
+      });
+    }
+
+    // $0.10, $0.075, $2.50. Under a dollar keeps a third decimal only when it is not a zero.
+    function formatOptionPriceForPanelRuntime(costForOption) {
+      if (typeof costForOption !== 'number' || !Number.isFinite(costForOption) || costForOption < 0) return '';
+      if (costForOption >= 1) return '$' + costForOption.toFixed(2);
+      return '$' + costForOption.toFixed(3).replace(/0$/, '');
+    }
+
+    // " -- $0.10 in, $0.40 out -- 1M context" after a helper model's name. Prices are per million
+    // tokens, which the row's help text says. Both pickers list only priced models, so a price is
+    // missing only for a default the list does not describe; a part the list does not give is left out.
+    function formatSecondaryModelFactsForPanelRuntime(modelForFacts) {
+      const partsForFacts = [];
+      const inPriceForFacts = formatOptionPriceForPanelRuntime(modelForFacts ? modelForFacts.promptCostPerMillion : null);
+      const outPriceForFacts = formatOptionPriceForPanelRuntime(modelForFacts ? modelForFacts.completionCostPerMillion : null);
+      if (inPriceForFacts && outPriceForFacts) partsForFacts.push(inPriceForFacts + ' in, ' + outPriceForFacts + ' out');
+      const contextForFacts = Number(modelForFacts && modelForFacts.contextLength);
+      if (Number.isFinite(contextForFacts) && contextForFacts > 0) {
+        partsForFacts.push(formatTokenAmountForPanelRuntime(contextForFacts, false) + ' context');
+      }
+      return partsForFacts.length ? ' -- ' + partsForFacts.join(' -- ') : '';
+    }
+
+    // Lists the priced chat models with a context window of at least 1M tokens for the helper model,
+    // and those of them that take images for the vision model (cheapCandidates and visionCandidates
+    // in shared/secondaryModels.js), grouped by provider and cheapest first. A saved model the list
+    // leaves out is still shown, as the image model select does, because the jobs use it regardless.
+    function populateSecondaryModelSelectForPanelRuntime(kindForSelect, modelsForSelect, storedIdForSelect, unavailableReason) {
+      const rulesForSelect = getSecondaryModelsRulesForPanelRuntime();
+      const sel = root.getElementById(kindForSelect === 'vision' ? 'settings-vision-model-select' : 'settings-cheap-model-select');
+      if (!sel || !rulesForSelect) return;
+      const allModelsForSelect = Array.isArray(modelsForSelect) ? modelsForSelect : [];
+      const candidatesForSelect = kindForSelect === 'vision'
+        ? rulesForSelect.visionCandidates(allModelsForSelect)
+        : rulesForSelect.cheapCandidates(allModelsForSelect);
+      const defaultIdForSelect = kindForSelect === 'vision' ? rulesForSelect.DEFAULT_VISION_MODEL : rulesForSelect.DEFAULT_CHEAP_MODEL;
+      const savedIdForSelect = typeof storedIdForSelect === 'string' ? storedIdForSelect.trim() : '';
+
+      const byProviderForSelect = {};
+      candidatesForSelect.forEach(function (modelForGroup) {
+        const keyForGroup = getModelProviderKeyForPanelRuntime(modelForGroup);
+        if (!Array.isArray(byProviderForSelect[keyForGroup])) byProviderForSelect[keyForGroup] = [];
+        byProviderForSelect[keyForGroup].push(modelForGroup);
+      });
+      const providerKeysForSelect = CHAT_MODEL_PROVIDER_ORDER_FOR_PANEL_RUNTIME
+        .filter(function (keyForOrder) { return Array.isArray(byProviderForSelect[keyForOrder]); })
+        .concat(Object.keys(byProviderForSelect)
+          .filter(function (keyForOrder) { return !CHAT_MODEL_PROVIDER_ORDER_FOR_PANEL_RUNTIME.includes(keyForOrder); })
+          .sort());
+      providerKeysForSelect.forEach(function (keyForSort) {
+        byProviderForSelect[keyForSort].sort(function (a, b) {
+          return Number(a.completionCostPerMillion) - Number(b.completionCostPerMillion);
+        });
+      });
+      function optionTextForSelect(modelForText) {
+        const keyForText = getModelProviderKeyForPanelRuntime(modelForText);
+        return getModelDisplayNameForPanelRuntime(modelForText, keyForText, byProviderForSelect[keyForText])
+          + formatSecondaryModelFactsForPanelRuntime(modelForText);
+      }
+
+      sel.innerHTML = '';
+      // The default line describes the default from the whole list, so it keeps its price even if the
+      // default ever falls outside the picker's own filter.
+      const defaultModelForSelect = allModelsForSelect.find(function (m) { return m.id === defaultIdForSelect; }) || null;
+      const defaultOptForSelect = document.createElement('option');
+      defaultOptForSelect.value = '';
+      if (defaultModelForSelect) {
+        const keyForDefault = getModelProviderKeyForPanelRuntime(defaultModelForSelect);
+        defaultOptForSelect.textContent = getModelDisplayNameForPanelRuntime(defaultModelForSelect, keyForDefault, byProviderForSelect[keyForDefault])
+          + ' (default)' + formatSecondaryModelFactsForPanelRuntime(defaultModelForSelect);
+      } else {
+        defaultOptForSelect.textContent = defaultIdForSelect + ' (default)';
+      }
+      if (!savedIdForSelect) defaultOptForSelect.selected = true;
+
+      // Only a missing list gets the "add a key" or "could not load" line. A loaded list where no
+      // model passes the filter shows the default line, and the saved model if there is one.
+      if (allModelsForSelect.length === 0) {
+        const unavailableOptForSelect = document.createElement('option');
+        unavailableOptForSelect.disabled = true;
+        unavailableOptForSelect.textContent = MODEL_LIST_UNAVAILABLE_TEXT_FOR_PANEL_RUNTIME[unavailableReason]
+          || MODEL_LIST_UNAVAILABLE_TEXT_FOR_PANEL_RUNTIME['load-failed'];
+        sel.appendChild(unavailableOptForSelect);
+        sel.appendChild(defaultOptForSelect);
+        if (savedIdForSelect) {
+          const savedOptForSelect = document.createElement('option');
+          savedOptForSelect.value = savedIdForSelect;
+          savedOptForSelect.textContent = savedIdForSelect;
+          savedOptForSelect.selected = true;
+          sel.appendChild(savedOptForSelect);
+        }
+        return;
+      }
+
+      sel.appendChild(defaultOptForSelect);
+      const listedForSelect = candidatesForSelect.some(function (m) { return m.id === savedIdForSelect; });
+      if (savedIdForSelect && !listedForSelect) {
+        const unlistedOptForSelect = document.createElement('option');
+        unlistedOptForSelect.value = savedIdForSelect;
+        unlistedOptForSelect.textContent = savedIdForSelect + ' (not in the current list)';
+        unlistedOptForSelect.selected = true;
+        sel.appendChild(unlistedOptForSelect);
+      }
+      providerKeysForSelect.forEach(function (keyForGroup) {
+        const groupForSelect = byProviderForSelect[keyForGroup];
+        const optgroupForSelect = document.createElement('optgroup');
+        optgroupForSelect.label = getModelProviderLabelForPanelRuntime(keyForGroup, groupForSelect);
+        groupForSelect.forEach(function (m) {
+          const optForSelect = document.createElement('option');
+          optForSelect.value = m.id;
+          optForSelect.textContent = optionTextForSelect(m);
+          if (savedIdForSelect && m.id === savedIdForSelect) optForSelect.selected = true;
+          optgroupForSelect.appendChild(optForSelect);
+        });
+        sel.appendChild(optgroupForSelect);
+      });
+    }
+
+    async function populateSecondaryModelSelectsForPanelRuntime(chatModels, unavailableReason) {
+      const storedForSelects = await getStoredSecondaryModelsForPanelRuntime();
+      populateSecondaryModelSelectForPanelRuntime('cheap', chatModels, storedForSelects.cheap, unavailableReason);
+      populateSecondaryModelSelectForPanelRuntime('vision', chatModels, storedForSelects.vision, unavailableReason);
+    }
+
     // TTS (speech-output) models are excluded from the default /models catalog and only surface
     // under the output_modalities=speech filter, so they are fetched separately and cached. Each
     // model record carries its own supported_voices; a request must send a voice the model accepts
@@ -15504,6 +15693,7 @@
       loadedImageModelsForPanelRuntime = imageModels;
       const imageModel = await getImageModelForPanelRuntime();
       populateImageModelSelectForPanelRuntime(imageModels, imageModel, unavailableReason);
+      await populateSecondaryModelSelectsForPanelRuntime(chatModels, unavailableReason);
       populateTtsModelSelectForPanelRuntime();
     }
 
@@ -18801,10 +18991,12 @@
       const titleLogStartForChatTitle = Date.now();
       let titleLogStatusForChatTitle = 'success';
       try {
+        const secondaryModelsForChatTitle = await getStoredSecondaryModelsForPanelRuntime();
         titleResultForChatTitle = await clientForAutoTitle.generateTitle({
           apiKey: apiKeyForAutoTitle,
           userMessage: userMessageForAutoTitle,
-          fallbackModel: fallbackModelForAutoTitle
+          fallbackModel: fallbackModelForAutoTitle,
+          primaryModel: secondaryModelsForChatTitle.cheap
         });
         if (!titleResultForChatTitle || !titleResultForChatTitle.title) titleLogStatusForChatTitle = 'error';
       } catch (e) {
@@ -19221,6 +19413,8 @@
 
       // Pricing for the offscreen loop's cost accounting.
       const imageModelForOffscreen = await getImageModelForPanelRuntime();
+      // As stored, '' for the default; the loop resolves them (shared/secondaryModels.js).
+      const secondaryModelsForOffscreen = await getStoredSecondaryModelsForPanelRuntime();
       const cachedForCostOffscreen = await getCachedModelsForPanelRuntime();
       const cachedModelsForCostOffscreen = (cachedForCostOffscreen && cachedForCostOffscreen.chatModels) || [];
       const modelObjForCostOffscreen = cachedModelsForCostOffscreen.find(function (m) { return m.id === modelForOffscreen; }) || null;
@@ -19264,6 +19458,8 @@
             model: modelForOffscreen,
             apiKey: apiKey,
             imageModel: imageModelForOffscreen,
+            cheapModel: secondaryModelsForOffscreen.cheap,
+            visionModel: secondaryModelsForOffscreen.vision,
             automationEnabled: automationEnabledOffscreen,
             longPromptCache: longPromptCacheOffscreen,
             reasoningEffort: reasoningEffortForOffscreen,
@@ -20024,10 +20220,11 @@
       } catch (eSyncSettingsBind) {}
     }
 
-    // Cross-tab sync for the local-storage settings that had no listener: API key, default model, and
-    // image model. A new key changes the available model list and a new default/image model changes
-    // the selection, so both cases repaint the selects via initModelSelects, which reads the shared
-    // model cache and only hits the network when that cache was cleared.
+    // Cross-tab sync for the local-storage settings that had no listener: API key, default model,
+    // image model, the two helper models, and the read-aloud model and voice. A new key changes the
+    // available model list and a new model changes the selection, so both cases repaint the selects
+    // via initModelSelects, which reads the shared model cache and only hits the network when that
+    // cache was cleared. A stored key also closes the onboarding screen.
     var localModelKeysStorageSyncListenerForPanelRuntime = null;
     function bindLocalModelKeysStorageSyncForPanelRuntime() {
       try {
@@ -20044,13 +20241,19 @@
           }
           if (area !== 'local') return;
           var apiKeyChangedForLocalSync = !!changes.abchat_api_key;
+          var secondaryKeysForLocalSync = (getSecondaryModelsRulesForPanelRuntime() || {}).STORAGE_KEYS || {};
           var modelChangedForLocalSync =
             !!changes[SELECTED_MODEL_KEY_FOR_PANEL_RUNTIME]
             || !!changes[SELECTED_IMAGE_MODEL_KEY_FOR_PANEL_RUNTIME]
             || !!changes[SELECTED_TTS_MODEL_KEY_FOR_PANEL_RUNTIME]
-            || !!changes[SELECTED_TTS_VOICE_KEY_FOR_PANEL_RUNTIME];
+            || !!changes[SELECTED_TTS_VOICE_KEY_FOR_PANEL_RUNTIME]
+            || (!!secondaryKeysForLocalSync.cheap && !!changes[secondaryKeysForLocalSync.cheap])
+            || (!!secondaryKeysForLocalSync.vision && !!changes[secondaryKeysForLocalSync.vision]);
           if (!apiKeyChangedForLocalSync && !modelChangedForLocalSync) return;
-          if (apiKeyChangedForLocalSync) loadApiKeyIntoSettingsForPanelRuntime();
+          if (apiKeyChangedForLocalSync) {
+            loadApiKeyIntoSettingsForPanelRuntime();
+            closeApiKeyOnboardingIfKeyStoredForPanelRuntime();
+          }
           initModelSelectsForPanelRuntime();
         };
         chrome.storage.onChanged.addListener(localModelKeysStorageSyncListenerForPanelRuntime);
@@ -23184,6 +23387,8 @@
             case 'save-api-key':                   saveApiKeyFromSettingsForPanelRuntime(); break;
             case 'save-default-model':             saveDefaultModelForPanelRuntime(tgtForRuntime.value); break;
             case 'save-image-model':               saveImageModelForPanelRuntime(tgtForRuntime.value); break;
+            case 'save-cheap-model':               saveSecondaryModelForPanelRuntime('cheap', tgtForRuntime.value); break;
+            case 'save-vision-model':              saveSecondaryModelForPanelRuntime('vision', tgtForRuntime.value); break;
             case 'save-tts-engine':                saveTtsEngineFromSettingsForPanelRuntime(tgtForRuntime.value); break;
             case 'save-tts-model':                 handleTtsModelChangeForPanelRuntime(tgtForRuntime.value); break;
             case 'save-tts-voice':                 handleTtsVoiceChangeForPanelRuntime(tgtForRuntime.value); break;

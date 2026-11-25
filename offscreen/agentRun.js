@@ -374,13 +374,88 @@
     runStateForRebind.targetTabId = newTargetTabId;
   }
 
+  // The worker lists the tabs a page action opened (a link with target="_blank", window.open) in
+  // the private _openedTabs field. Page tools stay on the tab they were acting on, so the result
+  // says that in words and names the new tab's id for switch_tab. Without it the model reads the
+  // unchanged page as a click that did nothing, clicks again, and opens another tab.
+  function openedTabsNoteForAgentRun(openedTabs, actingTabId, actingTabInFront) {
+    var idsForNote = openedTabs.map(function (tabForNote) { return tabForNote.id; });
+    var frontForNote = openedTabs.filter(function (tabForNote) { return tabForNote.active; });
+    var namedForNote = idsForNote.length === 1 ? 'tab ' + idsForNote[0] : 'tabs ' + idsForNote.join(', ');
+    var actingForNote = typeof actingTabId === 'number' ? 'tab ' + actingTabId : 'the tab it ran on';
+    var noteForOpened = 'This action opened ' + namedForNote;
+    if (frontForNote.length) {
+      noteForOpened += idsForNote.length === 1
+        ? ', and Chrome brought it to the front.'
+        : ', and Chrome brought tab ' + frontForNote[0].id + ' to the front.';
+    } else {
+      noteForOpened += ' in the background.';
+    }
+    noteForOpened += ' The action worked even if ' + actingForNote + ' looks unchanged; repeating it would open another tab.';
+    noteForOpened += ' Page tools still act on ' + actingForNote;
+    if (actingTabInFront === false && typeof actingTabId === 'number') {
+      noteForOpened += ', which is now behind another tab, so take_screenshot and page_view cannot capture it until switch_tab brings it back to the front';
+    }
+    noteForOpened += '. To work on the new page, call switch_tab with tab_id ' + (frontForNote.length ? frontForNote[0].id : idsForNote[0]) + '.';
+    return noteForOpened;
+  }
+
+  function reportOpenedTabsForAgentRun(resultForOpened, actingTabIdForOpened) {
+    if (!resultForOpened || typeof resultForOpened !== 'object' || !('_openedTabs' in resultForOpened)) return resultForOpened;
+    var copyForOpened = Object.assign({}, resultForOpened);
+    var factsForOpened = copyForOpened._openedTabs;
+    delete copyForOpened._openedTabs;
+    var rawTabsForOpened = factsForOpened && Array.isArray(factsForOpened.tabs) ? factsForOpened.tabs : [];
+    var tabsForOpened = [];
+    for (var iForOpened = 0; iForOpened < rawTabsForOpened.length; iForOpened++) {
+      var rawForOpened = rawTabsForOpened[iForOpened];
+      if (!rawForOpened || !isFinite(Number(rawForOpened.id))) continue;
+      tabsForOpened.push({
+        id: Number(rawForOpened.id),
+        title: String(rawForOpened.title || ''),
+        url: String(rawForOpened.url || ''),
+        active: rawForOpened.active === true
+      });
+    }
+    if (!tabsForOpened.length) return copyForOpened;
+    copyForOpened.opened_tabs = tabsForOpened;
+    // The page did respond, by opening a tab. The no-change flag tells the model to doubt the
+    // action and re-check, which here would end in a second click and a second tab.
+    delete copyForOpened.no_observable_change;
+    delete copyForOpened.no_observable_change_note;
+    copyForOpened.tab_note = openedTabsNoteForAgentRun(tabsForOpened, actingTabIdForOpened, factsForOpened.actingTabInFront);
+    return copyForOpened;
+  }
+
+  // Names the tab a user message was sent from, in that message, in every request. A chat whose
+  // last run moved to another tab otherwise reads as still being on that tab, and switch_tab,
+  // create_tab and close_tab results (which name current_tab and previous_tab) have a starting
+  // point to compare with. Built from the message's saved sentFromTabId, so an older message keeps
+  // its note word for word after newer ones arrive. The tag carries no explanation. The agent's
+  // system prompt explains it once, so each message pays for the id only. The id only: a tab's
+  // title and URL go out with a message only when the user has page context turned on, as
+  // <current_page>.
+  function sentFromTabNoteForAgentRun(tabIdForNote) {
+    if (typeof tabIdForNote !== 'number' || !Number.isInteger(tabIdForNote) || tabIdForNote <= 0) return '';
+    return '<sent_from_tab id="' + tabIdForNote + '" />';
+  }
+
+  function latestUserMessageIndexForAgentRun(messagesForIndex) {
+    for (var iForIndex = messagesForIndex.length - 1; iForIndex >= 0; iForIndex--) {
+      var messageForIndex = messagesForIndex[iForIndex];
+      if (messageForIndex && messageForIndex.role === 'user' && !messageForIndex.systemNotice) return iForIndex;
+    }
+    return -1;
+  }
+
   async function executeToolForAgentRun(nameForExec, argsForExec, contextForExec) {
     if (PAGE_DELEGATED_TOOLS_FOR_AGENT_RUN[nameForExec]) {
-      return delegatePageToolForAgentRun(nameForExec, argsForExec, contextForExec.chatId, {
+      var pageResultForExec = await delegatePageToolForAgentRun(nameForExec, argsForExec, contextForExec.chatId, {
         runId: contextForExec.runId,
         toolCallId: contextForExec.toolCallId,
         iteration: contextForExec.iteration
       });
+      return reportOpenedTabsForAgentRun(pageResultForExec, contextForExec.tabId);
     }
     var executeToolLocalForAgentRun = getAgentNsForAgentRun().executeTool;
     if (typeof executeToolLocalForAgentRun !== 'function') {
@@ -398,8 +473,9 @@
         if (nameForExec === 'switch_tab') {
           applyTabRebindForAgentRun(runStateForRebind, Number(argsForExec && argsForExec.tab_id));
         } else if (nameForExec === 'create_tab') {
-          if (resultForExec.active !== false && resultForExec.tab && typeof resultForExec.tab.id === 'number') {
-            applyTabRebindForAgentRun(runStateForRebind, resultForExec.tab.id);
+          // An active create names the new tab as current_tab; a background one leaves the target.
+          if (resultForExec.active !== false && resultForExec.current_tab && typeof resultForExec.current_tab.id === 'number') {
+            applyTabRebindForAgentRun(runStateForRebind, resultForExec.current_tab.id);
           }
         } else if (nameForExec === 'close_tab') {
           // Closing the tab we are currently acting on reverts the target to the initiator.
@@ -558,6 +634,15 @@
     var model = String(paramsForRun.model || '');
     var apiKey = String(paramsForRun.apiKey || '');
     var imageModelForRun = String(paramsForRun.imageModel || '');
+    // The helper models from Settings, as the panel stored them ('' means the default). A panel copy
+    // from before the setting sends neither, which gives the defaults.
+    var secondaryModelsForRun = (globalScopeForAgentRun.ABChatShared || {}).secondaryModels || null;
+    var cheapModelForRun = secondaryModelsForRun
+      ? secondaryModelsForRun.cheapModel(paramsForRun.cheapModel)
+      : String(paramsForRun.cheapModel || '');
+    var visionModelForRun = secondaryModelsForRun
+      ? secondaryModelsForRun.visionModel(paramsForRun.visionModel)
+      : String(paramsForRun.visionModel || '');
     var automationEnabledForRun = Boolean(paramsForRun.automationEnabled);
     var aboutUserForRun = String(paramsForRun.aboutUser || '');
     var agentRulesForRun = String(paramsForRun.agentRules || '');
@@ -927,6 +1012,20 @@
     // is on). The run carries on with the instructions alone.
     var researchToolChoiceRefusedForRun = false;
 
+    // The app's notes for one user message: the tab it was sent from, and the Deep research
+    // instructions when it was sent with research on. Built from the saved message alone, never
+    // from run state, so a message reads the same in every request of the chat and the provider's
+    // prompt cache still matches it after newer messages arrive.
+    var userTurnNoteForRun = function (messageForNote) {
+      if (!messageForNote) return '';
+      return [
+        sentFromTabNoteForAgentRun(messageForNote.sentFromTabId),
+        (messageForNote.research === true && researchModeApiForRun && typeof researchModeApiForRun.instructions === 'function')
+          ? researchModeApiForRun.instructions()
+          : ''
+      ].filter(Boolean).join('\n\n');
+    };
+
     try {
       var chatRecordForRun = await repoForRun.getChat(chatId);
       messagesForRun = (chatRecordForRun && Array.isArray(chatRecordForRun.messages)) ? chatRecordForRun.messages : [];
@@ -935,6 +1034,22 @@
       researchModeForRun = Boolean(researchModeApiForRun
         && typeof researchModeApiForRun.isResearchRun === 'function'
         && researchModeApiForRun.isResearchRun(messagesForRun));
+
+      // Save the tab this run was started from on the message that started it, before the first
+      // build, so that message's tab note comes from the message in this request and in every later
+      // one. A resend from another tab updates it, since page tools now start on that tab.
+      var latestUserIndexForTabStamp = latestUserMessageIndexForAgentRun(messagesForRun);
+      if (latestUserIndexForTabStamp >= 0
+          && typeof initiatorTabIdForRun === 'number' && Number.isInteger(initiatorTabIdForRun) && initiatorTabIdForRun > 0
+          && messagesForRun[latestUserIndexForTabStamp].sentFromTabId !== initiatorTabIdForRun) {
+        var latestUserForTabStamp = messagesForRun[latestUserIndexForTabStamp];
+        latestUserForTabStamp.sentFromTabId = initiatorTabIdForRun;
+        if (Number.isFinite(Number(latestUserForTabStamp.id)) && typeof repoForRun.updateMessage === 'function') {
+          try {
+            await repoForRun.updateMessage(latestUserForTabStamp.id, { sentFromTabId: initiatorTabIdForRun });
+          } catch (errForTabStamp) { /* best effort: the in-memory copy still serves this run */ }
+        }
+      }
 
       // Cost already persisted on this chat before this run, for the live token/cost counter.
       // Mirrors the panel's sumPersistedChatCost baseline used by the stream_usage display.
@@ -964,6 +1079,7 @@
           var compactionResultForRun = await compactorForRun.maybeCompact({
             apiKey: apiKey,
             model: model,
+            summarizerModel: cheapModelForRun,
             messages: messagesForRun,
             existingSummary: compactionSummaryForRun,
             compactedThroughMessageId: compactedThroughMessageIdForRun,
@@ -1062,7 +1178,7 @@
               automationEnabled: automationEnabledForRun,
               pageNavigationAllowed: true,
               costCategory: costCategoryForRun,
-              latestUserTurnNote: researchModeForRun ? researchModeApiForRun.instructions() : ''
+              userTurnNoteFor: userTurnNoteForRun
             })
           : (function () {
               var msgsForFallbackForRun = messagesForRun.map(function (mForFallback) {
@@ -1453,12 +1569,16 @@
               imageModel: imageModelForRun,
               messages: apiMessages,
               model: model,
-              searchModel: researchModeForRun ? researchModeApiForRun.SEARCH_MODEL : '',
+              cheapModel: cheapModelForRun,
+              visionModel: visionModelForRun,
+              searchModel: researchModeForRun ? cheapModelForRun : '',
               chatId: chatId,
               runId: runIdForRun,
               toolCallId: tc.id,
               iteration: iterCount,
               tabId: runStateForRun.targetTabId,
+              // close_tab falls back to this tab when it closes the one page tools act on.
+              startTabId: runStateForRun.initiatorTabId,
               visualPreflightSessionId: visualPreflightSessionIdForRun,
               signal: controllerForRun.signal,
               captureScreenshot: captureScreenshotForRun,
@@ -2020,6 +2140,12 @@
   chrome.runtime.onMessage.addListener(function (msgForAgentRun, senderForAgentRun, sendResponseForAgentRun) {
     if (!msgForAgentRun || !msgForAgentRun.action) return;
     if (msgForAgentRun.action === 'agentRunStart' && msgForAgentRun.params) {
+      // Only the service worker's copy starts a run. The panel's chrome.runtime.sendMessage reaches
+      // every extension page, this one included, and its copy has no targetTabId or initiatorTabId:
+      // the worker adds them from sender.tab and sends its own copy. While this document stayed
+      // open, the panel's copy arrived first, started the run with no start tab, and the duplicate
+      // guard then dropped the worker's copy, so every run after the first had no tab note.
+      if (senderForAgentRun && senderForAgentRun.tab) return;
       // Acknowledge so the service worker knows the offscreen listener is live and the run
       // was received. The SW retries agentRunStart until it gets this ack, covering the
       // window right after the offscreen document is created when scripts are still loading.

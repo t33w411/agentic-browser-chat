@@ -27,11 +27,11 @@
   var byteReceiverForPdfOcr = byteTransferForPdfOcr ? byteTransferForPdfOcr.listen('offscreen', chrome.runtime.onMessage) : null;
 
   var PDF_OCR_ENDPOINT_FOR_PDF_OCR = 'https://openrouter.ai/api/v1/chat/completions';
-  // The whole-document engine's model never sees a question; it exists only because the
-  // file-parser plugin runs as part of a completion. Keep it the cheapest thing that can
-  // accept the parsed text, since that text is billed as its input.
-  var PDF_OCR_DOC_MODEL_FOR_PDF_OCR = 'openai/gpt-4.1-nano';
-  var PDF_OCR_PAGE_MODEL_FOR_PDF_OCR = 'openai/gpt-4.1-mini';
+  // Each job carries its two models (docModel, pageModel), taken from the helper models in
+  // Settings by startJobForPdfOcr. The whole-document engine's model never sees a question; it
+  // exists only because the file-parser plugin runs as part of a completion, and the parsed text
+  // is billed as its input, so it is the helper model, which should be cheap. The page engine's
+  // model reads page images, so it is the helper vision model.
   // A page holding fewer non-space characters than this is treated as having no text layer.
   var PDF_OCR_MIN_PAGE_CHARS_FOR_PDF_OCR = 48;
   var PDF_OCR_MAX_PAGES_FOR_PDF_OCR = 20;
@@ -155,8 +155,8 @@
     }
     var engineForJobLog = String(resultForJobLog.engine || diagnosticsForPdfOcr.engine || '');
     var modelForJobLog = engineForJobLog === 'mistral-ocr'
-      ? PDF_OCR_DOC_MODEL_FOR_PDF_OCR
-      : (engineForJobLog === 'page-vision' ? PDF_OCR_PAGE_MODEL_FOR_PDF_OCR : '');
+      ? jobForPdfOcr.docModel
+      : (engineForJobLog === 'page-vision' ? jobForPdfOcr.pageModel : '');
     var targetCountForJobLog = Number(resultForJobLog.targetCount || diagnosticsForPdfOcr.targetCount || 0);
     var transcribedCountForJobLog = Number(resultForJobLog.transcribedCount || 0);
     writeOcrLogForPdfOcr({
@@ -286,9 +286,10 @@
 
   async function transcribeWholeDocumentForPdfOcr(optionsForPdfOcr) {
     var startTimeForPdfOcr = Date.now();
+    var docModelForPdfOcr = String(optionsForPdfOcr.model || '');
     var apiParamsForPdfOcr = {
       stream: false,
-      model: PDF_OCR_DOC_MODEL_FOR_PDF_OCR,
+      model: docModelForPdfOcr,
       models: null,
       route: null,
       plugins: [{ id: 'file-parser', pdf: { engine: 'mistral-ocr' } }]
@@ -310,7 +311,7 @@
           method: 'POST',
           headers: buildAuthHeadersForPdfOcr(optionsForPdfOcr.apiKey),
           body: JSON.stringify({
-            model: PDF_OCR_DOC_MODEL_FOR_PDF_OCR,
+            model: docModelForPdfOcr,
             stream: false,
             max_tokens: 16,
             plugins: [{ id: 'file-parser', pdf: { engine: 'mistral-ocr' } }],
@@ -348,7 +349,7 @@
         writeOcrLogForPdfOcr({
           requestType: 'pdf-document-ocr',
           startTime: startTimeForPdfOcr,
-          model: PDF_OCR_DOC_MODEL_FOR_PDF_OCR,
+          model: docModelForPdfOcr,
           status: 'error',
           errorMessage: apiMessageForPdfOcr,
           requestMessages: logMessagesForPdfOcr,
@@ -367,7 +368,7 @@
       writeOcrLogForPdfOcr({
         requestType: 'pdf-document-ocr',
         startTime: startTimeForPdfOcr,
-        model: (jsonForPdfOcr && jsonForPdfOcr.model) || PDF_OCR_DOC_MODEL_FOR_PDF_OCR,
+        model: (jsonForPdfOcr && jsonForPdfOcr.model) || docModelForPdfOcr,
         status: partsForPdfOcr ? 'success' : 'error',
         errorMessage: partsForPdfOcr ? '' : 'The OCR engine returned no parsed text.',
         requestMessages: logMessagesForPdfOcr,
@@ -383,7 +384,7 @@
       writeOcrLogForPdfOcr({
         requestType: 'pdf-document-ocr',
         startTime: startTimeForPdfOcr,
-        model: PDF_OCR_DOC_MODEL_FOR_PDF_OCR,
+        model: docModelForPdfOcr,
         status: abortedForPdfOcr ? 'cancelled' : 'error',
         errorMessage: abortedForPdfOcr ? '' : ((errForPdfOcr && errForPdfOcr.message) || 'Document OCR failed.'),
         requestMessages: logMessagesForPdfOcr,
@@ -398,9 +399,9 @@
      Engine 2: page images through a vision model
   ============================================================ */
 
-  async function transcribePageImageForPdfOcr(dataUrlForPdfOcr, apiKeyForPdfOcr, signalForPdfOcr) {
+  async function transcribePageImageForPdfOcr(dataUrlForPdfOcr, apiKeyForPdfOcr, signalForPdfOcr, pageModelForPdfOcr) {
     var startTimeForPdfOcr = Date.now();
-    var apiParamsForPdfOcr = { stream: false, model: PDF_OCR_PAGE_MODEL_FOR_PDF_OCR, models: null, route: null };
+    var apiParamsForPdfOcr = { stream: false, model: pageModelForPdfOcr, models: null, route: null };
     var logMessagesForPdfOcr = [{
       role: 'user',
       content: [
@@ -420,7 +421,7 @@
         writeOcrLogForPdfOcr({
           requestType: 'pdf-page-ocr',
           startTime: startTimeForPdfOcr,
-          model: PDF_OCR_PAGE_MODEL_FOR_PDF_OCR,
+          model: pageModelForPdfOcr,
           status: 'cancelled',
           requestMessages: logMessagesForPdfOcr,
           apiParams: apiParamsForPdfOcr,
@@ -437,7 +438,7 @@
             method: 'POST',
             headers: buildAuthHeadersForPdfOcr(apiKeyForPdfOcr),
             body: JSON.stringify({
-              model: PDF_OCR_PAGE_MODEL_FOR_PDF_OCR,
+              model: pageModelForPdfOcr,
               stream: false,
               messages: [{
                 role: 'user',
@@ -465,7 +466,7 @@
           writeOcrLogForPdfOcr({
             requestType: 'pdf-page-ocr',
             startTime: startTimeForPdfOcr,
-            model: PDF_OCR_PAGE_MODEL_FOR_PDF_OCR,
+            model: pageModelForPdfOcr,
             status: 'cancelled',
             requestMessages: logMessagesForPdfOcr,
             apiParams: apiParamsForPdfOcr,
@@ -483,7 +484,7 @@
       writeOcrLogForPdfOcr({
         requestType: 'pdf-page-ocr',
         startTime: startTimeForPdfOcr,
-        model: PDF_OCR_PAGE_MODEL_FOR_PDF_OCR,
+        model: pageModelForPdfOcr,
         status: 'error',
         errorMessage: (lastErrorForPdfOcr && lastErrorForPdfOcr.message) || 'Page transcription failed.',
         requestMessages: logMessagesForPdfOcr,
@@ -503,7 +504,7 @@
       writeOcrLogForPdfOcr({
         requestType: 'pdf-page-ocr',
         startTime: startTimeForPdfOcr,
-        model: PDF_OCR_PAGE_MODEL_FOR_PDF_OCR,
+        model: pageModelForPdfOcr,
         status: 'error',
         errorMessage: (jsonForPdfOcr && jsonForPdfOcr.error && jsonForPdfOcr.error.message)
           ? jsonForPdfOcr.error.message
@@ -524,7 +525,7 @@
     writeOcrLogForPdfOcr({
       requestType: 'pdf-page-ocr',
       startTime: startTimeForPdfOcr,
-      model: (jsonForPdfOcr && jsonForPdfOcr.model) || PDF_OCR_PAGE_MODEL_FOR_PDF_OCR,
+      model: (jsonForPdfOcr && jsonForPdfOcr.model) || pageModelForPdfOcr,
       status: 'success',
       requestMessages: logMessagesForPdfOcr,
       apiParams: apiParamsForPdfOcr,
@@ -588,7 +589,8 @@
           transcriptForPdfOcr = await transcribePageImageForPdfOcr(
             imageForPdfOcr.dataUrl,
             optionsForPdfOcr.apiKey,
-            optionsForPdfOcr.signal
+            optionsForPdfOcr.signal,
+            optionsForPdfOcr.model
           );
         } catch (workerErrorForPdfOcr) {
           if (!(optionsForPdfOcr.signal && optionsForPdfOcr.signal.aborted)) {
@@ -742,6 +744,7 @@
         base64: jobForPdfOcr.pdfBase64,
         fileName: jobForPdfOcr.fileName || 'document.pdf',
         apiKey: jobForPdfOcr.apiKey,
+        model: jobForPdfOcr.docModel,
         signal: jobForPdfOcr.controller.signal
       });
       if (jobForPdfOcr.controller.signal.aborted) return resultForPdfOcr;
@@ -773,6 +776,7 @@
       bytes: bytesForPdfOcr,
       emptyPages: emptyPagesForPdfOcr,
       apiKey: jobForPdfOcr.apiKey,
+      model: jobForPdfOcr.pageModel,
       signal: jobForPdfOcr.controller.signal,
       onProgress: onProgressForPdfOcr,
       onPageResult: function (imageForPdfOcr) {
@@ -804,6 +808,7 @@
   function startJobForPdfOcr(messageForPdfOcr) {
     var jobIdForPdfOcr = String(messageForPdfOcr.jobId || '');
     if (!jobIdForPdfOcr || activeJobsForPdfOcr.has(jobIdForPdfOcr)) return;
+    var secondaryModelsForPdfOcr = (globalScopeForPdfOcr.ABChatShared || {}).secondaryModels || null;
 
     var jobForPdfOcr = {
       jobId: jobIdForPdfOcr,
@@ -814,6 +819,9 @@
         || '',
       fileName: messageForPdfOcr.fileName || 'document.pdf',
       apiKey: messageForPdfOcr.apiKey || '',
+      // The worker sends the helper models as stored, '' for the default.
+      docModel: secondaryModelsForPdfOcr ? secondaryModelsForPdfOcr.cheapModel(messageForPdfOcr.cheapModel) : String(messageForPdfOcr.cheapModel || ''),
+      pageModel: secondaryModelsForPdfOcr ? secondaryModelsForPdfOcr.visionModel(messageForPdfOcr.visionModel) : String(messageForPdfOcr.visionModel || ''),
       contentHash: String(messageForPdfOcr.contentHash || ''),
       controller: new AbortController(),
       startTime: Date.now(),

@@ -424,9 +424,13 @@
   }
 
   async function generateTitleForClient(paramsForTitle) {
-    const { apiKey, userMessage, fallbackModel } = paramsForTitle || {};
+    const { apiKey, userMessage, fallbackModel, primaryModel } = paramsForTitle || {};
     if (!apiKey || !userMessage) return null;
-    const PRIMARY_TITLE_MODEL = 'openai/gpt-4.1-nano';
+    // The helper model from Settings, as stored ('' for the default).
+    const secondaryModelsForTitle = (globalThis.ABChatShared || {}).secondaryModels;
+    const PRIMARY_TITLE_MODEL = secondaryModelsForTitle
+      ? secondaryModelsForTitle.cheapModel(primaryModel)
+      : String(primaryModel || '');
     const bodyForTitle = {};
     if (fallbackModel === 'openrouter/free') {
       bodyForTitle.models = [

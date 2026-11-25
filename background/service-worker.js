@@ -14,6 +14,7 @@ importScripts(
   "../shared/toolRegistry.js",
   "../shared/domainConfig.js",
   "../shared/storage.js",
+  "../shared/secondaryModels.js",
   "./injectionIndicator.js",
   "./tabMessaging.js",
   "./contextMenus.js",
@@ -1151,6 +1152,93 @@ async function getTabByIdForServiceWorker(tabIdForServiceWorker) {
   });
 }
 
+// How the agent's tab tools name a tab to the model. A tab that no longer exists is named by id
+// with closed:true, so the model is not handed a title for a tab it cannot reach.
+async function describeTabForServiceWorker(tabIdForDescribe) {
+  if (typeof tabIdForDescribe !== "number" || !Number.isFinite(tabIdForDescribe)) return null;
+  const tabForDescribe = await getTabByIdForServiceWorker(tabIdForDescribe);
+  if (!tabForDescribe) return { id: tabIdForDescribe, closed: true };
+  return {
+    id: tabIdForDescribe,
+    title: String(tabForDescribe.title || ""),
+    url: String(tabForDescribe.url || tabForDescribe.pendingUrl || "")
+  };
+}
+
+// A tab id the offscreen loop sent with a tab tool call. The loop's run state is authoritative,
+// and the worker's own map is the fallback, since a worker recycle wipes the map mid-run.
+function runTabIdForServiceWorker(valueForRunTab, mapForRunTab, chatIdForRunTab) {
+  if (typeof valueForRunTab === "number" && Number.isFinite(valueForRunTab)) return valueForRunTab;
+  if (Number.isFinite(chatIdForRunTab) && mapForRunTab.has(chatIdForRunTab)) return mapForRunTab.get(chatIdForRunTab);
+  return null;
+}
+
+// A click can open a tab (a link with target="_blank", window.open), and Chrome usually brings it
+// to the front. The run's page tools stay on the tab they were acting on, so the model has to be
+// told, or it reads that unchanged page as a click that did nothing and clicks again. This watches
+// for tabs the acting tab opens during one call. finish() stops watching and resolves the facts the
+// agent loop reads from a result's _openedTabs, or null when no tab opened.
+function watchTabsOpenedByActionForServiceWorker(openerTabIdForWatch) {
+  const openedIdsForWatch = [];
+  let watchingForWatch = false;
+  const onCreatedForWatch = function (tabForWatch) {
+    if (tabForWatch && tabForWatch.openerTabId === openerTabIdForWatch && typeof tabForWatch.id === "number") {
+      openedIdsForWatch.push(tabForWatch.id);
+    }
+  };
+  try {
+    chrome.tabs.onCreated.addListener(onCreatedForWatch);
+    watchingForWatch = true;
+  } catch (eAddForWatch) { /* no tabs API: nothing to watch */ }
+  const stopForWatch = function () {
+    if (!watchingForWatch) return;
+    watchingForWatch = false;
+    try { chrome.tabs.onCreated.removeListener(onCreatedForWatch); } catch (eRemoveForWatch) { /* ignore */ }
+  };
+  return {
+    stop: stopForWatch,
+    finish: async function () {
+      stopForWatch();
+      if (!openedIdsForWatch.length) return null;
+      const openedForWatch = [];
+      for (const openedIdForWatch of openedIdsForWatch) {
+        const openedTabForWatch = await getTabByIdForServiceWorker(openedIdForWatch);
+        // A popup that has already closed itself is nothing the model can switch to.
+        if (!openedTabForWatch) continue;
+        openedForWatch.push({
+          id: openedIdForWatch,
+          title: String(openedTabForWatch.title || ""),
+          url: String(openedTabForWatch.url || openedTabForWatch.pendingUrl || ""),
+          active: Boolean(openedTabForWatch.active)
+        });
+      }
+      if (!openedForWatch.length) return null;
+      const actingTabForWatch = await getTabByIdForServiceWorker(openerTabIdForWatch);
+      return {
+        tabs: openedForWatch,
+        actingTabInFront: actingTabForWatch ? Boolean(actingTabForWatch.active) : null
+      };
+    }
+  };
+}
+
+// Adds what a watch saw to a delegated page tool's response. Resolves the response unchanged when
+// no tab opened or the call failed before the page answered.
+function attachOpenedTabsForServiceWorker(watchForAttach, responseForAttach) {
+  if (!watchForAttach) return Promise.resolve(responseForAttach);
+  return watchForAttach.finish().then(function (openedForAttach) {
+    if (openedForAttach && responseForAttach && responseForAttach.ok === true
+        && responseForAttach.result && typeof responseForAttach.result === "object") {
+      return Object.assign({}, responseForAttach, {
+        result: Object.assign({}, responseForAttach.result, { _openedTabs: openedForAttach })
+      });
+    }
+    return responseForAttach;
+  }, function () {
+    return responseForAttach;
+  });
+}
+
 async function queryTabsForServiceWorker(queryInfoForServiceWorker) {
   return new Promise((resolveForServiceWorker) => {
     chrome.tabs.query(queryInfoForServiceWorker, (tabsForServiceWorker) => {
@@ -1972,9 +2060,11 @@ async function handleAgentWebSearchForServiceWorker(msgForSearch, sendResponseFo
   var academicOnlyForSearch = msgForSearch.academicOnly === true;
   var purposeForSearch = typeof msgForSearch.purpose === 'string' ? msgForSearch.purpose.trim() : '';
   var apiKeyForSearch = typeof msgForSearch.apiKey === 'string' ? msgForSearch.apiKey : '';
+  // The agent's tools always name a model. One that does not gets the default helper model.
+  var secondaryModelsForSearch = (globalThis.ABChatShared || {}).secondaryModels;
   var modelForSearch = (typeof msgForSearch.model === 'string' && msgForSearch.model.trim())
     ? msgForSearch.model.trim()
-    : 'openai/gpt-4o-mini';
+    : (secondaryModelsForSearch ? secondaryModelsForSearch.DEFAULT_CHEAP_MODEL : '');
 
   if (!queryForSearch) {
     sendResponseForSearch({ ok: false, error: 'query is required' });
@@ -3238,6 +3328,30 @@ function sendOffscreenMessageForServiceWorker(payloadForOffscreenMessage) {
   });
 }
 
+// The helper models from Settings as stored ('' means the default; shared/secondaryModels.js). A
+// failed read gives '' for both, which is the defaults.
+function getStoredSecondaryModelsForServiceWorker() {
+  return new Promise(function (resolveForModels) {
+    const secondaryForModels = (globalThis.ABChatShared || {}).secondaryModels;
+    if (!secondaryForModels) {
+      resolveForModels({ cheapModel: '', visionModel: '' });
+      return;
+    }
+    const keysForModels = secondaryForModels.STORAGE_KEYS;
+    try {
+      chrome.storage.local.get([keysForModels.cheap, keysForModels.vision], function (resultForModels) {
+        const itemsForModels = (!chrome.runtime.lastError && resultForModels) ? resultForModels : {};
+        resolveForModels({
+          cheapModel: typeof itemsForModels[keysForModels.cheap] === 'string' ? itemsForModels[keysForModels.cheap] : '',
+          visionModel: typeof itemsForModels[keysForModels.vision] === 'string' ? itemsForModels[keysForModels.vision] : ''
+        });
+      });
+    } catch (errForModels) {
+      resolveForModels({ cheapModel: '', visionModel: '' });
+    }
+  });
+}
+
 function getStoredApiKeyForServiceWorker() {
   return new Promise(function (resolveForKey) {
     try {
@@ -3399,6 +3513,8 @@ async function startPdfOcrJobForServiceWorker(paramsForJobStart) {
     });
     return;
   }
+  // Read when the job starts, so a model picked in Settings a moment ago applies.
+  const secondaryModelsForJobStart = await getStoredSecondaryModelsForServiceWorker();
   deliverPdfOcrJobForServiceWorker({
     action: actionsForServiceWorker.pdfOcrJobRun || 'pdfOcrJobRun',
     jobId: paramsForJobStart.jobId,
@@ -3407,6 +3523,8 @@ async function startPdfOcrJobForServiceWorker(paramsForJobStart) {
     pdfTransferId: pdfTransferIdForJobStart,
     pages: paramsForJobStart.pages,
     apiKey: paramsForJobStart.apiKey,
+    cheapModel: secondaryModelsForJobStart.cheapModel,
+    visionModel: secondaryModelsForJobStart.visionModel,
     contentHash: paramsForJobStart.contentHash || ''
   }, 0);
 }
@@ -4298,6 +4416,7 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
             }))
       );
     if (isCrossFrameActForDelegate) {
+      const crossFrameOpenedWatchForDelegate = watchTabsOpenedByActionForServiceWorker(targetTabIdForDelegate);
       runCrossFramePageActForServiceWorker(
         targetTabIdForDelegate, chatIdForDelegate, messageForServiceWorker.args || {},
         {
@@ -4305,7 +4424,14 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
           toolCallId: messageForServiceWorker.toolCallId != null ? messageForServiceWorker.toolCallId : null,
           iteration: messageForServiceWorker.iteration != null ? messageForServiceWorker.iteration : null
         }
-      ).then(function (respForCrossAct) { sendResponseForServiceWorker(respForCrossAct); });
+      ).then(function (respForCrossAct) {
+        return attachOpenedTabsForServiceWorker(crossFrameOpenedWatchForDelegate, respForCrossAct);
+      }).then(function (respForCrossAct) {
+        sendResponseForServiceWorker(respForCrossAct);
+      }, function (errForCrossAct) {
+        crossFrameOpenedWatchForDelegate.stop();
+        sendResponseForServiceWorker({ ok: false, error: (errForCrossAct && errForCrossAct.message) || "The embedded control could not be reached." });
+      });
       return true;
     }
     // B: page_observe merges embedded-app controls in when the page has a dominant cross-origin
@@ -4338,6 +4464,8 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
     // after the tool responds (other actions finish immediately).
     const navCapableActionForDelegate = messageForServiceWorker.tool === "page_act"
       && (actionLabelForDelegate === "click" || actionLabelForDelegate === "press");
+    // The tools that can click can also open a tab; see watchTabsOpenedByActionForServiceWorker.
+    let openedTabWatchForDelegate = null;
     (async function () {
       try {
         if (tabMessagingForServiceWorker && typeof tabMessagingForServiceWorker.ensureContentInjected === "function") {
@@ -4348,6 +4476,13 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
         let graceTimerForDelegate = null;
         const beforeTabForDelegate = await getTabByIdForServiceWorker(targetTabIdForDelegate);
         const beforeUrlForDelegate = (beforeTabForDelegate && beforeTabForDelegate.url) || "";
+        if (watchNavigationForDelegate) {
+          openedTabWatchForDelegate = watchTabsOpenedByActionForServiceWorker(targetTabIdForDelegate);
+        }
+        const respondForDelegate = function (responseForDelegate) {
+          attachOpenedTabsForServiceWorker(openedTabWatchForDelegate, responseForDelegate)
+            .then(function (withTabsForDelegate) { sendResponseForServiceWorker(withTabsForDelegate); });
+        };
         const cleanupForDelegate = function () {
           if (navWatcherForDelegate) {
             try { chrome.tabs.onUpdated.removeListener(navWatcherForDelegate); } catch (eRemoveNavForDelegate) { /* ignore */ }
@@ -4359,13 +4494,13 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
           if (settledForDelegate) return;
           settledForDelegate = true;
           cleanupForDelegate();
-          sendResponseForServiceWorker({ ok: true, result: resultForDelegate });
+          respondForDelegate({ ok: true, result: resultForDelegate });
         };
         const finishErrForDelegate = function (errorMsgForDelegate) {
           if (settledForDelegate) return;
           settledForDelegate = true;
           cleanupForDelegate();
-          sendResponseForServiceWorker({ ok: false, error: errorMsgForDelegate });
+          respondForDelegate({ ok: false, error: errorMsgForDelegate });
         };
         // A detected navigation (during the action, in the grace window after it, or inferred
         // from a closed port): wait for the landed page to finish loading, observe it, and return
@@ -4387,7 +4522,7 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
           cleanupForDelegate();
           settleAndObserveLandedPageForServiceWorker(targetTabIdForDelegate, chatIdForDelegate, actionLabelForDelegate, newUrlForDelegate, preNavHolderForDelegate)
             .then(function (landedResultForDelegate) {
-              sendResponseForServiceWorker({ ok: true, result: landedResultForDelegate });
+              respondForDelegate({ ok: true, result: landedResultForDelegate });
             });
         };
         if (watchNavigationForDelegate) {
@@ -4451,6 +4586,7 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
           }
         );
       } catch (errForDelegate) {
+        if (openedTabWatchForDelegate) openedTabWatchForDelegate.stop();
         sendResponseForServiceWorker({ ok: false, error: (errForDelegate && errForDelegate.message) || "Delegated page tool failed." });
       }
     })();
@@ -4625,6 +4761,12 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
         sendResponseForServiceWorker({ ok: false, error: "Tab " + tabIdForSwitch + " is a browser page the extension cannot act on (" + (tabForSwitch.url || "") + "). Switch to a normal web page instead." });
         return;
       }
+      // The tab page tools act on until this call, named in the result so the model knows where it
+      // came from and can switch back. Read before the target map is moved below.
+      const fromTabIdForSwitch = runTabIdForServiceWorker(messageForServiceWorker.fromTabId, offscreenRunTargetTabsForServiceWorker, chatIdForSwitch);
+      const previousTabForSwitch = (fromTabIdForSwitch != null && fromTabIdForSwitch !== tabIdForSwitch)
+        ? await describeTabForServiceWorker(fromTabIdForSwitch)
+        : null;
       // Force the panel open before activating the tab, so the activation's own visibility
       // enforcement (onActivated) opens it on the target rather than racing the content-side
       // force-open and possibly hiding it when the user had the panel closed.
@@ -4643,12 +4785,17 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
             sendResponseForServiceWorker({
               ok: true,
               tab: { id: tabIdForSwitch, title: String(tabForSwitch.title || ""), url: String(tabForSwitch.url || "") },
+              previous_tab: previousTabForSwitch,
               panel_showing_chat: !!(followResForSwitch && followResForSwitch.showing)
             });
           });
           return;
         }
-        sendResponseForServiceWorker({ ok: true, tab: { id: tabIdForSwitch, title: String(tabForSwitch.title || ""), url: String(tabForSwitch.url || "") } });
+        sendResponseForServiceWorker({
+          ok: true,
+          tab: { id: tabIdForSwitch, title: String(tabForSwitch.title || ""), url: String(tabForSwitch.url || "") },
+          previous_tab: previousTabForSwitch
+        });
       });
     })();
     return true;
@@ -4660,6 +4807,9 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
     const activeForCreate = messageForServiceWorker.active !== false;
     const createOptionsForCreate = { active: activeForCreate };
     if (rawUrlForCreate) createOptionsForCreate.url = rawUrlForCreate;
+    // The tab page tools act on until this call: the tab left behind when the new one becomes the
+    // target, or the unchanged target when it opens in the background. Read before the map moves.
+    const fromTabIdForCreate = runTabIdForServiceWorker(messageForServiceWorker.fromTabId, offscreenRunTargetTabsForServiceWorker, chatIdForCreate);
     // Force the panel open ahead of the new active tab's activation enforcement (see switch_tab).
     if (activeForCreate && Number.isFinite(chatIdForCreate)) desiredPanelOpenForServiceWorker = true;
     chrome.tabs.create(createOptionsForCreate, function (createdTabForCreate) {
@@ -4687,7 +4837,8 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
           ok: true,
           active: activeForCreate,
           panel_showing_chat: panelShowingForCreate,
-          tab: { id: newTabIdForCreate, title: String(createdTabForCreate.title || ""), url: String(createdTabForCreate.url || rawUrlForCreate || "") }
+          tab: { id: newTabIdForCreate, title: String(createdTabForCreate.title || ""), url: String(createdTabForCreate.url || rawUrlForCreate || "") },
+          from_tab: await describeTabForServiceWorker(fromTabIdForCreate)
         });
       })();
     });
@@ -4711,28 +4862,46 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
         sendResponseForServiceWorker({ ok: false, error: "Tab " + tabIdForClose + " was not created by you in this chat, so it cannot be closed. You can only close tabs you opened with create_tab." });
         return;
       }
+      // The loop's target and start tab decide whether the closed tab was the one page tools act
+      // on, so this agrees with the rebind the loop makes after the result.
+      const fromTabIdForClose = runTabIdForServiceWorker(messageForServiceWorker.fromTabId, offscreenRunTargetTabsForServiceWorker, chatIdForClose);
+      const startTabIdForClose = runTabIdForServiceWorker(messageForServiceWorker.startTabId, offscreenRunInitiatorTabsForServiceWorker, chatIdForClose);
       chrome.tabs.remove(tabIdForClose, function () {
         const removeErrForClose = chrome.runtime.lastError;
         // Drop it from the created-set whether or not remove reported an error (it may already
         // be gone). If it was the active target, revert the target to the run's initiator tab.
         removeAgentCreatedTabForServiceWorker(chatIdForClose, tabIdForClose);
+        const wasCurrentForClose = fromTabIdForClose === tabIdForClose;
         let revertedTargetToForClose = null;
-        if (offscreenRunTargetTabsForServiceWorker.get(chatIdForClose) === tabIdForClose) {
-          const initiatorForClose = offscreenRunInitiatorTabsForServiceWorker.has(chatIdForClose)
-            ? offscreenRunInitiatorTabsForServiceWorker.get(chatIdForClose)
-            : null;
-          if (initiatorForClose != null) {
-            offscreenRunTargetTabsForServiceWorker.set(chatIdForClose, initiatorForClose);
-            revertedTargetToForClose = initiatorForClose;
+        let currentTabIdForClose = fromTabIdForClose;
+        if (wasCurrentForClose) {
+          // A run started from a tab an earlier run created can close its own start tab, and then
+          // there is no tab to fall back to.
+          if (startTabIdForClose != null && startTabIdForClose !== tabIdForClose) {
+            revertedTargetToForClose = startTabIdForClose;
+            currentTabIdForClose = startTabIdForClose;
           } else {
-            offscreenRunTargetTabsForServiceWorker.delete(chatIdForClose);
+            currentTabIdForClose = null;
           }
+        }
+        if (currentTabIdForClose != null) {
+          offscreenRunTargetTabsForServiceWorker.set(chatIdForClose, currentTabIdForClose);
+        } else {
+          offscreenRunTargetTabsForServiceWorker.delete(chatIdForClose);
         }
         if (removeErrForClose) {
           sendResponseForServiceWorker({ ok: false, error: "Could not close tab " + tabIdForClose + ": " + (removeErrForClose.message || "unknown error") });
           return;
         }
-        sendResponseForServiceWorker({ ok: true, closed: tabIdForClose, reverted_target_to: revertedTargetToForClose });
+        describeTabForServiceWorker(currentTabIdForClose).then(function (currentTabForClose) {
+          sendResponseForServiceWorker({
+            ok: true,
+            closed: tabIdForClose,
+            was_current_tab: wasCurrentForClose,
+            reverted_target_to: revertedTargetToForClose,
+            current_tab: currentTabForClose
+          });
+        });
       });
     })();
     return true;

@@ -16,6 +16,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
+const secondaryModels = require('../shared/secondaryModels.js');
 require('../agent/tools.js');
 require('../agent/toolExec.js');
 
@@ -59,6 +60,7 @@ function installStubsForTest(workerAnswersForTest) {
     };
   };
   globalThis.ABChatShared = {
+    secondaryModels: secondaryModels,
     panelDataRepo: {
       getAttachmentBlob: async function (idForStub) {
         if (idForStub !== 5) return null;

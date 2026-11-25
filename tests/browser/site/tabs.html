@@ -1,0 +1,26 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Tab fixture</title>
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; color: #1f2937; }
+  .page { max-width: 720px; margin: 24px auto; padding: 0 16px; display: flex; flex-direction: column; gap: 16px; align-items: flex-start; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Tabs</h1>
+  <a id="help-link" href="/qa.html?opened=1" target="_blank">Open the help page</a>
+  <button id="noop-button" type="button">Count clicks</button>
+  <p id="clicks">0</p>
+</div>
+<script>
+  // The button changes the page and opens nothing, so its click is the "no tab opened" case.
+  document.getElementById('noop-button').addEventListener('click', function () {
+    var out = document.getElementById('clicks');
+    out.textContent = String(Number(out.textContent) + 1);
+  });
+</script>
+</body>
+</html>

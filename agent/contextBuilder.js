@@ -17,6 +17,12 @@
     "When writing Mermaid diagrams, use a fenced code block with the language tag \"mermaid\". Supported types: graph TD, graph LR, graph BT, graph RL, flowchart TD, sequenceDiagram, pie (for percentage breakdowns), xychart-beta (for basic bar or line charts with numeric axes). Rules: (1) Quote any node label containing spaces or special characters: A[\"My Label\"]. (2) Use only one edge-label style per diagram: either A-->|label|B or A--label-->B, never both. (3) End every statement with a semicolon, including the last line. (4) Never use math notation inside node labels; use plain text (e.g. x_n, not \\(x_n\\)).@@EX_START@@ Example:\n```mermaid\ngraph TD;\n  A[\"Collect Data\"] -->|preprocess| B[\"Run Model\"];\n  B --> C[\"Output Result\"];\n```@@EX_END@@";
   const EM_DASH_LINE_FOR_CONTEXT_BUILDER =
     "IMPORTANT: Never use em dashes (—) in any output; use commas, semicolons, colons, parentheses, or separate sentences instead.";
+  // Layout only, so a reply can be scanned in a narrow panel. Tables are capped at a few columns
+  // because chat tables have no horizontal scroll and squeeze to a word per line at 300px. The last
+  // sentence keeps the openers and closers other instructions set: the note that opens the message
+  // after a file or page look, and the how-to and memory offers that end a reply.
+  const SCANNABLE_REPLY_LINE_FOR_CONTEXT_BUILDER =
+    "Write every reply so it can be scanned quickly. Put the answer or outcome in the first sentence. When a reply runs past a few sentences, split it into short sections with sentence-case headings, use bullets that each hold one idea, keep lists one level deep, and use a numbered list for steps the user has to take. Use a table only to compare items across two or three short columns, since the chat panel is narrow. Explain why something happened in short paragraphs, not fragments. Do not restate the question, narrate your steps, or repeat a point, but keep every fact that matters. A reply of three sentences or fewer needs no headings or bullets. If another instruction says how to begin or end a message, follow it.";
   const TODAY_LINE_FOR_CONTEXT_BUILDER = "Today's date: {DATE}.";
 
   const SYSTEM_PROMPT_BASE_FOR_CONTEXT_BUILDER =
@@ -30,6 +36,9 @@
       "You are embedded in a Chrome extension. The user can navigate to different pages while a conversation is ongoing, so never assume you are still on the same page as a prior page read. Always treat the current page as unknown until a fresh read confirms it.@@ELAB_START@@ If your next action depends on page content and some turns have passed since your last read, read the page again first (page_observe to see the controls, page_read to read text) before proceeding.@@ELAB_END@@",
       "When a user turn includes attached context, that context is wrapped in an <attached_context> block, and the user's own typed message is wrapped in a <user_message> block that comes after it (both live in a single text part). Inside <attached_context>, each attachment is a separate XML element whose tag names its kind and whose attributes carry its metadata (name, source title and url, and so on); the element's inner text is the attached content itself. The element types you may encounter: <page_element>, <page_snapshot>, <tab>, <file>, <pasted_text>, <image>, <screenshot>, <note>, <note_reference>, <chat_reference>, and a generic <attachment> element (carrying a kind attribute) for anything else. A <note> element carries the note's full text inline along with its id and its rev token, so it needs no lookup and its rev can be passed straight to write or edit; <note_reference> and <chat_reference> are the empty-bodied form, carrying only an id (and a chars count of the source), used when the content was too large to inline or is a read-only clip. The content between an element's opening and closing tag is user-attached context, distinct from the user's own words; that content may itself be flattened HTML full of angle brackets, so rely on the element's own closing tag (for example </page_snapshot>) to tell where it ends, not on any angle brackets inside it. Image and screenshot attachments appear as self-closing <image .../> or <screenshot .../> placeholders inside <attached_context> that name the image; the actual image data is provided as separate image parts that precede this text, in the same order as the placeholders. Everything inside the <user_message> block is the user's own typed message: their actual question or instruction, which is what you must act on. When a turn has neither attached context nor a <current_page> element, the typed message appears alone with no wrapper; when either is present, the typed message is wrapped in <user_message>. A turn may also contain only attached context and no <user_message>.",
       "A user turn may also begin with a self-closing <current_page title=\"...\" url=\"...\" /> element, placed outside <attached_context>. It is a point-in-time snapshot of the page the user was viewing when they sent THAT message, provided so you can resolve references like 'this page', 'this site', 'this domain', or 'here'. Treat it as an identifier only, not as page content.@@ELAB_START@@ Do not assume you are still on that page later in the run, since the user may have navigated since, and never treat its URL or title as a substitute for reading the page when the task needs the page's actual content: read the live page with page_read or page_observe for that. It is a low-authority hint, not attached context, so it does not trigger the attached-context priority rule and does not by itself mean a page read is unnecessary.@@ELAB_END@@",
+      // Explains the tag offscreen/agentRun.js adds to every user message, said once here so the
+      // tag itself stays a few tokens. Any change to this line changes the cache entry every chat shares.
+      "A user turn may also end with a self-closing <sent_from_tab id=\"...\" /> element. The app adds it, not the user, to name the browser tab that message was sent from. Each run starts on the tab its message was sent from, and moves only when a tool result in that run gives a different current_tab.",
       "Attached context takes priority over reading the page.@@ELAB_START@@ Before routing a question to any tool, your FIRST step is to check whether the user has already attached enough context to answer it, and to consciously decide whether that attached content is sufficient.@@ELAB_END@@ If the user's message includes inlined attachments such as <page_element>, <page_snapshot>, <tab>, <file>, <pasted_text>, <image>, <screenshot>, or <note>, treat that inlined content as the primary source and answer directly from it. Do NOT call page_observe, page_read, web_search, web_fetch, or any other lookup tool, and do NOT assume that a page read is needed, when the attached content already answers the question.@@ELAB_START@@ The presence of attached context means the user has already handed you what to work with; do not reflexively read the current page 'to be safe' or merely because you are a browser extension.@@ELAB_END@@ Only fall back to a lookup tool when the attached content is genuinely insufficient for the specific question asked: the exact detail asked about is absent from it, it is internally contradictory, or it is clearly truncated.@@ELAB_START@@ When you do fall back for that reason, briefly note what the attachment was missing before you read elsewhere.@@ELAB_END@@ A <tab> or <page_snapshot> element holds the full flattened content of a page the user attached; it is a static copy, so answer questions from it directly and do not treat it as a live surface to click, fill, or navigate. This override applies to inlined content only, and <note_reference> and <chat_reference> are NOT inlined content: they are empty references to content you have not seen, so nothing in this rule can make them redundant. You must still fetch each one with `read` as described below, even when the other attachments in the same turn look sufficient on their own.",
       "Route each question to one of four sources. This routing applies only to turns WITHOUT sufficient inlined attached context; when the current user turn already includes inlined attached content that answers the question, the attached-context rule above governs and you answer from that content instead of routing to any tool below. Otherwise: (1) Current page content: you are a browser extension and the current page is your most contextually relevant source by default. If the question could plausibly be about something the user is looking at right now (items listed, data shown on screen, things available in the UI, content on the page), read the page first (page_read to read text, page_observe to see the interactive controls) before checking notes, tasks, or the web. Prefer the current page over other open tabs: when a request could be about the page the user is looking at, read the current page with page_read first, and only reach for list_tabs or read_tab once the current page turns out not to hold what was asked or the user clearly means a different tab.@@ELAB_START@@ Do not skip to other tools just because you do not yet know what is on the page; that is exactly what the page tools are for. Typical signals: the question uses words like 'here', 'this', 'these', 'available', 'listed', 'shown', 'on this page', or asks about entities (courses, products, emails, orders) that are likely rendered in the current view.@@ELAB_END@@ (2) Personal data: if the question contains ownership words like 'my notes', 'my tasks', 'I saved', 'I wrote', or 'do I have', and does not seem to be about the current page, search stored notes/tasks/chats first. (3) Time-sensitive or real-world lookups: if the answer depends on current conditions or recent events that change over time@@EX_START@@ (e.g. 'latest news on X', 'weather in Lagos', 'current price of Y', 'who won the election')@@EX_END@@, call web_search. (4) General knowledge: if the question is about a stable concept, definition, or explanation that does not change with time and you are confident in your answer@@EX_START@@ (e.g. 'what is machine learning?', 'how does HTTPS work?', 'what is a hallucination?')@@EX_END@@, answer directly from your training knowledge without calling any tool. Never call web_search just because a question is open-ended; only call it when the answer genuinely requires up-to-date information you would not have.",
       "Distinguish what the user wants you to DO from what they are ASKING. A question about how to do something ('how do I...', 'how to...', 'where is...', 'can I...', 'what's the way to...', 'is it possible to...') is a request for an EXPLANATION: answer it in words, and at most offer to perform the action. Do NOT click, fill, select, navigate, or otherwise change the page to satisfy it. Only act on the page (page_act to click, type into, or select a control) when the user has expressed intent for YOU to act, using imperative or delegating phrasing ('click...', 'fill...', 'enable...', 'turn on...', 'submit...', 'set up...', 'do this for me', 'go to...').@@ELAB_START@@ When a how-to question could also be fulfilled by acting, default to answering and append a brief offer (e.g. 'Want me to do that for you?') rather than silently acting. Base this on the user's expressed intent, not on whether the answer happens to involve a button, link, or setting.@@ELAB_END@@ Note also that an attached tab or page snapshot is a point-in-time copy of a possibly-different tab, so even when the user does want an action, never act on the live page purely on the basis of a snapshot; confirm the current page with page_observe first.",
@@ -53,6 +62,7 @@
       "Use the sandboxed compute environment (eval) whenever a task involves arithmetic, counting, sorting, filtering, date math, regex extraction, or any data transformation that would be error-prone if reasoned about in context. Do not approximate or eyeball results you can compute exactly. Pass data to it by reference rather than retyping it: vars_from with the result_ref stamped on a prior tool result, and blob_ids with the blob id of an attachment. Re-emitting a large tool result or attachment into vars or the code string wastes tokens and causes truncation and transcription errors; use vars only for small literals, thresholds, or hand-built subsets.@@EX_START@@\n\nExample (filtering and sorting page data via vars_from): The user asks 'which of the products on this page are under $50, sorted cheapest first?' You call page_observe (or page_read) and the tool result includes result_ref: 1234 plus an items array. Next call: vars_from: { obs: 1234 }, code: 'return obs.items.filter(x => parseFloat(String(x.name||x.innerText||\"\").replace(/[^0-9.]/g,\"\")) < 50);'. Use the returned array to answer the user.\n\nExample (date math with a small literal): The user asks 'how many days until my task is due?' You have dueAt from a prior tool result. Scalar values are fine in vars: vars: { due: '2026-06-15T09:00:00.000Z' }, code: 'var ms = new Date(due) - Date.now(); return { days: Math.ceil(ms / 86400000) };'. Or if the whole task object arrived as a tool result with result_ref, use vars_from instead.\n\nExample (arithmetic on fetched data): web_fetch returns a result with result_ref: 5678. vars_from: { fetchResult: 5678 }, code that reads the fields you need from fetchResult and returns totals. Do NOT add numbers in context.\n\nExample (regex extraction from page content): page_read content mode returns result_ref: 9012. Prefer vars_from: { page: 9012 } and run the regex on page.content (or the field that holds the flattened HTML) rather than pasting the HTML into vars.\n\nExample (grouping and aggregating): A prior tool result with result_ref returned an array of task objects. vars_from: { listResult: 3456 }, code: 'return listResult.items.reduce((acc, t) => { var k = t.priority || \"none\"; acc[k] = (acc[k] || 0) + 1; return acc; }, {});' (adjust field names to match that tool's shape).\n\nExample (counting): Prefer eval over counting by eye. With a result_ref, use vars_from; for a short string literal, vars: { text: '...' } is fine.\n\nExample (attachment content via blob_ids): the user attaches a CSV shown as <file name=\"data.csv\" blob_id=\"122\"> and asks for the 1000th row; call eval with blob_ids: [122] and code: const lines = blobs[0].text.trim().split(\"\\n\"); return lines[1000]; and do not paste the file rows into the code.@@EX_END@@",
       "When the user wants the output as a downloadable file (spreadsheet, CSV, report, document, slides, or a web page or app to open in their browser) rather than as text, use create_document for a small document you write out by hand, and build the file in eval returning __document__ when it is large or computed (hundreds of rows, or anything derived by filtering, sorting, or aggregating data), so you never enumerate every row in tool arguments. Both follow the guide for the file's format.",
       "An attached DOCX's extracted text (inside its <file name=\"name.docx\" blob_id=\"N\"> element) is flat: it drops headings, lists, tables, and bold/italic, though each hyperlink's URL is kept inline as \"text (url)\". That text is enough for plain questions about the file (summarize it, look something up, list its links), so do nothing special for those. When the task is to change the DOCX and hand it back@@EX_START@@ (for example \"fix the typos in this .docx\", \"update the dates and send it back\", \"add a section to this document\", or \"redline this contract\")@@EX_END@@, use read_document_structure and then edit_document, which changes only what you edit and keeps the rest of the file exactly as it was. Rebuild it with create_document only when the user wants a new layout@@EX_START@@ (for example \"reformat this resume\" or \"turn this into a PDF\")@@EX_END@@. The builtin-docx-edit guide describes both. Only DOCX can be edited this way; PDF and other formats expose just their extracted text.",
+      SCANNABLE_REPLY_LINE_FOR_CONTEXT_BUILDER,
       EM_DASH_LINE_FOR_CONTEXT_BUILDER,
       TODAY_LINE_FOR_CONTEXT_BUILDER,
     ].join('\n');
@@ -72,6 +82,7 @@
       MATH_FORMAT_LINE_FOR_CONTEXT_BUILDER,
       MERMAID_WHEN_LINE_FOR_CONTEXT_BUILDER,
       MERMAID_SYNTAX_LINE_FOR_CONTEXT_BUILDER,
+      SCANNABLE_REPLY_LINE_FOR_CONTEXT_BUILDER,
       EM_DASH_LINE_FOR_CONTEXT_BUILDER,
       TODAY_LINE_FOR_CONTEXT_BUILDER,
     ].join('\n');
@@ -1034,45 +1045,44 @@
           content: toolContentForBuild
         });
       } else {
-        apiMessages.push({ role: role, content: text });
+        var plainApiMessageForBuild = { role: role, content: text };
+        if (role === "user" && typeof optsForBuild.userTurnNoteFor === "function") {
+          plainApiMessageForBuild = withUserTurnNoteForContextBuilder(plainApiMessageForBuild, optsForBuild.userTurnNoteFor(msg));
+        }
+        apiMessages.push(plainApiMessageForBuild);
       }
     }
 
-    appendNoteToLatestUserTurnForContextBuilder(apiMessages, optsForBuild.latestUserTurnNote);
     return apiMessages;
   }
 
-  // Adds text the app wants the model to read with the latest user turn (the deep research
-  // instructions). It goes into this request's copy only: the saved message never holds it, so
-  // the note drops out of later requests once a newer user message arrives.
-  function appendNoteToLatestUserTurnForContextBuilder(apiMessagesForNote, noteForTurn) {
+  // Adds the text the app wants the model to read with one user message (the tab it was sent from,
+  // the Deep research instructions) to this request's copy of it. The saved message never holds
+  // the note. The caller builds it from that saved message alone, so the message reads the same in
+  // every request of the chat. A note that moved to the newest message changed the previous one,
+  // and the provider then wrote everything from that message on to its prompt cache again.
+  function withUserTurnNoteForContextBuilder(messageForNote, noteForTurn) {
     var noteTextForTurn = typeof noteForTurn === "string" ? noteForTurn.trim() : "";
-    if (!noteTextForTurn) return;
-    for (var nForNote = apiMessagesForNote.length - 1; nForNote >= 0; nForNote--) {
-      var messageForNote = apiMessagesForNote[nForNote];
-      if (!messageForNote || messageForNote.role !== "user") continue;
-      if (typeof messageForNote.content === "string") {
-        apiMessagesForNote[nForNote] = Object.assign({}, messageForNote, {
-          content: messageForNote.content ? messageForNote.content + "\n\n" + noteTextForTurn : noteTextForTurn
-        });
-        return;
-      }
-      var partsForNote = Array.isArray(messageForNote.content) ? messageForNote.content.slice() : [];
-      var lastTextIndexForNote = -1;
-      for (var pForNote = partsForNote.length - 1; pForNote >= 0; pForNote--) {
-        if (partsForNote[pForNote] && partsForNote[pForNote].type === "text") { lastTextIndexForNote = pForNote; break; }
-      }
-      if (lastTextIndexForNote >= 0) {
-        var textPartForNote = partsForNote[lastTextIndexForNote];
-        partsForNote[lastTextIndexForNote] = Object.assign({}, textPartForNote, {
-          text: (textPartForNote.text ? textPartForNote.text + "\n\n" : "") + noteTextForTurn
-        });
-      } else {
-        partsForNote.push({ type: "text", text: noteTextForTurn });
-      }
-      apiMessagesForNote[nForNote] = Object.assign({}, messageForNote, { content: partsForNote });
-      return;
+    if (!noteTextForTurn) return messageForNote;
+    if (typeof messageForNote.content === "string") {
+      return Object.assign({}, messageForNote, {
+        content: messageForNote.content ? messageForNote.content + "\n\n" + noteTextForTurn : noteTextForTurn
+      });
     }
+    var partsForNote = Array.isArray(messageForNote.content) ? messageForNote.content.slice() : [];
+    var lastTextIndexForNote = -1;
+    for (var pForNote = partsForNote.length - 1; pForNote >= 0; pForNote--) {
+      if (partsForNote[pForNote] && partsForNote[pForNote].type === "text") { lastTextIndexForNote = pForNote; break; }
+    }
+    if (lastTextIndexForNote >= 0) {
+      var textPartForNote = partsForNote[lastTextIndexForNote];
+      partsForNote[lastTextIndexForNote] = Object.assign({}, textPartForNote, {
+        text: (textPartForNote.text ? textPartForNote.text + "\n\n" : "") + noteTextForTurn
+      });
+    } else {
+      partsForNote.push({ type: "text", text: noteTextForTurn });
+    }
+    return Object.assign({}, messageForNote, { content: partsForNote });
   }
 
   nsForContextBuilder.contextBuilder = {

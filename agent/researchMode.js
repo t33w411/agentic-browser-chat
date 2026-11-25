@@ -3,11 +3,14 @@
 // than from the run's start parameters, so an edited and resent message keeps it.
 //
 // A research run differs from a normal one in four ways, all applied by offscreen/agentRun.js:
-// the instructions below are appended to the latest user turn of each request; the model may make
-// several tool calls per step; web_search runs on SEARCH_MODEL; and until the run has made enough
-// successful searches and page reads, each request sends tool_choice "required", so the model
-// cannot write its final answer early. A Stop hook could only send the model back after its early
-// answer had been saved and shown, which would leave two answers in the chat.
+// the instructions below are added to each user message saved with research on, in every request
+// (never saved, and never moved, so the prompt cache keeps matching older messages); the model may make
+// several tool calls per step; web_search runs on the helper model from Settings
+// (shared/secondaryModels.js), since a run makes several searches and each one is a model call;
+// and until the run has made enough successful searches and page reads, each request sends
+// tool_choice "required", so the model cannot write its final answer early. A Stop hook could only
+// send the model back after its early answer had been saved and shown, which would leave two
+// answers in the chat.
 //
 // Pure: no DOM and no chrome.*, so tests/researchMode.test.js requires it from Node.
 (function () {
@@ -24,10 +27,6 @@
   // With this many failed searches and none that worked, searching is treated as broken (the free
   // model, no credit, an outage) and the model is no longer made to call tools.
   const BROKEN_SEARCH_FAILURES_FOR_RESEARCH_MODE = 2;
-  // web_search in a research run. A run makes several searches, and each one is a model call, so it
-  // goes to a cheap model rather than the chat model. GPT-4.1 Nano gets OpenAI's own search under
-  // OpenRouter's "auto" engine.
-  const SEARCH_MODEL_FOR_RESEARCH_MODE = 'openai/gpt-4.1-nano';
 
   function latestUserMessageIndexForResearchMode(messagesForIndex) {
     const listForIndex = Array.isArray(messagesForIndex) ? messagesForIndex : [];
@@ -122,7 +121,7 @@
       || (statsForGate.pageReads || 0) < MIN_PAGE_READS_FOR_RESEARCH_MODE;
   }
 
-  // Appended to the latest user turn of each request in a research run, never saved with it.
+  // Added to every user message saved with research: true, in every request; never saved with it.
   function instructionsForResearchMode() {
     return [
       '<research_mode>',
@@ -149,7 +148,6 @@
     MIN_PAGE_READS: MIN_PAGE_READS_FOR_RESEARCH_MODE,
     MAX_REQUIRED_ROUNDS: MAX_REQUIRED_ROUNDS_FOR_RESEARCH_MODE,
     BROKEN_SEARCH_FAILURES: BROKEN_SEARCH_FAILURES_FOR_RESEARCH_MODE,
-    SEARCH_MODEL: SEARCH_MODEL_FOR_RESEARCH_MODE,
     latestUserMessageIndex: latestUserMessageIndexForResearchMode,
     isResearchRun: isResearchRunForResearchMode,
     progress: progressForResearchMode,

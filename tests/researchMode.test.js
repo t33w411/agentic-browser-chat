@@ -33,6 +33,7 @@ globalThis.chrome = {
   }
 };
 
+const secondaryModels = require('../shared/secondaryModels.js');
 require('../agent/tools.js');
 require('../agent/documentGeneration.js');
 require('../agent/toolExec.js');
@@ -126,24 +127,25 @@ test('the instructions say to flag a claim that rests only on a search summary',
 });
 
 // ---------------------------------------------------------------------------
-// agent/contextBuilder.js: the note goes on the latest user turn of the request copy only
+// agent/contextBuilder.js: each user turn's note is built from that saved message, in the request copy only
 // ---------------------------------------------------------------------------
 
-test('the note is appended to the latest user turn only and the saved messages are untouched', async function () {
+test('each user turn gets the note built from its own saved message, and the saved messages are untouched', async function () {
   const chatForNote = [
     userMessageForTest('first question', { research: true }),
     { role: 'assistant', content: 'first answer' },
-    userMessageForTest('second question', { research: true })
+    userMessageForTest('second question')
   ];
   const savedCopyForNote = JSON.stringify(chatForNote);
-  const apiForNote = await agentNsForTest.contextBuilder.build(chatForNote, { latestUserTurnNote: '<research_mode>x</research_mode>' });
+  const noteForTest = function (message) { return message.research === true ? '<research_mode>x</research_mode>' : ''; };
+  const apiForNote = await agentNsForTest.contextBuilder.build(chatForNote, { userTurnNoteFor: noteForTest });
   const userTurnsForNote = apiForNote.filter(function (m) { return m.role === 'user'; });
-  assert.strictEqual(userTurnsForNote[0].content, 'first question');
-  assert.strictEqual(userTurnsForNote[1].content, 'second question\n\n<research_mode>x</research_mode>');
+  assert.strictEqual(userTurnsForNote[0].content, 'first question\n\n<research_mode>x</research_mode>');
+  assert.strictEqual(userTurnsForNote[1].content, 'second question');
   assert.strictEqual(JSON.stringify(chatForNote), savedCopyForNote);
 
   const plainForNote = await agentNsForTest.contextBuilder.build(chatForNote, {});
-  assert.strictEqual(plainForNote.filter(function (m) { return m.role === 'user'; })[1].content, 'second question');
+  assert.strictEqual(plainForNote.filter(function (m) { return m.role === 'user'; })[0].content, 'first question');
 });
 
 test('a user turn with image parts gets the note in its text part', async function () {
@@ -158,7 +160,7 @@ test('a user turn with image parts gets the note in its text part', async functi
   const chatForParts = [userMessageForTest('what is this', {
     chips: [{ type: 'image', label: 'shot.png', refId: 5, mimeType: 'image/png' }]
   })];
-  const apiForParts = await agentNsForTest.contextBuilder.build(chatForParts, { latestUserTurnNote: 'NOTE' });
+  const apiForParts = await agentNsForTest.contextBuilder.build(chatForParts, { userTurnNoteFor: function () { return 'NOTE'; } });
   const contentForParts = apiForParts[apiForParts.length - 1].content;
   assert.ok(Array.isArray(contentForParts));
   const textPartsForParts = contentForParts.filter(function (p) { return p.type === 'text'; });
@@ -256,6 +258,7 @@ function runLoopForTest(history, respond, toolForTest, startParamsForTest) {
   const storeForLoop = history.map(function (m, i) { return Object.assign({ id: i + 1, chatId: 1 }, m); });
   let nextIdForLoop = storeForLoop.length + 1;
   globalThis.ABChatShared = {
+    secondaryModels: secondaryModels,
     panelDataRepo: {
       getChat: async function () { return { id: 1, messages: storeForLoop.slice() }; },
       createMessage: async function (chatId, record) {
@@ -272,7 +275,7 @@ function runLoopForTest(history, respond, toolForTest, startParamsForTest) {
     { type: 'function', function: { name: 'web_fetch', parameters: {} } }
   ];
   agentNsForTest.executeTool = async function (name, args, context) {
-    toolContextsForLoop.push({ name: name, searchModel: context.searchModel });
+    toolContextsForLoop.push({ name: name, searchModel: context.searchModel, cheapModel: context.cheapModel, visionModel: context.visionModel });
     return toolForTest(name, args);
   };
   agentNsForTest.client = {
@@ -281,6 +284,7 @@ function runLoopForTest(history, respond, toolForTest, startParamsForTest) {
         tool_choice: params.tool_choice,
         parallelToolCalls: params.parallelToolCalls,
         reasoningEffort: params.reasoningEffort,
+        userContents: params.messages.filter(function (m) { return m.role === 'user'; }).map(function (m) { return m.content; }),
         lastUserContent: (function () {
           for (let i = params.messages.length - 1; i >= 0; i--) {
             if (params.messages[i].role === 'user') return params.messages[i].content;
@@ -337,10 +341,52 @@ test('a research run must call tools until the floor is met, then may answer', a
   assert.deepStrictEqual(outcome.requests.map(function (r) { return r.tool_choice; }), ['required', 'required', undefined]);
   assert.ok(outcome.requests.every(function (r) { return r.parallelToolCalls === true; }));
   assert.ok(outcome.requests.every(function (r) { return String(r.lastUserContent).indexOf('<research_mode>') !== -1; }));
-  assert.ok(outcome.toolContexts.filter(function (c) { return c.name === 'web_search'; }).every(function (c) { return c.searchModel === researchMode.SEARCH_MODEL; }));
+  assert.ok(outcome.toolContexts.filter(function (c) { return c.name === 'web_search'; }).every(function (c) { return c.searchModel === secondaryModels.DEFAULT_CHEAP_MODEL; }));
   const savedUserForRun = outcome.store.find(function (m) { return m.role === 'user'; });
   assert.ok(String(savedUserForRun.content).indexOf('<research_mode>') === -1, 'the note is never saved');
   assert.strictEqual(outcome.store[outcome.store.length - 1].content, 'The answer, with sources.');
+});
+
+// Checked against the loop before the helper model setting: there the search model was
+// researchMode.SEARCH_MODEL whatever the panel sent, the tool context had no cheapModel or
+// visionModel, and compaction got no summarizerModel, so every assertion below on the picked
+// models fails.
+test('the helper models the panel sends reach the tools, the research search and compaction', async function () {
+  const compactorCallsForTest = [];
+  const realCompactorForTest = agentNsForTest.compactor;
+  agentNsForTest.compactor = {
+    maybeCompact: async function (paramsForCompact) {
+      compactorCallsForTest.push(paramsForCompact);
+      return { didCompact: false, summaryText: '', compactedThroughMessageId: null, startIndex: 0 };
+    }
+  };
+  let outcome;
+  try {
+    outcome = await runLoopForTest([userMessageForTest('compare heat pumps', { research: true })], function (index) {
+      if (index === 0) return callsForTest('s', 'web_search', [{ query: 'heat pump efficiency 2026' }, { query: 'heat pump running cost' }, { query: 'heat pump criticism' }]);
+      if (index === 1) return callsForTest('f', 'web_fetch', [{ url: 'https://a.example/' }, { url: 'https://b.example/' }, { url: 'https://c.example/' }]);
+      return answerForTest('The answer, with sources.');
+    }, okToolForTest, { cheapModel: ' cheapvendor/picked-small ', visionModel: 'visionvendor/picked-eyes' });
+  } finally {
+    agentNsForTest.compactor = realCompactorForTest;
+  }
+  assert.ok(outcome.toolContexts.length > 0);
+  outcome.toolContexts.forEach(function (c) {
+    assert.strictEqual(c.cheapModel, 'cheapvendor/picked-small');
+    assert.strictEqual(c.visionModel, 'visionvendor/picked-eyes');
+  });
+  assert.ok(outcome.toolContexts.filter(function (c) { return c.name === 'web_search'; }).every(function (c) { return c.searchModel === 'cheapvendor/picked-small'; }));
+  assert.ok(compactorCallsForTest.length > 0);
+  assert.ok(compactorCallsForTest.every(function (p) { return p.summarizerModel === 'cheapvendor/picked-small'; }));
+});
+
+test('a run started with no helper models gives the tools the defaults', async function () {
+  const outcome = await runLoopForTest([userMessageForTest('look this up')], function (index) {
+    if (index === 0) return callsForTest('s', 'web_search', [{ query: 'one ordinary search query here' }]);
+    return answerForTest('Done.');
+  }, okToolForTest);
+  assert.deepStrictEqual(outcome.toolContexts.map(function (c) { return [c.cheapModel, c.visionModel]; }),
+    [[secondaryModels.DEFAULT_CHEAP_MODEL, secondaryModels.DEFAULT_VISION_MODEL]]);
 });
 
 test('when a provider refuses the forced tool call, the step is sent again without it and forcing stops', async function () {
@@ -364,6 +410,8 @@ test('an ordinary run is sent no tool_choice, one call per step, no note and no 
   assert.deepStrictEqual(outcome.requests.map(function (r) { return r.tool_choice; }), [undefined, undefined]);
   assert.ok(outcome.requests.every(function (r) { return r.parallelToolCalls === false; }));
   assert.ok(outcome.requests.every(function (r) { return String(r.lastUserContent).indexOf('<research_mode>') === -1; }));
+  // The earlier research message keeps its instructions, so it reads as it did when it was sent.
+  assert.ok(outcome.requests.every(function (r) { return String(r.userContents[0]).indexOf('<research_mode>') !== -1; }));
   assert.deepStrictEqual(outcome.toolContexts.map(function (c) { return c.searchModel; }), ['']);
 });
 

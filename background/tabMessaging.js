@@ -33,6 +33,7 @@
     "shared/toolRegistry.js",
     "shared/domainConfig.js",
     "shared/storage.js",
+    "shared/secondaryModels.js",
     "lib/flexsearch.min.js",
     "shared/panelDataRepo.js",
     "shared/byteTransfer.js",

@@ -310,6 +310,12 @@
       displayOnly: Boolean(inputForPanelDataRepo.displayOnly),
       // A user message sent with Deep research on. The agent loop reads it from here.
       research: inputForPanelDataRepo.research === true,
+      // The browser tab a user message was sent from, saved by the agent loop when its run starts.
+      // The loop rebuilds the message's tab note from it in every later request; a copy that drops
+      // it changes that message's text and the provider's prompt cache stops matching there.
+      sentFromTabId: (typeof inputForPanelDataRepo.sentFromTabId === 'number' && Number.isInteger(inputForPanelDataRepo.sentFromTabId) && inputForPanelDataRepo.sentFromTabId > 0)
+        ? inputForPanelDataRepo.sentFromTabId
+        : 0,
       // The reasoning effort the request for an assistant reply asked for, '' for the model default.
       // A cost in a transcript reads differently at Max than at the default.
       reasoningEffort: normalizeReasoningEffortForPanelDataRepo(inputForPanelDataRepo.reasoningEffort),
@@ -1467,6 +1473,9 @@
     if (updatesForPanelDataRepo.usageReasoningTokens != null) safeUpdatesForPanelDataRepo.usageReasoningTokens = Number(updatesForPanelDataRepo.usageReasoningTokens) || 0;
     if (updatesForPanelDataRepo.usageCost != null) safeUpdatesForPanelDataRepo.usageCost = Number(updatesForPanelDataRepo.usageCost) || 0;
     if (updatesForPanelDataRepo.isHidden != null) safeUpdatesForPanelDataRepo.isHidden = Boolean(updatesForPanelDataRepo.isHidden);
+    if (typeof updatesForPanelDataRepo.sentFromTabId === 'number' && Number.isInteger(updatesForPanelDataRepo.sentFromTabId) && updatesForPanelDataRepo.sentFromTabId > 0) {
+      safeUpdatesForPanelDataRepo.sentFromTabId = updatesForPanelDataRepo.sentFromTabId;
+    }
     await dbForPanelDataRepo.messages.update(numericIdForPanelDataRepo, safeUpdatesForPanelDataRepo);
     return dbForPanelDataRepo.messages.get(numericIdForPanelDataRepo);
   }

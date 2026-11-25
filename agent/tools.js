@@ -410,7 +410,7 @@
       type: 'function',
       function: {
         name: 'switch_tab',
-        description: "Switch this chat's active target tab to another open tab (identified by tab_id from list_tabs) and bring it to the foreground. After this succeeds, every page action tool (page_observe, page_act, page_read, page_spreadsheet, take_screenshot, eval) operates on the newly targeted tab instead of the one the chat started on. Use this when you need to look at or act on a tab OTHER than the current one: call list_tabs first to find the tab_id. The tab is activated (focused) so the user can see what you are doing. Only accessible tabs can be targeted; switching to a browser system page (accessible:false in list_tabs, e.g. Settings, the New Tab page, the Chrome Web Store) fails. After switching, call page_observe to read the new page before acting on it. Fails with a clear error if the tab id is unknown or the tab cannot be targeted.",
+        description: "Switch this chat's active target tab to another open tab (identified by tab_id from list_tabs) and bring it to the foreground. After this succeeds, every page action tool (page_observe, page_act, page_read, page_spreadsheet, take_screenshot, eval) operates on the newly targeted tab instead of the one the chat started on. Use this when you need to look at or act on a tab OTHER than the current one: call list_tabs first to find the tab_id. The tab is activated (focused) so the user can see what you are doing. Only accessible tabs can be targeted; switching to a browser system page (accessible:false in list_tabs, e.g. Settings, the New Tab page, the Chrome Web Store) fails. After switching, call page_observe to read the new page before acting on it. The result names current_tab, the tab page tools now act on, and previous_tab, the tab they acted on before, which switch_tab can return to. Fails with a clear error if the tab id is unknown or the tab cannot be targeted.",
         parameters: {
           type: 'object',
           properties: {
@@ -425,7 +425,7 @@
       type: 'function',
       function: {
         name: 'create_tab',
-        description: "Open a new browser tab and make it this chat's active target tab. Returns { ok, tab } where tab is { id, title, url }. Pass a url to load a specific page (must include the scheme, e.g. https://example.com); omit url to open a blank tab you will then drive. By default the new tab is activated (brought to the foreground) and becomes the target of all subsequent page action tools (page_observe, page_act, etc.); pass active:false to open it in the background WITHOUT switching to it (the current target tab is unchanged). A tab you create here can later be closed with close_tab; tabs the user opened cannot. After creating a tab with a url, call page_observe before acting on it, as the page may still be loading. The tab id is only valid within the current run.",
+        description: "Open a new browser tab and make it this chat's active target tab. Each tab in the result is { id, title, url }, and current_tab is always the tab page tools act on after the call: with the default active:true it is the new tab and previous_tab is the tab you left; with active:false the new tab is in tab and current_tab is unchanged. Pass a url to load a specific page (must include the scheme, e.g. https://example.com); omit url to open a blank tab you will then drive. By default the new tab is activated (brought to the foreground) and becomes the target of all subsequent page action tools (page_observe, page_act, etc.); pass active:false to open it in the background WITHOUT switching to it (the current target tab is unchanged). A tab you create here can later be closed with close_tab; tabs the user opened cannot. After creating a tab with a url, call page_observe before acting on it, as the page may still be loading. The tab id is only valid within the current run.",
         parameters: {
           type: 'object',
           properties: {
@@ -441,7 +441,7 @@
       type: 'function',
       function: {
         name: 'close_tab',
-        description: "Close a browser tab. You can ONLY close a tab that YOU created earlier in this chat with create_tab; attempting to close any other tab (one the user opened, including the tab this chat started on) fails with an error. Use this to clean up tabs you opened for a task once you are done with them. If you close the tab that is currently the active target, the target automatically reverts to the tab this chat started on. Fails with a clear error if the tab id is unknown or was not created by you in this chat.",
+        description: "Close a browser tab. You can ONLY close a tab that YOU created earlier in this chat with create_tab; attempting to close any other tab (one the user opened, including the tab this chat started on) fails with an error. Use this to clean up tabs you opened for a task once you are done with them. If you close the tab that is currently the active target, the target automatically reverts to the tab this run started on. The result's current_tab is the tab page tools act on after the close. Fails with a clear error if the tab id is unknown or was not created by you in this chat.",
         parameters: {
           type: 'object',
           properties: {

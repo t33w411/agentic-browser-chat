@@ -605,6 +605,20 @@
             </div>
             <div class="stg-row">
               <div class="stg-label">
+                <strong>Helper model</strong>
+                <span>Writes chat and note titles, summarizes fetched pages and long chats, runs Deep research searches, and takes the OCR text of fully scanned PDFs. It runs often, so pick a cheap one. Deep research gets OpenAI's own web search only with an OpenAI model. Lists paid models with a context window of 1M tokens or more. Prices are per million tokens.</span>
+              </div>
+              <select class="stg-select" id="settings-cheap-model-select" data-action="save-cheap-model"></select>
+            </div>
+            <div class="stg-row">
+              <div class="stg-label">
+                <strong>Helper vision model</strong>
+                <span>Describes screenshots and images when the chat model can't see them, and transcribes scanned PDF pages. Lists paid models that accept images, with a context window of 1M tokens or more. Prices are per million tokens.</span>
+              </div>
+              <select class="stg-select" id="settings-vision-model-select" data-action="save-vision-model"></select>
+            </div>
+            <div class="stg-row">
+              <div class="stg-label">
                 <strong>Keep Claude's prompt cache for an hour</strong>
                 <span>Claude models only. The assistant's tools and instructions stay cached for an hour instead of five minutes, so a new chat or a reply after a pause reads them for a tenth of the price or less. After an hour with no messages, the next one costs a little more, because an hour-long cache costs more to write.</span>
               </div>
