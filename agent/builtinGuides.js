@@ -443,7 +443,7 @@ This guide covers page_spreadsheet. Once it is in the conversation you do not ne
 - page_spreadsheet works only on a Google Sheet (docs.google.com/spreadsheets). On any other page it returns an error.
 - The grid is drawn on a canvas, so cells have no refs. Never click a cell with page_act, and do not expect page_observe to list cell values. Use page_act only for the sheet's menus, toolbar, and sheet tabs.
 - It needs advanced automation. If that is off, a permission prompt opens and the call continues once the user approves.
-- It selects every cell it writes or reads through the Name Box, one cell at a time, so each cell is a separate step and a large call is slow. Touch only the cells the task needs.
+- It works one cell at a time, so a large call takes a minute or more. Touch only the cells the task needs.
 - Only one page_spreadsheet or page_act call runs per response. A second one in the same response is skipped, so make one call, read its result, then make the next.
 - It works on the sheet tab that is open. A reference to another tab, such as Sheet2!A1, is rejected. To work on another tab, click that tab at the bottom of the sheet with page_act first, then use plain references.
 
@@ -466,7 +466,7 @@ A cell is an A1 reference such as "B2". A range is two cells joined by a colon, 
 - Pass the values themselves, never JSON-encoded text such as "[\"James\"]". When values had to be converted, from text or from JSON-encoded rows, the result says how in coerced. Check that it matches what you meant.
 - At most 50 cells per call, counted across all rows, so 10 rows of 5 cells is the most one call takes. Split a larger block into calls of up to 50 cells, each with its own anchor.
 - "" in a cell clears it. A cell value must not contain a tab or newline.
-- Every cell is written and then the block is read back. ok: true with value_verified: true means every cell matched. Otherwise ok is false and mismatches lists up to 10 cells as { cell, expected, actual }: check them as for set_cell, and set only the wrong cells again. If the fill stops partway, the error names the cell it stopped at and how many cells were filled.
+- Every cell is written and then the block is read back. ok: true with value_verified: true means every cell matched. Otherwise ok is false and mismatches lists up to 10 cells as { cell, expected, actual }: check them as for set_cell, and set only the wrong cells again. If the fill stops partway, stopped_at and cells_filled say where it stopped and how many cells it filled, and the error says how to finish.
 
 ## 5. read_range
 { "intent": "read_range", "range": "A1:C3" }, or { "intent": "read_range", "cell": "B2" } for one cell.

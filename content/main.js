@@ -427,6 +427,12 @@
     return captureNsForCapture.captureWithoutPanelUi();
   }
 
+  // page_act and page_spreadsheet calls the agent loop has running in this tab, each with the switch
+  // that stops it. The loop's own abort never reaches this document, so a stopped run sends
+  // cancelDelegatedPageTools through the worker, and the tool checks the switch before each real
+  // click or keystroke. An entry leaves the list when its call returns.
+  var runningPageToolCallsForContentMain = [];
+
   chrome.runtime.onMessage.addListener((messageForContentMain, senderForContentMain, sendResponseForContentMain) => {
     // Stale-generation guard. Without this, every re-injection stacks a new onMessage
     // listener. Since cachedResponsesForContentMain is IIFE-local (not shared across
@@ -521,6 +527,22 @@
       return false;
     }
 
+    // The agent loop stopped a run that has a page_act or page_spreadsheet running here. Only the
+    // worker forwards this, and it matches on the run, so a stop never reaches another run's call.
+    if (messageForContentMain.action === (actionsForContentMain.cancelDelegatedPageTools || 'cancelDelegatedPageTools')) {
+      var cancelledCountForContentMain = 0;
+      runningPageToolCallsForContentMain.forEach(function (entryForCancel) {
+        var sameRunForCancel = messageForContentMain.runId != null
+          ? entryForCancel.runId === messageForContentMain.runId
+          : Number(entryForCancel.chatId) === Number(messageForContentMain.chatId);
+        if (!sameRunForCancel || entryForCancel.controller.signal.aborted) return;
+        entryForCancel.controller.abort();
+        cancelledCountForContentMain++;
+      });
+      sendResponseForContentMain({ ok: true, cancelled: cancelledCountForContentMain });
+      return false;
+    }
+
     // Page-DOM-bound tool delegated by the offscreen-hosted agent loop (which cannot
     // touch the page). Runs against this tab's live document and responds with the tool
     // result. The read-only page tools (page_observe, page_read) go straight to the tool
@@ -556,10 +578,9 @@
         }
         // The page tools run here (not in the offscreen doc) so their document references are the
         // live page. No tabId is passed, so the unbound CDP client lets the service worker resolve
-        // the target tab from sender.tab (this tab). The trusted page tools (page_act,
-        // page_spreadsheet) also need the chat id so their session-scoped state shares a key with
-        // the screenshot capture; the read-only tools (page_observe, page_read) do not. page_layout
-        // needs the run identity so its page-action log record joins back to the LLM turn.
+        // the target tab from sender.tab (this tab). The tools that change the page (page_act,
+        // page_spreadsheet, page_layout) get the run identity so their page-action log records join
+        // back to the LLM turn; the read-only tools (page_observe, page_read) write none.
         var chatScopedDelegateTools = { page_act: 1, page_spreadsheet: 1, page_layout: 1 };
         var delegateCtxForContentMain = chatScopedDelegateTools[delegatedToolForContentMain]
           ? {
@@ -569,9 +590,21 @@
               iteration: messageForContentMain.iteration != null ? messageForContentMain.iteration : null
             }
           : {};
+        var runningEntryForContentMain = null;
+        if ((delegatedToolForContentMain === 'page_act' || delegatedToolForContentMain === 'page_spreadsheet') && typeof AbortController === 'function') {
+          runningEntryForContentMain = { chatId: messageForContentMain.chatId, runId: delegateCtxForContentMain.runId, controller: new AbortController() };
+          runningPageToolCallsForContentMain.push(runningEntryForContentMain);
+          delegateCtxForContentMain.signal = runningEntryForContentMain.controller.signal;
+        }
+        var doneRunningForContentMain = function () {
+          if (!runningEntryForContentMain) return;
+          var indexForDone = runningPageToolCallsForContentMain.indexOf(runningEntryForContentMain);
+          if (indexForDone !== -1) runningPageToolCallsForContentMain.splice(indexForDone, 1);
+        };
         Promise.resolve(agentNsForDelegate.executeTool(delegatedToolForContentMain, delegatedArgsForContentMain, delegateCtxForContentMain))
-          .then(function (resultForDelegate) { sendResponseForContentMain(resultForDelegate); })
+          .then(function (resultForDelegate) { doneRunningForContentMain(); sendResponseForContentMain(resultForDelegate); })
           .catch(function (errForDelegate) {
+            doneRunningForContentMain();
             sendResponseForContentMain({ ok: false, error: (errForDelegate && errForDelegate.message) || 'Delegated page tool failed.' });
           });
         return true;
@@ -581,32 +614,18 @@
       // never opened in this tab (common right after a navigation), the runtime isn't
       // initialized, so fall back to a direct capture. The panel is not visible in that
       // case, so there is nothing to hide and no DOM is touched.
-      //
-      // A successful capture marks the visual preflight on this content side, keyed by chat
-      // id and stamped with the live page URL, so a subsequently delegated page_act passes
-      // its preflight check (the offscreen take_screenshot marks a different document's map).
-      // This records the preflight at capture time, slightly ahead of the screenshot's vision
-      // analysis completing in the offscreen loop.
-      var markCapturePreflightForContentMain = function (captureResultForMark) {
-        if (delegatedToolForContentMain !== '__capture_screenshot__') return;
-        if (!captureResultForMark || captureResultForMark.ok !== true) return;
-        var agentNsForMark = (typeof globalThis !== 'undefined' ? globalThis : self).ABChatAgent || {};
-        if (typeof agentNsForMark.markVisualPreflight === 'function') {
-          try { agentNsForMark.markVisualPreflight({ chatId: messageForContentMain.chatId }); } catch (eMarkPreflightForContentMain) {}
-        }
-      };
       var panelRuntimeNsForDelegate = contentNamespaceForContentMain.ui && contentNamespaceForContentMain.ui.panelRuntime;
       if (panelRuntimeNsForDelegate && typeof panelRuntimeNsForDelegate.runDelegatedPageTool === 'function' &&
           typeof panelRuntimeNsForDelegate.isRuntimeReady === 'function' && panelRuntimeNsForDelegate.isRuntimeReady()) {
         Promise.resolve(panelRuntimeNsForDelegate.runDelegatedPageTool(delegatedToolForContentMain, delegatedArgsForContentMain))
-          .then(function (resultForDelegate) { markCapturePreflightForContentMain(resultForDelegate); sendResponseForContentMain(resultForDelegate); })
+          .then(function (resultForDelegate) { sendResponseForContentMain(resultForDelegate); })
           .catch(function (errForDelegate) {
             sendResponseForContentMain({ ok: false, error: (errForDelegate && errForDelegate.message) || 'Delegated page tool failed.' });
           });
         return true;
       }
       captureScreenshotForDelegationForContentMain()
-        .then(function (resultForCaptureDelegate) { markCapturePreflightForContentMain(resultForCaptureDelegate); sendResponseForContentMain(resultForCaptureDelegate); })
+        .then(function (resultForCaptureDelegate) { sendResponseForContentMain(resultForCaptureDelegate); })
         .catch(function (errForCaptureDelegate) {
           sendResponseForContentMain({ ok: false, error: (errForCaptureDelegate && errForCaptureDelegate.message) || 'Screenshot capture failed.' });
         });

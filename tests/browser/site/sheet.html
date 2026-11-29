@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Stand-in sheet</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 24px; }
+  #t-name-box { width: 90px; }
+  #t-formula-bar-input { display: inline-block; min-width: 320px; min-height: 20px; border: 1px solid #ccc; padding: 2px 6px; }
+  #cell-editor { display: block; width: 240px; min-height: 24px; margin-top: 16px; border: 1px solid #888; padding: 2px 6px; }
+</style>
+</head>
+<body>
+<!-- The parts of a Google Sheet that page_spreadsheet drives. The Name Box selects a cell on Enter
+     and hands focus to the cell editor. Typing into the editor edits the selected cell, and the
+     formula bar shows the selected cell's value. In the editor, Tab commits and moves right, Enter
+     commits and moves down, back to the column a run of Tabs started from, an arrow key commits
+     and moves, and Delete clears a cell that is not being edited. The test serves this page at a
+     docs.google.com address, since the tool runs only there. -->
+<div>
+  <input id="t-name-box" aria-label="Name box" value="A1">
+  <div id="t-formula-bar-input" contenteditable="true" aria-label="Formula bar"></div>
+</div>
+<div id="cell-editor" contenteditable="true" aria-label="Cell editor"></div>
+<script>
+(function () {
+  var cells = {};
+  var selected = 'A1';
+  var tabStartCol = 0;
+  // Hooks the test sets, each counted from when it is set:
+  // dropFocusOn { ref, nth } leaves nothing focused the nth time that cell is selected, by the Name
+  //   Box or by a key, so the value typed next has nowhere to go, the way focus was lost partway
+  //   through a fill in a real sheet.
+  // panelFocusOnSelect { ref, nth } moves focus to an element with the extension panel's host id
+  //   just after the nth selection of that cell, the way a click on the panel's Stop button takes it.
+  // panelFocusOnNameBoxClick n does the same just after the Name Box's nth click, so the reference
+  //   typed next would land in the panel.
+  // swallowCommitOn [refs] takes the first Tab or Enter pressed while each listed cell is being
+  //   edited, moving nothing and leaving the value in the editor, as a suggestion list can.
+  // enterReturnsToTabStart false makes Enter go straight down, for a sheet that does not go back to
+  //   the column the Tabs started from.
+  // nameBoxEnters counts trips through the Name Box.
+  window.__sheet = {
+    cells: cells, selections: [], dropFocusOn: null, panelFocusOnSelect: null,
+    panelFocusOnNameBoxClick: 0, nameBoxFocuses: 0, swallowCommitOn: [], enterReturnsToTabStart: true, nameBoxEnters: 0
+  };
+  var nameBox = document.getElementById('t-name-box');
+  var bar = document.getElementById('t-formula-bar-input');
+  var editor = document.getElementById('cell-editor');
+
+  function colNum(letters) {
+    var n = 0;
+    for (var i = 0; i < letters.length; i++) n = n * 26 + (letters.charCodeAt(i) - 64);
+    return n;
+  }
+  function colLetters(n) {
+    var s = '';
+    while (n > 0) { var r = (n - 1) % 26; s = String.fromCharCode(65 + r) + s; n = Math.floor((n - 1) / 26); }
+    return s;
+  }
+  function parse(ref) {
+    var m = ref.match(/^([A-Z]+)(\d+)$/);
+    return { col: colNum(m[1]), row: Number(m[2]) };
+  }
+  function refAt(col, row) { return colLetters(Math.max(1, col)) + Math.max(1, row); }
+  function show() {
+    nameBox.value = selected;
+    bar.textContent = cells[selected] || '';
+  }
+  function hookFires(hook, ref) {
+    if (!hook || hook.ref !== ref) return false;
+    hook.seen = (hook.seen || 0) + 1;
+    return hook.seen === hook.nth;
+  }
+  function focusPanelHostSoon() {
+    setTimeout(function () {
+      var host = document.getElementById('abchat-panel-shadow-host');
+      if (!host) {
+        host = document.createElement('div');
+        host.id = 'abchat-panel-shadow-host';
+        host.tabIndex = -1;
+        document.body.appendChild(host);
+      }
+      host.focus();
+    }, 60);
+  }
+  // Selects a cell and runs the focus hooks. False when focus was dropped.
+  function select(ref) {
+    var state = window.__sheet;
+    selected = ref;
+    show();
+    state.selections.push(ref);
+    if (hookFires(state.dropFocusOn, ref)) {
+      state.dropFocusOn = null;
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+      return false;
+    }
+    if (hookFires(state.panelFocusOnSelect, ref)) {
+      state.panelFocusOnSelect = null;
+      focusPanelHostSoon();
+    }
+    return true;
+  }
+  function selectAllInNameBox() {
+    setTimeout(function () { nameBox.select(); }, 0);
+  }
+  nameBox.addEventListener('focus', selectAllInNameBox);
+  nameBox.addEventListener('focus', function () {
+    var state = window.__sheet;
+    if (!state.panelFocusOnNameBoxClick) return;
+    state.nameBoxFocuses++;
+    if (state.nameBoxFocuses !== state.panelFocusOnNameBoxClick) return;
+    state.panelFocusOnNameBoxClick = 0;
+    // Later than the click's select(), which focuses the Name Box again.
+    focusPanelHostSoon();
+  });
+  nameBox.addEventListener('click', selectAllInNameBox);
+  nameBox.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    var ref = nameBox.value.replace(/\s+/g, '').toUpperCase();
+    if (!/^[A-Z]+\d+$/.test(ref)) return;
+    window.__sheet.nameBoxEnters++;
+    tabStartCol = 0;
+    editor.textContent = '';
+    if (select(ref)) editor.focus();
+  });
+  editor.addEventListener('input', function () { bar.textContent = editor.textContent; });
+  editor.addEventListener('keydown', function (e) {
+    var state = window.__sheet;
+    var editing = editor.textContent !== '';
+    var at = parse(selected);
+    var arrows = { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1] };
+    if (e.key === 'Tab' || e.key === 'Enter') {
+      e.preventDefault();
+      var swallowAt = state.swallowCommitOn.indexOf(selected);
+      if (editing && swallowAt >= 0) {
+        state.swallowCommitOn.splice(swallowAt, 1);
+        return;
+      }
+      if (editing) cells[selected] = editor.textContent;
+      editor.textContent = '';
+      if (e.key === 'Tab') {
+        if (!tabStartCol) tabStartCol = at.col;
+        select(refAt(at.col + 1, at.row));
+      } else {
+        var col = state.enterReturnsToTabStart && tabStartCol ? tabStartCol : at.col;
+        tabStartCol = 0;
+        select(refAt(col, at.row + 1));
+      }
+      return;
+    }
+    if (arrows[e.key]) {
+      e.preventDefault();
+      if (editing) cells[selected] = editor.textContent;
+      editor.textContent = '';
+      tabStartCol = 0;
+      select(refAt(at.col + arrows[e.key][0], at.row + arrows[e.key][1]));
+      return;
+    }
+    if (e.key === 'Delete' && !editing) {
+      e.preventDefault();
+      delete cells[selected];
+      show();
+    }
+  });
+  show();
+})();
+</script>
+</body>
+</html>

@@ -102,11 +102,15 @@
     //                            to the target tab's content script.
     //   runDelegatedPageTool:    SW → content. The content script runs the page-DOM
     //                            tool body against its live document and returns the result.
+    //   cancelDelegatedPageTools: offscreen → SW → content. A run stopped while a page_act or
+    //                            page_spreadsheet was running in the tab; the call stops
+    //                            before its next click or keystroke.
     agentRunStart: "agentRunStart",
     offscreenStreamBroadcast: "offscreenStreamBroadcast",
     offscreenCancelRequest: "offscreenCancelRequest",
     delegatePageTool: "delegatePageTool",
-    runDelegatedPageTool: "runDelegatedPageTool"
+    runDelegatedPageTool: "runDelegatedPageTool",
+    cancelDelegatedPageTools: "cancelDelegatedPageTools"
   };
 
   const messageTypesForMessages = {

@@ -56,6 +56,13 @@
 
   var activeJobsForPdfOcr = new Map();
 
+  // Turns reasoning off when the call runs on a default helper model (applyDefaultReasoning in
+  // shared/secondaryModels.js). Each call names one model, so no fallback model gets the field.
+  function withDefaultReasoningForPdfOcr(bodyForPdfOcr) {
+    var secondaryForReasoning = (globalScopeForPdfOcr.ABChatShared || {}).secondaryModels || null;
+    return secondaryForReasoning ? secondaryForReasoning.applyDefaultReasoning(bodyForPdfOcr) : bodyForPdfOcr;
+  }
+
   function getApiLoggerForPdfOcr() {
     return (globalScopeForPdfOcr.ABChatContent || {}).apiLogger || null;
   }
@@ -310,7 +317,7 @@
         {
           method: 'POST',
           headers: buildAuthHeadersForPdfOcr(optionsForPdfOcr.apiKey),
-          body: JSON.stringify({
+          body: JSON.stringify(withDefaultReasoningForPdfOcr({
             model: docModelForPdfOcr,
             stream: false,
             max_tokens: 16,
@@ -328,7 +335,7 @@
                 }
               ]
             }]
-          })
+          }))
         },
         optionsForPdfOcr.signal,
         PDF_OCR_REQUEST_TIMEOUT_MS_FOR_PDF_OCR
@@ -437,7 +444,7 @@
           {
             method: 'POST',
             headers: buildAuthHeadersForPdfOcr(apiKeyForPdfOcr),
-            body: JSON.stringify({
+            body: JSON.stringify(withDefaultReasoningForPdfOcr({
               model: pageModelForPdfOcr,
               stream: false,
               messages: [{
@@ -447,7 +454,7 @@
                   { type: 'text', text: PDF_OCR_PAGE_PROMPT_FOR_PDF_OCR }
                 ]
               }]
-            })
+            }))
           },
           signalForPdfOcr,
           PDF_OCR_REQUEST_TIMEOUT_MS_FOR_PDF_OCR

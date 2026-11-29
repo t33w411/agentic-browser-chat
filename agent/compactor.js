@@ -190,6 +190,7 @@
     } else {
       bodyForCompactor.model = summarizerModelForCompactor;
     }
+    if (secondaryModelsForCompactor) secondaryModelsForCompactor.applyDefaultReasoning(bodyForCompactor);
 
     var systemTextForCompactor = [
       "You maintain a running summary of an ongoing chat between a user and an AI assistant.",
@@ -245,6 +246,13 @@
       lastErrForCompactor = null;
       try {
         responseForCompactor = await fetch(OPENROUTER_URL_FOR_COMPACTOR, fetchOptsForCompactor);
+        // Sent again at once without reasoning; this does not use up a retry.
+        if (!responseForCompactor.ok && secondaryModelsForCompactor && secondaryModelsForCompactor.dropRefusedReasoning(bodyForCompactor, responseForCompactor.status)) {
+          fetchOptsForCompactor.body = JSON.stringify(bodyForCompactor);
+          responseForCompactor = null;
+          retryForCompactor--;
+          continue;
+        }
         if (!responseForCompactor.ok && RETRYABLE_FOR_COMPACTOR.indexOf(responseForCompactor.status) !== -1 && retryForCompactor < MAX_RETRIES_FOR_COMPACTOR) {
           lastErrForCompactor = new Error("HTTP " + responseForCompactor.status);
           responseForCompactor = null;

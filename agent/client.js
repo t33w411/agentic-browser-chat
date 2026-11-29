@@ -445,6 +445,7 @@
     } else {
       bodyForTitle.model = PRIMARY_TITLE_MODEL;
     }
+    if (secondaryModelsForTitle) secondaryModelsForTitle.applyDefaultReasoning(bodyForTitle);
     bodyForTitle.messages = [
       {
         role: 'system',
@@ -498,6 +499,12 @@
           },
           body: JSON.stringify(bodyForTitle)
         });
+        // Sent again at once without reasoning; this does not use up a retry.
+        if (!responseForTitle.ok && secondaryModelsForTitle && secondaryModelsForTitle.dropRefusedReasoning(bodyForTitle, responseForTitle.status)) {
+          responseForTitle = null;
+          retryForTitle--;
+          continue;
+        }
         if (!responseForTitle.ok && RETRYABLE_FOR_TITLE.indexOf(responseForTitle.status) !== -1 && retryForTitle < MAX_RETRIES_FOR_TITLE) {
           lastErrForTitle = new Error("HTTP " + responseForTitle.status);
           responseForTitle = null;

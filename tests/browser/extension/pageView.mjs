@@ -105,6 +105,34 @@ export async function run({ extPath, urls }) {
     check('the images below the screen are counted, the copy of an on-screen tile once', /^2 more are on the page but off the screen/.test(gridResult.more || ''), gridResult.more);
     check('one picture is counted against the reply', grid.budgetImages === 1, grid.budgetImages);
 
+    // ---- take_screenshot shows a model that can see the screen itself ----
+    // Called as the agent loop calls it, with the capture delegated to the tab through the worker.
+    // No API key is given, so a call that fell back to the vision model would fail.
+    const shot = await chrome.evaluate(offscreen, `(async () => {
+      const capture = () => new Promise((resolve) => chrome.runtime.sendMessage({
+        action: 'delegatePageTool', tool: '__capture_screenshot__', args: {}, chatId: ${JSON.stringify(mediaTabId)}, targetTabId: ${JSON.stringify(mediaTabId)}
+      }, (response) => {
+        if (chrome.runtime.lastError) return resolve({ ok: false, error: chrome.runtime.lastError.message });
+        resolve(response && response.ok === true ? response.result : ((response && response.result) || { ok: false, error: (response && response.error) || 'no answer' }));
+      }));
+      const budget = ABChatAgent.fileViewRules.createBudget();
+      const result = await ABChatAgent.executeTool('take_screenshot', {}, { iteration: 1, vision: true, viewBudget: budget, captureScreenshot: capture });
+      const pictures = [];
+      for (const picture of (result && result._viewImages) || []) {
+        const bitmap = await createImageBitmap(await (await fetch(picture.dataUrl)).blob());
+        pictures.push({ label: picture.label, origin: picture.origin, width: bitmap.width, height: bitmap.height, url: picture.dataUrl });
+      }
+      const copy = Object.assign({}, result || {});
+      delete copy._viewImages;
+      return { result: copy, pictures, budgetImages: budget.images };
+    })()`);
+    (shot.pictures || []).forEach((p) => save('take-screenshot.jpg', p.url));
+    check('take_screenshot gives a model that can see one picture of the screen, within 1536 pixels, with no vision model',
+      shot.result.ok === true && shot.result.is_image === true && (shot.pictures || []).length === 1 && shot.pictures[0].origin === 'screen'
+        && shot.pictures[0].width > 0 && shot.pictures[0].width <= 1536 && shot.pictures[0].height <= 1536 && !shot.result.content,
+      { result: shot.result, pictures: (shot.pictures || []).map((p) => [p.width, p.height]) });
+    check('the screenshot counts one picture against the reply', shot.budgetImages === 1, shot.budgetImages);
+
     // ---- Full size, cut from the screen ----
     const videoNumber = video.n;
     const close = await view({ items: [1, videoNumber] }, mediaTabId, [[0.5, 0.75], [0.1, 0.9]]);

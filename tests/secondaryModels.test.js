@@ -9,6 +9,11 @@
 // list loaded the module. The rest pass there and guard what must not change: the tests of the
 // module alone, the two that expect the default with nothing picked, and the free-model title. The
 // picker filter tests say what they were checked against.
+//
+// The reasoning tests at the end were checked the same way, over HEAD with only the new module and
+// this file added: all five job tests fail there, since no job sent the field. Each resend test was
+// also run over the new code with its resend taken out (the title's and the summarizer's resend
+// branch, and only the compactor's re-serialization of the body), and each fails.
 
 const test = require('node:test');
 const assert = require('node:assert');
@@ -30,7 +35,9 @@ const PICKED_VISION_FOR_TEST = 'visionvendor/picked-eyes';
 // Stubs the service worker (answering each message by its action), OpenRouter, and the blob store.
 // The shared namespace keeps the module, as every script list loads it. Returns the request bodies
 // sent to OpenRouter.
-function installStubsForTest(workerAnswersForTest) {
+// refuseForTest, when given, is called with each request body and answers OpenRouter's 400 when it
+// returns true, as a model whose reasoning cannot be turned off answers effort 'none'.
+function installStubsForTest(workerAnswersForTest, refuseForTest) {
   const stateForTest = { completions: [] };
   globalThis.chrome = {
     runtime: {
@@ -43,7 +50,17 @@ function installStubsForTest(workerAnswersForTest) {
     }
   };
   globalThis.fetch = async function (urlForStub, initForStub) {
-    stateForTest.completions.push(JSON.parse(initForStub.body));
+    const bodyForStub = JSON.parse(initForStub.body);
+    stateForTest.completions.push(bodyForStub);
+    if (refuseForTest && refuseForTest(bodyForStub)) {
+      const errorForStub = { error: { code: 400, message: 'Reasoning is mandatory for this endpoint and cannot be disabled.' } };
+      return {
+        ok: false,
+        status: 400,
+        json: async function () { return errorForStub; },
+        text: async function () { return JSON.stringify(errorForStub); }
+      };
+    }
     return {
       ok: true,
       status: 200,
@@ -87,14 +104,50 @@ const IMAGE_PAGE_FOR_TEST = { ok: true, url: 'https://example.com/chart.png', is
 // ---------------------------------------------------------------------------
 
 test('an empty or missing stored value means the default, and a picked model is used trimmed', function () {
-  assert.strictEqual(secondaryModels.DEFAULT_CHEAP_MODEL, 'openai/gpt-4.1-nano');
-  assert.strictEqual(secondaryModels.DEFAULT_VISION_MODEL, 'openai/gpt-4.1-mini');
+  assert.strictEqual(secondaryModels.DEFAULT_CHEAP_MODEL, 'openai/gpt-6-luna');
+  assert.strictEqual(secondaryModels.DEFAULT_VISION_MODEL, 'openai/gpt-6-luna');
   [undefined, null, '', '   ', 5, {}].forEach(function (storedForTest) {
     assert.strictEqual(secondaryModels.cheapModel(storedForTest), secondaryModels.DEFAULT_CHEAP_MODEL);
     assert.strictEqual(secondaryModels.visionModel(storedForTest), secondaryModels.DEFAULT_VISION_MODEL);
   });
   assert.strictEqual(secondaryModels.cheapModel('  ' + PICKED_CHEAP_FOR_TEST + ' '), PICKED_CHEAP_FOR_TEST);
   assert.strictEqual(secondaryModels.visionModel(PICKED_VISION_FOR_TEST), PICKED_VISION_FOR_TEST);
+});
+
+const NO_REASONING_FOR_TEST = { effort: 'none' };
+
+test('a side call that tries a default first asks for no reasoning, and any other first model is left alone', function () {
+  const defaultForTest = secondaryModels.DEFAULT_CHEAP_MODEL;
+  assert.deepStrictEqual(secondaryModels.applyDefaultReasoning({ model: defaultForTest }).reasoning, NO_REASONING_FOR_TEST);
+  assert.deepStrictEqual(secondaryModels.applyDefaultReasoning({ models: [secondaryModels.DEFAULT_VISION_MODEL, 'chat/model'] }).reasoning, NO_REASONING_FOR_TEST);
+  [
+    { model: PICKED_CHEAP_FOR_TEST },
+    { models: ['chat/model', defaultForTest] },
+    { models: ['openrouter/free', 'meta-llama/llama-3.3-70b-instruct:free'] },
+    {}
+  ].forEach(function (bodyForTest) {
+    assert.ok(!('reasoning' in secondaryModels.applyDefaultReasoning(bodyForTest)), JSON.stringify(bodyForTest));
+  });
+  assert.strictEqual(secondaryModels.applyDefaultReasoning(null), null);
+  // Each call gets its own object, so one request cannot change another's.
+  assert.notStrictEqual(secondaryModels.applyDefaultReasoning({ model: defaultForTest }).reasoning,
+    secondaryModels.applyDefaultReasoning({ model: defaultForTest }).reasoning);
+});
+
+test('a reasoning field is dropped once, and only for a refusal before the request started', function () {
+  [400, 404, 422].forEach(function (statusForTest) {
+    const bodyForTest = { model: 'x', reasoning: { effort: 'none' } };
+    assert.strictEqual(secondaryModels.dropRefusedReasoning(bodyForTest, statusForTest), true, String(statusForTest));
+    assert.ok(!('reasoning' in bodyForTest));
+    assert.strictEqual(secondaryModels.dropRefusedReasoning(bodyForTest, statusForTest), false, 'only once');
+  });
+  [200, 401, 429, 500, 502, 503].forEach(function (statusForTest) {
+    const bodyForTest = { model: 'x', reasoning: { effort: 'none' } };
+    assert.strictEqual(secondaryModels.dropRefusedReasoning(bodyForTest, statusForTest), false, String(statusForTest));
+    assert.ok(bodyForTest.reasoning);
+  });
+  assert.strictEqual(secondaryModels.dropRefusedReasoning({ model: 'x' }, 400), false);
+  assert.strictEqual(secondaryModels.dropRefusedReasoning(null, 400), false);
 });
 
 test('the two settings have their own storage keys', function () {
@@ -202,26 +255,31 @@ test('the web_fetch summarizer falls back to the default helper model when the c
   assert.strictEqual(firstModelOfBodyForTest(stateForTest.completions[0]), secondaryModels.DEFAULT_CHEAP_MODEL);
 });
 
-test('a web_fetch image goes to the chat model first, then the picked vision model', async function () {
+// These contexts carry no picture budget, so each image is described rather than shown
+// (tests/visionTools.test.js covers showing it). The chat model is never in the request.
+test('a web_fetch image is described by the picked vision model alone', async function () {
   const stateForTest = installStubsForTest({ agentWebFetch: IMAGE_PAGE_FOR_TEST });
   await agentNsForTest.executeTool('web_fetch', { url: 'https://example.com/chart.png' }, contextForTest({ visionModel: PICKED_VISION_FOR_TEST }));
-  assert.deepStrictEqual(stateForTest.completions[0].models, ['chat/model', PICKED_VISION_FOR_TEST]);
+  assert.strictEqual(stateForTest.completions[0].model, PICKED_VISION_FOR_TEST);
+  assert.strictEqual(stateForTest.completions[0].models, undefined);
 });
 
-test('take_screenshot sends the picked vision model behind the chat model', async function () {
+test('take_screenshot is described by the picked vision model alone', async function () {
   const stateForTest = installStubsForTest({});
   await agentNsForTest.executeTool('take_screenshot', {}, contextForTest({ visionModel: PICKED_VISION_FOR_TEST }));
-  assert.deepStrictEqual(stateForTest.completions[0].models, ['chat/model', PICKED_VISION_FOR_TEST]);
+  assert.strictEqual(stateForTest.completions[0].model, PICKED_VISION_FOR_TEST);
+  assert.strictEqual(stateForTest.completions[0].models, undefined);
 });
 
-test('reading an image attachment sends the picked vision model, or the default with none', async function () {
+test('reading an image attachment is described by the picked vision model, or the default with none', async function () {
   const pickedStateForTest = installStubsForTest({});
   await agentNsForTest.executeTool('read', { type: 'attachment', id: 5 }, contextForTest({ visionModel: PICKED_VISION_FOR_TEST }));
-  assert.deepStrictEqual(pickedStateForTest.completions[0].models, ['chat/model', PICKED_VISION_FOR_TEST]);
+  assert.strictEqual(pickedStateForTest.completions[0].model, PICKED_VISION_FOR_TEST);
+  assert.strictEqual(pickedStateForTest.completions[0].models, undefined);
 
   const defaultStateForTest = installStubsForTest({});
   await agentNsForTest.executeTool('read', { type: 'attachment', id: 5 }, contextForTest());
-  assert.deepStrictEqual(defaultStateForTest.completions[0].models, ['chat/model', secondaryModels.DEFAULT_VISION_MODEL]);
+  assert.strictEqual(defaultStateForTest.completions[0].model, secondaryModels.DEFAULT_VISION_MODEL);
 });
 
 test('title generation sends the picked helper model first', async function () {
@@ -269,4 +327,102 @@ test('compaction without a picked model uses the default helper model', async fu
     compactedThroughMessageId: null, systemOverheadTokens: 0, contextWindow: 1000
   });
   assert.strictEqual(firstModelOfBodyForTest(stateForTest.completions[0]), secondaryModels.DEFAULT_CHEAP_MODEL);
+});
+
+// ---------------------------------------------------------------------------
+// Reasoning is off when a job tries the default first
+// ---------------------------------------------------------------------------
+
+function refusesReasoningForTest(bodyForTest) {
+  return Boolean(bodyForTest.reasoning);
+}
+
+test('each job on the default helper model asks for no reasoning, and a picked model is sent without the field', async function () {
+  const fetchDefaultForTest = installStubsForTest({ agentWebFetch: TEXT_PAGE_FOR_TEST });
+  await agentNsForTest.executeTool('web_fetch', { url: 'https://example.com/pricing' }, contextForTest());
+  assert.deepStrictEqual(fetchDefaultForTest.completions[0].reasoning, NO_REASONING_FOR_TEST, 'web_fetch summarizer');
+
+  const fetchPickedForTest = installStubsForTest({ agentWebFetch: TEXT_PAGE_FOR_TEST });
+  await agentNsForTest.executeTool('web_fetch', { url: 'https://example.com/pricing' }, contextForTest({ cheapModel: PICKED_CHEAP_FOR_TEST }));
+  assert.ok(!('reasoning' in fetchPickedForTest.completions[0]), 'web_fetch summarizer, picked');
+
+  const titleDefaultForTest = installStubsForTest({});
+  await agentNsForTest.client.generateTitle({ apiKey: 'test-key', userMessage: 'how do heat pumps work', fallbackModel: 'chat/model', primaryModel: '' });
+  assert.deepStrictEqual(titleDefaultForTest.completions[0].reasoning, NO_REASONING_FOR_TEST, 'title');
+
+  const titlePickedForTest = installStubsForTest({});
+  await agentNsForTest.client.generateTitle({ apiKey: 'test-key', userMessage: 'how do heat pumps work', fallbackModel: 'chat/model', primaryModel: PICKED_CHEAP_FOR_TEST });
+  assert.ok(!('reasoning' in titlePickedForTest.completions[0]), 'title, picked');
+
+  const titleFreeForTest = installStubsForTest({});
+  await agentNsForTest.client.generateTitle({ apiKey: 'test-key', userMessage: 'how do heat pumps work', fallbackModel: 'openrouter/free', primaryModel: '' });
+  assert.ok(!('reasoning' in titleFreeForTest.completions[0]), 'title, free chat model');
+
+  const compactDefaultForTest = installStubsForTest({});
+  await agentNsForTest.compactor.maybeCompact({
+    apiKey: 'test-key', model: 'chat/model', messages: longChatForTest(), existingSummary: '',
+    compactedThroughMessageId: null, systemOverheadTokens: 0, contextWindow: 1000
+  });
+  assert.deepStrictEqual(compactDefaultForTest.completions[0].reasoning, NO_REASONING_FOR_TEST, 'compaction');
+
+  const compactPickedForTest = installStubsForTest({});
+  await agentNsForTest.compactor.maybeCompact({
+    apiKey: 'test-key', model: 'chat/model', summarizerModel: PICKED_CHEAP_FOR_TEST, messages: longChatForTest(),
+    existingSummary: '', compactedThroughMessageId: null, systemOverheadTokens: 0, contextWindow: 1000
+  });
+  assert.ok(!('reasoning' in compactPickedForTest.completions[0]), 'compaction, picked');
+});
+
+test('every image description on the default vision model asks for no reasoning, and a picked one is sent without the field', async function () {
+  const readForTest = installStubsForTest({});
+  await agentNsForTest.executeTool('read', { type: 'attachment', id: 5 }, contextForTest());
+  assert.deepStrictEqual(readForTest.completions[0].reasoning, NO_REASONING_FOR_TEST, 'read attachment');
+
+  const shotForTest = installStubsForTest({});
+  await agentNsForTest.executeTool('take_screenshot', {}, contextForTest());
+  assert.deepStrictEqual(shotForTest.completions[0].reasoning, NO_REASONING_FOR_TEST, 'take_screenshot');
+
+  const imageForTest = installStubsForTest({ agentWebFetch: IMAGE_PAGE_FOR_TEST });
+  await agentNsForTest.executeTool('web_fetch', { url: 'https://example.com/chart.png' }, contextForTest());
+  assert.deepStrictEqual(imageForTest.completions[0].reasoning, NO_REASONING_FOR_TEST, 'web_fetch image');
+
+  const pickedForTest = installStubsForTest({});
+  await agentNsForTest.executeTool('take_screenshot', {}, contextForTest({ visionModel: PICKED_VISION_FOR_TEST }));
+  assert.ok(!('reasoning' in pickedForTest.completions[0]), 'take_screenshot, picked');
+});
+
+// A fallback request sends the field to the chat model behind the default as well, and a chat model
+// whose reasoning cannot be turned off refuses it. The stub refuses any request carrying the field.
+test('a title refused for its reasoning field is sent again at once without it', async function () {
+  const stateForTest = installStubsForTest({}, refusesReasoningForTest);
+  const resultForTest = await agentNsForTest.client.generateTitle({ apiKey: 'test-key', userMessage: 'how do heat pumps work', fallbackModel: 'chat/model', primaryModel: '' });
+  assert.ok(resultForTest && resultForTest.title, JSON.stringify(resultForTest));
+  assert.strictEqual(stateForTest.completions.length, 2);
+  assert.deepStrictEqual(stateForTest.completions[0].reasoning, NO_REASONING_FOR_TEST);
+  assert.ok(!('reasoning' in stateForTest.completions[1]));
+  assert.deepStrictEqual(stateForTest.completions[1].models, [secondaryModels.DEFAULT_CHEAP_MODEL, 'chat/model']);
+});
+
+test('a compaction refused for its reasoning field is sent again at once without it', async function () {
+  const stateForTest = installStubsForTest({}, refusesReasoningForTest);
+  const resultForTest = await agentNsForTest.compactor.maybeCompact({
+    apiKey: 'test-key', model: 'chat/model', messages: longChatForTest(), existingSummary: '',
+    compactedThroughMessageId: null, systemOverheadTokens: 0, contextWindow: 1000
+  });
+  assert.strictEqual(resultForTest.didCompact, true);
+  assert.strictEqual(stateForTest.completions.length, 2);
+  assert.ok(!('reasoning' in stateForTest.completions[1]));
+});
+
+test('a web_fetch summary refused for its reasoning field is sent again without it, and another 400 is not', async function () {
+  const refusedForTest = installStubsForTest({ agentWebFetch: TEXT_PAGE_FOR_TEST }, refusesReasoningForTest);
+  const resultForTest = await agentNsForTest.executeTool('web_fetch', { url: 'https://example.com/pricing' }, contextForTest());
+  assert.strictEqual(refusedForTest.completions.length, 2);
+  assert.ok(!('reasoning' in refusedForTest.completions[1]));
+  assert.ok(/Stub answer/.test(JSON.stringify(resultForTest)), JSON.stringify(resultForTest).slice(0, 300));
+
+  // A picked model sends no field, so its 400 is an ordinary failure: one request, no resend.
+  const ordinaryForTest = installStubsForTest({ agentWebFetch: TEXT_PAGE_FOR_TEST }, function () { return true; });
+  await agentNsForTest.executeTool('web_fetch', { url: 'https://example.com/pricing' }, contextForTest({ cheapModel: PICKED_CHEAP_FOR_TEST }));
+  assert.strictEqual(ordinaryForTest.completions.length, 1);
 });

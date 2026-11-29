@@ -15,12 +15,6 @@
 // the API log, and the CDP run lease. The page tools (page_observe, page_read, page_act,
 // page_spreadsheet, page_layout) are delegated to the target tab's content script, which reads the live
 // DOM directly and, for trusted input, reaches the page through cdpClient (bound to the tab id).
-//
-// Known Phase-1 limitations (page_act from offscreen; tracked for focus-check delegation):
-//   - expected_focus preconditions read the offscreen document's activeElement, so they
-//     fail safe (the action is refused, nothing is dispatched) rather than mis-typing.
-//   - the take_screenshot -> page_act visual-preflight URL-staleness guard compares the
-//     offscreen URL on both sides, so it passes but no longer detects a page URL change.
 (function () {
   var globalScopeForAgentRun = globalThis;
   var nsForAgentRun = globalScopeForAgentRun.ABChatOffscreen || {};
@@ -44,6 +38,11 @@
   // generate_questions makes up to three rounds of model calls in one tool call: the questions,
   // a review of them, and a fix for each one that fails its checks.
   var ITER_TOOL_QUIZ_TIMEOUT_MS_FOR_AGENT_RUN = 3 * 60 * 1000;
+  // The tools whose result may carry pictures for the chat model in _viewImages. The loop sends
+  // them in the next request only and saves the result without them. A tool missing here has its
+  // pictures dropped with no error; one that is here but should not be could put a page's bytes in
+  // a request.
+  var VIEW_PICTURE_TOOL_NAMES_FOR_AGENT_RUN = { view_file: true, page_view: true, take_screenshot: true, web_fetch: true, read: true };
   var SOFT_ITERATION_CHECKPOINT_FOR_AGENT_RUN = 20;
   var ITERATION_EXTENSION_SIZE_FOR_AGENT_RUN = 20;
   // Hard ceilings per run, by the model's cost tier. They exist to stop a runaway loop, and a
@@ -246,6 +245,19 @@
         // executes the tool so its record joins back to the LLM turn. Absent for the screenshot
         // capture delegation, which is not a logged page mutator.
         var idForDelegate = identityForDelegate || {};
+        // A stop is passed on only to tabs with a page_act or page_spreadsheet still running.
+        var tabsInFlightForDelegate = (toolForDelegate === 'page_act' || toolForDelegate === 'page_spreadsheet')
+          && runForDelegate && runForDelegate.pageToolTabsInFlight instanceof Map && typeof targetTabIdForDelegate === 'number'
+          ? runForDelegate.pageToolTabsInFlight
+          : null;
+        if (tabsInFlightForDelegate) tabsInFlightForDelegate.set(targetTabIdForDelegate, (tabsInFlightForDelegate.get(targetTabIdForDelegate) || 0) + 1);
+        var doneInFlightForDelegate = function () {
+          if (!tabsInFlightForDelegate) return;
+          var leftForDelegate = (tabsInFlightForDelegate.get(targetTabIdForDelegate) || 1) - 1;
+          if (leftForDelegate > 0) tabsInFlightForDelegate.set(targetTabIdForDelegate, leftForDelegate);
+          else tabsInFlightForDelegate.delete(targetTabIdForDelegate);
+          tabsInFlightForDelegate = null;
+        };
         chrome.runtime.sendMessage({
           action: 'delegatePageTool',
           tool: toolForDelegate,
@@ -256,6 +268,7 @@
           toolCallId: idForDelegate.toolCallId != null ? idForDelegate.toolCallId : null,
           iteration: idForDelegate.iteration != null ? idForDelegate.iteration : null
         }, function (responseForDelegate) {
+          doneInFlightForDelegate();
           if (chrome.runtime.lastError) {
             resolveForDelegate({ ok: false, error: 'The page could not be reached to run this action (' + (chrome.runtime.lastError.message || 'no response') + '). The tab may have been closed or be mid-navigation.' });
             return;
@@ -267,6 +280,7 @@
           resolveForDelegate(responseForDelegate.result);
         });
       } catch (errForDelegate) {
+        if (typeof doneInFlightForDelegate === 'function') doneInFlightForDelegate();
         resolveForDelegate({ ok: false, error: 'Failed to delegate page tool: ' + ((errForDelegate && errForDelegate.message) || String(errForDelegate)) });
       }
     });
@@ -658,7 +672,6 @@
     var reasoningEffortRefusedForRun = false;
     var targetTabIdForRun = (typeof paramsForRun.targetTabId === 'number') ? paramsForRun.targetTabId : null;
     var initiatorTabIdForRun = (typeof paramsForRun.initiatorTabId === 'number') ? paramsForRun.initiatorTabId : targetTabIdForRun;
-    var visualPreflightSessionIdForRun = String(paramsForRun.visualPreflightSessionId || ('vp_' + Date.now().toString(36)));
     var userTextForRun = String(paramsForRun.userText || '');
     var contextWindowForRun = Number(paramsForRun.contextWindow) || null;
     var pricingForRun = paramsForRun.pricing || {};
@@ -694,8 +707,17 @@
     // cannot disambiguate parallel tool calls or a retried action). Also stamped on API log records
     // so the two stores share a join key.
     var runIdForRun = chatId + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
-    var runStateForRun = { runId: runIdForRun, controller: controllerForRun, toolsDoneAt: 0, textDebounceTimer: null, userStopRequested: false, pendingText: null, targetTabId: targetTabIdForRun, initiatorTabId: initiatorTabIdForRun, cdpClient: cdpClientForRun, cdpLeaseHeld: false };
+    var runStateForRun = { runId: runIdForRun, controller: controllerForRun, toolsDoneAt: 0, textDebounceTimer: null, userStopRequested: false, pendingText: null, targetTabId: targetTabIdForRun, initiatorTabId: initiatorTabIdForRun, cdpClient: cdpClientForRun, cdpLeaseHeld: false, pageToolTabsInFlight: new Map() };
     runsForAgentRun.set(chatId, runStateForRun);
+    // A page_act or page_spreadsheet runs in the tab, which never sees this controller. When the run
+    // stops, tell each tab that still has one running, so it sends no more clicks or keystrokes.
+    controllerForRun.signal.addEventListener('abort', function () {
+      var tabIdsForCancel = Array.from(runStateForRun.pageToolTabsInFlight.keys());
+      if (!tabIdsForCancel.length) return;
+      try {
+        chrome.runtime.sendMessage({ action: 'cancelDelegatedPageTools', chatId: chatId, runId: runIdForRun, tabIds: tabIdsForCancel }, function () { void chrome.runtime.lastError; });
+      } catch (eCancelForRun) { /* the worker is restarting; the call ends at its next step limit */ }
+    }, { once: true });
 
     var timeoutReasonForRun = null;
     var turnTotalTimeoutIdForRun = setTimeout(function () {
@@ -774,6 +796,43 @@
             wasAborted: controllerForRun.signal.aborted
           })
         : (timeoutReasonForRun || 'cancelled');
+    }
+
+    // Once a round's tools have returned, every result is saved, even when the run was stopped while
+    // they ran or while they are being saved. The call message is already saved, so a call left
+    // without a result makes the provider refuse the next request, and a call that finished would
+    // lose its work. The save steps never leave early on the abort signal and never roll back a file
+    // that came back; they ask this only to skip work that would carry the run on (a look at a file),
+    // and the run leaves the loop after the saves.
+    function stoppedInRoundForRun() {
+      if (!controllerForRun.signal.aborted) return false;
+      markRunStoppedForRun();
+      return true;
+    }
+
+    // A call's arguments as an object, or {} when they are missing or not valid JSON.
+    function toolCallArgsForRun(toolCallForArgs) {
+      try {
+        var parsedForArgs = JSON.parse((toolCallForArgs && toolCallForArgs.function && toolCallForArgs.function.arguments) || '{}');
+        return parsedForArgs && typeof parsedForArgs === 'object' ? parsedForArgs : {};
+      } catch (errForArgs) {
+        return {};
+      }
+    }
+
+    // What a call cut off by a stop tells the model. The loop never hears how far a page tool got,
+    // and the tab may go on acting after the stop, so a sheet write is to be read before it is
+    // repeated. A read changes nothing, so it gets no such sentence.
+    function cancelledResultForModelForRun(toolNameForCut, toolArgsForCut) {
+      var whyForCut = 'the reply was stopped';
+      if (timeoutReasonForRun === 'tool') whyForCut = 'it ran past the ' + Math.round(lastToolTimeoutMsForRun / 1000) + '-second limit for a step';
+      else if (timeoutReasonForRun === 'total') whyForCut = 'the reply ran past its ' + Math.round(TURN_TOTAL_TIMEOUT_MS_FOR_AGENT_RUN / 60000) + '-minute limit';
+      else if (runStateForRun && runStateForRun.userStopRequested) whyForCut = 'the user stopped the reply';
+      var errorForCut = 'Stopped before this call finished, because ' + whyForCut + '. What it did is unknown.';
+      var sheetIntentForCut = String((toolArgsForCut && (toolArgsForCut.intent || toolArgsForCut.mode)) || '').trim().toLowerCase();
+      if (toolNameForCut === 'page_spreadsheet' && sheetIntentForCut !== 'read_range') errorForCut += ' Some cells may already be written, so read the range before writing it again.';
+      else if (toolNameForCut === 'page_act') errorForCut += ' It may already have acted on the page, so check the page before repeating it.';
+      return { ok: false, cancelled: true, error: errorForCut };
     }
 
     var iterCount = 0;
@@ -1300,7 +1359,7 @@
                 if (viewIndexForRun !== -1) {
                   apiMessages.splice(viewIndexForRun, 1, {
                     role: 'user',
-                    content: fileViewRulesForRun.refusedNote(streamErrTextForRun, fileViewRulesForRun.imagesMessageHasPagePictures(viewImagesMessageForIterForRun))
+                    content: fileViewRulesForRun.refusedNote(streamErrTextForRun, fileViewRulesForRun.imagesMessageOrigins(viewImagesMessageForIterForRun))
                   });
                 }
                 if (viewBudgetForRun) {
@@ -1508,7 +1567,13 @@
           } catch (eRunLeaseForRun) {}
         }
 
-        var wrapToolPromiseWithAbortForRun = function (toolPromiseForRun) {
+        // Starts a tool only while the run is still going, and settles as cancelled the moment it
+        // stops. It takes the call as a function so the check comes before the tool starts. Given the
+        // tool's promise instead, the tool is already running by the time the check is made, so a
+        // stop during the hooks or the debugger attach above still started every tool in the round:
+        // a sheet write typed its range and an image was generated and billed, under a saved result
+        // that said cancelled.
+        var runToolUnlessStoppedForRun = function (startToolForRun) {
           return new Promise(function (resolveForToolAbort) {
             if (controllerForRun.signal.aborted) { resolveForToolAbort({ ok: false, cancelled: true, error: 'Cancelled' }); return; }
             var settledForToolAbort = false;
@@ -1518,6 +1583,8 @@
               resolveForToolAbort({ ok: false, cancelled: true, error: 'Cancelled' });
             };
             controllerForRun.signal.addEventListener('abort', onAbortForToolAbort, { once: true });
+            var toolPromiseForRun;
+            try { toolPromiseForRun = startToolForRun(); } catch (errStartForRun) { toolPromiseForRun = Promise.reject(errStartForRun); }
             Promise.resolve(toolPromiseForRun).then(function (resultForToolAbort) {
               if (settledForToolAbort) return;
               settledForToolAbort = true;
@@ -1563,8 +1630,8 @@
             logToolCallForExec.blocked = true;
             return Object.assign({}, preToolUseResultForRun.block.result || {}, { ok: false, error: preToolUseResultForRun.block.reason });
           }
-          return wrapToolPromiseWithAbortForRun(
-            executeToolForAgentRun(tcNameForExec, toolArgs, {
+          return runToolUnlessStoppedForRun(function () {
+            return executeToolForAgentRun(tcNameForExec, toolArgs, {
               apiKey: apiKey,
               imageModel: imageModelForRun,
               messages: apiMessages,
@@ -1579,16 +1646,16 @@
               tabId: runStateForRun.targetTabId,
               // close_tab falls back to this tab when it closes the one page tools act on.
               startTabId: runStateForRun.initiatorTabId,
-              visualPreflightSessionId: visualPreflightSessionIdForRun,
               signal: controllerForRun.signal,
               captureScreenshot: captureScreenshotForRun,
               collectPageMedia: collectPageMediaForRun,
-              // page_view has its pictures described in words for a model that cannot see them.
+              // page_view, take_screenshot, web_fetch and read have a picture described in words for a
+              // model that cannot see it, and show it through viewBudget to one that can.
               vision: visionForRun,
               viewBudget: viewBudgetForRun,
               viewSources: viewSourcesForRun
-            })
-          );
+            });
+          });
         });
 
         // The batch gets the longest timeout any of its calls needs.
@@ -1601,6 +1668,10 @@
             toolExecTimeoutMsForRun = Math.max(toolExecTimeoutMsForRun, ITER_TOOL_VIEW_TIMEOUT_MS_FOR_AGENT_RUN);
           } else if (nameForTimeout === 'generate_questions') {
             toolExecTimeoutMsForRun = Math.max(toolExecTimeoutMsForRun, ITER_TOOL_QUIZ_TIMEOUT_MS_FOR_AGENT_RUN);
+          } else if (nameForTimeout === 'page_spreadsheet' && agentNsForRun && typeof agentNsForRun.spreadsheetStepLimitMs === 'function') {
+            // One Name Box trip per cell: a 50-cell write takes about 3 minutes, so a flat 90 s cut
+            // every large call off partway.
+            toolExecTimeoutMsForRun = Math.max(toolExecTimeoutMsForRun, agentNsForRun.spreadsheetStepLimitMs(toolCallArgsForRun(tcForTimeout)));
           }
         });
         lastToolTimeoutMsForRun = toolExecTimeoutMsForRun;
@@ -1624,18 +1695,15 @@
             sideCallCostForRun += costFromUsageForRun(toolResultForCost._usage);
           }
         });
-        if (controllerForRun.signal.aborted) {
-          markRunStoppedForRun();
-          break;
-        }
 
         for (var ti = 0; ti < toolCallsForLoop.length; ti++) {
-          if (controllerForRun.signal.aborted) { markRunStoppedForRun(); break; }
           var tc = toolCallsForLoop[ti];
           var tcNameForResult = tc.function && tc.function.name;
           var toolResult = toolResultsForRun[ti];
           var toolResultForModel = toolResult;
-          if (tcNameForResult === 'generate_image' && toolResult && toolResult.ok && typeof toolResult.dataUrl === 'string') {
+          if (toolResult && typeof toolResult === 'object' && toolResult.cancelled === true) {
+            toolResultForModel = cancelledResultForModelForRun(tcNameForResult, toolCallArgsForRun(tc));
+          } else if (tcNameForResult === 'generate_image' && toolResult && toolResult.ok && typeof toolResult.dataUrl === 'string') {
             toolResultForModel = { ok: true, prompt: toolResult.prompt || '', aspect_ratio: toolResult.aspectRatio || '' };
             if (Number(toolResult.width) > 0 && Number(toolResult.height) > 0) {
               toolResultForModel.width = Number(toolResult.width);
@@ -1651,11 +1719,10 @@
           } else if (tcNameForResult === 'eval' && toolResult && toolResult.ok && toolResult._generatedDocument && typeof toolResult._generatedDocument.dataUrl === 'string') {
             toolResultForModel = { ok: true, result: toolResult.result, document: documentResultForModelForRun(toolResult._generatedDocument) };
           }
-          // view_file's and page_view's pictures wait for the next request and are never saved
-          // with the result.
+          // Pictures for the chat model wait for the next request and are never saved with the result.
           var viewPicturesQueuedForCallForRun = false;
           if (toolResultForModel && typeof toolResultForModel === 'object' && '_viewImages' in toolResultForModel) {
-            if ((tcNameForResult === 'view_file' || tcNameForResult === 'page_view') && Array.isArray(toolResultForModel._viewImages)) {
+            if (VIEW_PICTURE_TOOL_NAMES_FOR_AGENT_RUN[tcNameForResult] === true && Array.isArray(toolResultForModel._viewImages)) {
               Array.prototype.push.apply(pendingViewImagesForRun, toolResultForModel._viewImages);
               viewPicturesQueuedForCallForRun = toolResultForModel._viewImages.length > 0;
             }
@@ -1743,7 +1810,6 @@
             iterIndex: turnContextForRun ? turnContextForRun.iterIndex : 0, ok: !(toolResult && typeof toolResult === 'object' && toolResult.error)
           });
         }
-        if (controllerForRun.signal.aborted) { markRunStoppedForRun(); break; }
 
         // OpenAI aspect-ratio canned message (sole tool call).
         var openaiAspectRatioErrorForRun = toolCallsForLoop.length === 1 ? toolResultsForRun.find(function (r) { return r && r.errorCode === 'OPENAI_ASPECT_RATIO_UNSUPPORTED'; }) : null;
@@ -1759,7 +1825,6 @@
 
         // Persist generated image blobs + display messages.
         for (var gi = 0; gi < toolCallsForLoop.length; gi++) {
-          if (controllerForRun.signal.aborted) { markRunStoppedForRun(); break; }
           var tcNameForImage = toolCallsForLoop[gi].function && toolCallsForLoop[gi].function.name;
           var toolResultForImage = toolResultsForRun[gi];
           if (tcNameForImage !== 'generate_image' || !toolResultForImage || !toolResultForImage.ok) continue;
@@ -1767,11 +1832,6 @@
           if (typeof repoForRun.createAttachmentBlob !== 'function') continue;
           try {
             var blobRecordForImage = await repoForRun.createAttachmentBlob({ name: 'generated-image', kind: 'generated_image', mimeType: 'image/png', dataUrl: toolResultForImage.dataUrl, size: toolResultForImage.dataUrl.length });
-            if (controllerForRun.signal.aborted) {
-              markRunStoppedForRun();
-              if (blobRecordForImage && blobRecordForImage.id != null && typeof repoForRun.deleteAttachmentBlob === 'function') { try { await repoForRun.deleteAttachmentBlob(Number(blobRecordForImage.id)); } catch (e) {} }
-              break;
-            }
             if (blobRecordForImage && blobRecordForImage.id != null) {
               var blobIdForImage = Number(blobRecordForImage.id);
               // Prefer OpenRouter usage.cost (already added via _usage above). Fall back to
@@ -1797,17 +1857,15 @@
               emitForAgentRun('stream_message_persisted', chatId, null);
               // An image for the user is looked at as soon as it is saved. One the model marked
               // for_document is seen in the look at the file it goes into, so it is not paid for twice.
-              if (viewFileOfferedForRun && !isForDocumentImageCallForRun(toolCallsForLoop[gi])) {
+              if (viewFileOfferedForRun && !isForDocumentImageCallForRun(toolCallsForLoop[gi]) && !stoppedInRoundForRun()) {
                 await lookAtSavedFileForRun(blobIdForImage, toolCallsForLoop[gi].id, iterCount);
               }
             }
           } catch (e) {}
         }
-        if (controllerForRun.signal.aborted) { markRunStoppedForRun(); break; }
 
         // Persist generated document blobs + display messages.
         for (var gdi = 0; gdi < toolCallsForLoop.length; gdi++) {
-          if (controllerForRun.signal.aborted) { markRunStoppedForRun(); break; }
           var tcNameForDoc = toolCallsForLoop[gdi].function && toolCallsForLoop[gdi].function.name;
           var toolResultForDoc = toolResultsForRun[gdi];
           if (!toolResultForDoc || !toolResultForDoc.ok) continue;
@@ -1827,15 +1885,9 @@
           }
           for (var gdpi = 0; gdpi < docPayloadsForRun.length; gdpi++) {
             docPayloadForRun = docPayloadsForRun[gdpi];
-            if (controllerForRun.signal.aborted) break;
             try {
               var filenameForDoc = String(docPayloadForRun.filename || 'generated-document');
               var blobRecordForDoc = await repoForRun.createAttachmentBlob({ name: filenameForDoc, kind: 'generated_document', mimeType: String(docPayloadForRun.mimeType || ''), dataUrl: docPayloadForRun.dataUrl, size: Number(docPayloadForRun.size) || docPayloadForRun.dataUrl.length, textContent: typeof docPayloadForRun.textContent === 'string' ? docPayloadForRun.textContent : '' });
-              if (controllerForRun.signal.aborted) {
-                markRunStoppedForRun();
-                if (blobRecordForDoc && blobRecordForDoc.id != null && typeof repoForRun.deleteAttachmentBlob === 'function') { try { await repoForRun.deleteAttachmentBlob(Number(blobRecordForDoc.id)); } catch (e) {} }
-                break;
-              }
               if (blobRecordForDoc && blobRecordForDoc.id != null) {
                 var blobIdForDoc = Number(blobRecordForDoc.id);
                 // A deck's drawing, so view_file can print its slides later in this reply.
@@ -1865,15 +1917,17 @@
                 if (viewFileOfferedForRun && gdpi === 0
                     && (tcNameForDoc === 'create_document' || tcNameForDoc === 'eval' || (tcNameForDoc === 'edit' && formatForLookForRun === 'html'))
                     && LOOKED_AT_FORMATS_FOR_AGENT_RUN[formatForLookForRun]
-                    && (formatForLookForRun !== 'pptx' || (docPayloadForRun._slideDrawing && typeof docPayloadForRun._slideDrawing === 'object'))) {
+                    && (formatForLookForRun !== 'pptx' || (docPayloadForRun._slideDrawing && typeof docPayloadForRun._slideDrawing === 'object'))
+                    && !stoppedInRoundForRun()) {
                   await lookAtSavedFileForRun(blobIdForDoc, toolCallsForLoop[gdi].id, iterCount);
                 }
               }
             } catch (e) {}
           }
-          if (controllerForRun.signal.aborted) { markRunStoppedForRun(); break; }
         }
-        if (controllerForRun.signal.aborted) { markRunStoppedForRun(); break; }
+        // The round is saved. A stopped run ends here: the loop's own condition does not read the
+        // abort signal, so going on would ask the model for another turn.
+        if (stoppedInRoundForRun()) break;
 
         var allToolsFailedForRun = toolResultsForRun.every(function (r) { return isFailedToolResultForAgentRun(r); });
         var roundSignatureForRun = computeToolRoundSignatureForAgentRun(toolCallsForLoop);

@@ -19466,7 +19466,6 @@
             aboutUser: getEffectiveProfileTextForPanelRuntime('aboutUser'),
             agentRules: getEffectiveProfileTextForPanelRuntime('agentRules'),
             userText: getOriginatingUserTextForMemoryGuardForPanelRuntime(chatId, text),
-            visualPreflightSessionId: 'vp_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2),
             isResend: isResendForPanelRuntime,
             contextWindow: modelObjForCostOffscreen ? modelObjForCostOffscreen.contextLength : null,
             // True only when the cached model list says the model takes no images; the run then

@@ -77,7 +77,7 @@ function trackLongTimersForTest() {
 // Runs one agent run whose model requests go to `streamCompletionForTest`, with `hooksForTest` as
 // the hook registry when one is given. Tool calls get a stub success. Resolves once the run has
 // emitted stream_end and its finally block has finished.
-function runLoopForTimersTest(streamCompletionForTest, hooksForTest) {
+function runLoopForTimersTest(streamCompletionForTest, hooksForTest, toolNamesForTest) {
   const previousHooksForTimersTest = agentNsForTimersTest.hooks;
   const previousExecuteToolForTimersTest = agentNsForTimersTest.executeTool;
   agentNsForTimersTest.hooks = hooksForTest || previousHooksForTimersTest;
@@ -96,7 +96,7 @@ function runLoopForTimersTest(streamCompletionForTest, hooksForTest) {
       updateChat: async function () { return null; }
     }
   };
-  agentNsForTimersTest.toolDefs = [{ type: 'function', function: { name: 'web_search', parameters: {} } }];
+  agentNsForTimersTest.toolDefs = (toolNamesForTest || ['web_search']).map(function (nameForDef) { return { type: 'function', function: { name: nameForDef, parameters: {} } }; });
   agentNsForTimersTest.client = {
     streamCompletion: async function (params) {
       signalsForTimersTest.push(params.signal);
@@ -105,6 +105,8 @@ function runLoopForTimersTest(streamCompletionForTest, hooksForTest) {
   };
   return new Promise(function (resolve) {
     chromeStubForTimersTest.sendMessage = function (messageForLoop) {
+      // The worker answers a delegated page tool with the tab's result.
+      if (messageForLoop.action === 'delegatePageTool') return { ok: true, result: { ok: true } };
       if (messageForLoop.action === 'offscreenStreamBroadcast' && messageForLoop.event === 'stream_end') {
         setTimeout(function () {
           agentNsForTimersTest.client = realClientForTimersTest;
@@ -179,4 +181,41 @@ test('a tool round that throws leaves no timer running', async function () {
   } finally {
     timersForTest.restore();
   }
+});
+
+// A page_spreadsheet round gets a step limit sized to its cells. The tool moves by key and falls
+// back to a trip through the sheet's Name Box for every cell, and that way a 50-cell write takes
+// about 3 minutes in a real sheet, which the flat 90 s cut off partway. The limit is sized for the
+// fallback. Checked against the loop before the change: both rounds armed 90000 ms.
+test('a spreadsheet round gets a step limit sized to its cells', async function () {
+  const limitForTest = agentNsForTimersTest.spreadsheetStepLimitMs;
+  const row = ['2026-01-05', 'North', 'Widget A', 120, 'x'];
+  const fiftyCells = Array.from({ length: 10 }, function () { return row; });
+  assert.strictEqual(limitForTest({ intent: 'set_range', anchor: 'A1', values: fiftyCells }), 300000, '50 cells: about 330 s by the rule, held to the 5-minute cap');
+  assert.strictEqual(limitForTest({ intent: 'set_range', anchor: 'A1', values: fiftyCells.slice(0, 3) }), 30000 + 15 * 4000 + 15 * 2500);
+  assert.strictEqual(limitForTest({ intent: 'read_range', range: 'A1:D13' }), 30000 + 52 * 2500);
+  assert.strictEqual(limitForTest({ intent: 'read_range', range: 'A1:Z99' }), 30000 + 60 * 2500, 'a read stops at 60 cells');
+  assert.strictEqual(limitForTest({ intent: 'set_cell', cell: 'B2', value: '4' }), 90000, 'never below the 90 s every step gets');
+  assert.strictEqual(limitForTest({ intent: 'set_range', anchor: 'A1', values: fiftyCells.concat([row]) }), 90000, 'a call the tool refuses before touching a cell');
+
+  const armedForTest = [];
+  const realSetTimeoutForTest = globalThis.setTimeout;
+  globalThis.setTimeout = function (callbackForArm, msForArm) {
+    if (Number(msForArm) >= 60000) armedForTest.push(Number(msForArm));
+    return realSetTimeoutForTest.apply(null, arguments);
+  };
+  let replyForTest = 0;
+  try {
+    await runLoopForTimersTest(async function () {
+      replyForTest++;
+      if (replyForTest === 1) return { message: { role: 'assistant', content: '', tool_calls: [{ id: 'w1', type: 'function', function: { name: 'page_spreadsheet', arguments: JSON.stringify({ intent: 'set_range', anchor: 'A1', values: fiftyCells }) } }] }, usage: null };
+      if (replyForTest === 2) return { message: { role: 'assistant', content: '', tool_calls: [{ id: 'r1', type: 'function', function: { name: 'page_spreadsheet', arguments: JSON.stringify({ intent: 'read_range', range: 'A1:D13' }) } }] }, usage: null };
+      return { message: { role: 'assistant', content: 'Done.' }, usage: null };
+    }, null, ['page_spreadsheet']);
+  } finally {
+    globalThis.setTimeout = realSetTimeoutForTest;
+  }
+  assert.ok(armedForTest.indexOf(300000) !== -1, 'the 50-cell write round: ' + armedForTest.join(', '));
+  assert.ok(armedForTest.indexOf(160000) !== -1, 'the 52-cell read round: ' + armedForTest.join(', '));
+  assert.strictEqual(armedForTest.indexOf(90000), -1, 'neither round got the flat 90 s');
 });

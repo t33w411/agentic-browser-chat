@@ -434,8 +434,11 @@
   // That release never arrives once the script is gone, so the refCount stays pinned
   // above zero, the idle-detach timer is never armed, and the native "is being
   // debugged" infobar lingers indefinitely. Detaching here drops it as soon as the
-  // tab starts loading. The fragment/SPA case does not flip the tab to "loading", so
-  // those in-page transitions (which keep the content script alive) are not affected.
+  // tab starts loading. An in-page address change can trip this too: in headless Chrome
+  // a replaceState during a real click detached the debugger from a tab no run was
+  // working on (regular Chrome was not checked). Inside a run the survival predicate
+  // below keeps the session. Do not widen this to every URL change: a detach in the
+  // middle of a real click fails the click.
   function handleTabNavigatedForCdp(tabIdForNavigated) {
     var sessionForNavigated = sessionsForCdp.get(tabIdForNavigated);
     if (!sessionForNavigated || sessionForNavigated.state === "DETACHED") {

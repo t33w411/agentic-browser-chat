@@ -19,8 +19,8 @@
   const globalScopeForSecondaryModels = globalThis;
   const nsForSecondaryModels = globalScopeForSecondaryModels.ABChatShared || {};
 
-  const DEFAULT_CHEAP_MODEL_FOR_SECONDARY_MODELS = 'openai/gpt-4.1-nano';
-  const DEFAULT_VISION_MODEL_FOR_SECONDARY_MODELS = 'openai/gpt-4.1-mini';
+  const DEFAULT_CHEAP_MODEL_FOR_SECONDARY_MODELS = 'openai/gpt-6-luna';
+  const DEFAULT_VISION_MODEL_FOR_SECONDARY_MODELS = 'openai/gpt-6-luna';
 
   // chrome.storage.local, beside abchat_selected_model and abchat_selected_image_model.
   const STORAGE_KEYS_FOR_SECONDARY_MODELS = Object.freeze({
@@ -86,6 +86,44 @@
     });
   }
 
+  // The default reasons at medium effort unless a request says otherwise. None of these jobs needs
+  // it, and a title, a page summary or a page transcription would cost more and come back later for
+  // thinking nobody reads. So a side call whose first model is a default asks for no reasoning. A
+  // model the user picked runs at its own default, because a model whose reasoning cannot be turned
+  // off refuses effort 'none' with an error, and the pickers list such models.
+  function isDefaultModelForSecondaryModels(modelForCheck) {
+    return modelForCheck === DEFAULT_CHEAP_MODEL_FOR_SECONDARY_MODELS
+      || modelForCheck === DEFAULT_VISION_MODEL_FOR_SECONDARY_MODELS;
+  }
+
+  // Sets body.reasoning when the request tries a default first: body.model, or body.models[0] for a
+  // fallback request. A default that is only the fallback leaves the body alone, since the field
+  // would reach the model in front of it too. Returns the body.
+  function applyDefaultReasoningForSecondaryModels(bodyForReasoning) {
+    if (!bodyForReasoning || typeof bodyForReasoning !== 'object') return bodyForReasoning;
+    const firstForReasoning = (typeof bodyForReasoning.model === 'string' && bodyForReasoning.model)
+      ? bodyForReasoning.model
+      : (Array.isArray(bodyForReasoning.models) ? bodyForReasoning.models[0] : '');
+    if (isDefaultModelForSecondaryModels(firstForReasoning)) {
+      bodyForReasoning.reasoning = { effort: 'none' };
+    }
+    return bodyForReasoning;
+  }
+
+  // OpenRouter refuses a request before it starts with 400, 404 or 422. A fallback request sends
+  // body.reasoning to every model it names, so the chat model behind the default gets effort 'none'
+  // too when the default fails, and refuses it if its reasoning cannot be turned off. A caller that
+  // names a fallback calls this on a failed response: it removes the field and returns true once, and
+  // the caller sends the request again, as it was sent before reasoning was turned off.
+  const REASONING_REFUSAL_STATUSES_FOR_SECONDARY_MODELS = [400, 404, 422];
+
+  function dropRefusedReasoningForSecondaryModels(bodyForDrop, statusForDrop) {
+    if (!bodyForDrop || typeof bodyForDrop !== 'object' || !bodyForDrop.reasoning) return false;
+    if (REASONING_REFUSAL_STATUSES_FOR_SECONDARY_MODELS.indexOf(statusForDrop) === -1) return false;
+    delete bodyForDrop.reasoning;
+    return true;
+  }
+
   nsForSecondaryModels.secondaryModels = {
     DEFAULT_CHEAP_MODEL: DEFAULT_CHEAP_MODEL_FOR_SECONDARY_MODELS,
     DEFAULT_VISION_MODEL: DEFAULT_VISION_MODEL_FOR_SECONDARY_MODELS,
@@ -94,7 +132,9 @@
     cheapModel: cheapModelForSecondaryModels,
     visionModel: visionModelForSecondaryModels,
     cheapCandidates: cheapCandidatesForSecondaryModels,
-    visionCandidates: visionCandidatesForSecondaryModels
+    visionCandidates: visionCandidatesForSecondaryModels,
+    applyDefaultReasoning: applyDefaultReasoningForSecondaryModels,
+    dropRefusedReasoning: dropRefusedReasoningForSecondaryModels
   };
   globalScopeForSecondaryModels.ABChatShared = nsForSecondaryModels;
 

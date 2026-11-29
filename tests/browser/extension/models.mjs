@@ -73,8 +73,8 @@ export async function run({ extPath, urls }) {
     await checkSoon('with no key, the model picker says to add a key', selects, (s) => s.pickerEmpty === NO_KEY_TEXT);
     await checkSoon('with no key, each helper select says to add a key and stays on its default line', selects,
       (s) => s.cheap && s.vision
-        && s.cheap.options[0].disabled && s.cheap.options[0].text === NO_KEY_TEXT && s.cheap.value === '' && s.cheap.selectedText === 'openai/gpt-4.1-nano (default)'
-        && s.vision.options[0].disabled && s.vision.options[0].text === NO_KEY_TEXT && s.vision.value === '' && s.vision.selectedText === 'openai/gpt-4.1-mini (default)');
+        && s.cheap.options[0].disabled && s.cheap.options[0].text === NO_KEY_TEXT && s.cheap.value === '' && s.cheap.selectedText === 'openai/gpt-6-luna (default)'
+        && s.vision.options[0].disabled && s.vision.options[0].text === NO_KEY_TEXT && s.vision.value === '' && s.vision.selectedText === 'openai/gpt-6-luna (default)');
     await wait(UNPICKED_SAVE_SETTLE_MS);
     check('with no key, no image model is saved', (await savedImageModel()) === '', await savedImageModel());
     await checkSoon('with no key, the onboarding screen asks for one', onboardingUp, (v) => v === true);
@@ -104,9 +104,11 @@ export async function run({ extPath, urls }) {
     await checkSoon('a saved image model missing from the list is still shown as selected', selects,
       (s) => s.image && s.image.value === 'retiredvendor/old-image' && /not in the current list/.test(s.image.selectedText));
 
-    // The helper model selects, over a list that has both defaults in it.
+    // The helper model selects, over a list that has the default in it (both settings default to the
+    // same model) and the old defaults as ordinary models.
     const helperList = {
       chatModels: [
+        { id: 'openai/gpt-6-luna', name: 'OpenAI: GPT-6 Luna', promptCostPerMillion: 0.1, completionCostPerMillion: 0.5, contextLength: 1050000, supportsVision: true },
         { id: 'openai/gpt-4.1-nano', name: 'OpenAI: GPT-4.1 Nano', promptCostPerMillion: 0.1, completionCostPerMillion: 0.4, contextLength: 1047576, supportsVision: true },
         { id: 'openai/gpt-4.1-mini', name: 'OpenAI: GPT-4.1 Mini', promptCostPerMillion: 0.4, completionCostPerMillion: 1.6, contextLength: 1047576, supportsVision: true },
         { id: 'google/gemini-test-flash', name: 'Google: Gemini Test Flash', promptCostPerMillion: 0.075, completionCostPerMillion: 0.3, contextLength: 1048576, supportsVision: true },
@@ -134,14 +136,14 @@ export async function run({ extPath, urls }) {
     const seedHelperList = (keyForSeed) => inWorker(`new Promise((r) => chrome.storage.local.set({ ${JSON.stringify(CACHE_KEY)}: Object.assign(${JSON.stringify(helperList)}, { ts: Date.now() }) }, () => chrome.storage.local.set({ abchat_api_key: ${JSON.stringify(keyForSeed)} }, r)))`);
     await seedHelperList('sk-or-test-not-used-helpers');
     await checkSoon('the helper select starts on its default line, named with its price and context size', selects,
-      (s) => s.cheap && s.cheap.value === '' && s.cheap.selectedText === 'GPT-4.1 Nano (default) -- $0.10 in, $0.40 out -- 1M context');
+      (s) => s.cheap && s.cheap.value === '' && s.cheap.selectedText === 'GPT-6 Luna (default) -- $0.10 in, $0.50 out -- 1.1M context');
     await checkSoon('the helper select lists only priced models with at least 1M context, with price and context size', selects,
-      (s) => s.cheap && JSON.stringify(valuesOf(s.cheap).slice().sort()) === JSON.stringify(['', 'google/gemini-test-flash', 'openai/gpt-4.1-mini', 'openai/gpt-4.1-nano', 'testvendor/big-text'])
+      (s) => s.cheap && JSON.stringify(valuesOf(s.cheap).slice().sort()) === JSON.stringify(['', 'google/gemini-test-flash', 'openai/gpt-4.1-mini', 'openai/gpt-4.1-nano', 'openai/gpt-6-luna', 'testvendor/big-text'])
         && textOf(s.cheap, 'google/gemini-test-flash') === 'Gemini Test Flash -- $0.075 in, $0.30 out -- 1M context'
         && textOf(s.cheap, 'testvendor/big-text') === 'Big Text -- $0.05 in, $0.20 out -- 1M context');
     await checkSoon('the helper vision select starts on its default line and lists only those of them that take images', selects,
-      (s) => s.vision && s.vision.value === '' && s.vision.selectedText === 'GPT-4.1 Mini (default) -- $0.40 in, $1.60 out -- 1M context'
-        && JSON.stringify(valuesOf(s.vision).slice().sort()) === JSON.stringify(['', 'google/gemini-test-flash', 'openai/gpt-4.1-mini', 'openai/gpt-4.1-nano']));
+      (s) => s.vision && s.vision.value === '' && s.vision.selectedText === 'GPT-6 Luna (default) -- $0.10 in, $0.50 out -- 1.1M context'
+        && JSON.stringify(valuesOf(s.vision).slice().sort()) === JSON.stringify(['', 'google/gemini-test-flash', 'openai/gpt-4.1-mini', 'openai/gpt-4.1-nano', 'openai/gpt-6-luna']));
     check('nothing is saved for either helper model until the user picks one', JSON.stringify(await savedHelperModels()) === '{}', await savedHelperModels());
 
     await pickHelper('settings-cheap-model-select', 'google/gemini-test-flash');

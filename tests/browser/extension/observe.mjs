@@ -2,7 +2,7 @@
 // scripts. A list cut by the item cap says how many controls it left out, which regions hold them,
 // and how to list them; within lists one region whole, after continues the list, and neither call
 // takes away the refs the model was shown before it. page_act's window carries the summary too.
-import { wait } from '../lib/cdp.mjs';
+import { wait, waitUntil } from '../lib/cdp.mjs';
 import { checkList, startWithExtension } from '../lib/extension.mjs';
 
 const refsOf = (r) => (r && Array.isArray(r.items) ? r.items.map((i) => i.ref) : []);
@@ -452,6 +452,143 @@ export async function run({ extPath, urls }) {
 
     await setAutomation(true);
     try {
+      // A field that throws away typing from a script, so page_act falls back to real keystrokes, and
+      // whose real mousedown rewrites the address without loading a page, as an editor does when it
+      // records the open field in the URL. The trusted path used to check for a screenshot at every
+      // step against the URL it saw at the first, so the keystrokes after the focus click were
+      // refused and the model was told to call take_screenshot. Checked against that code: this
+      // check failed with "Trusted typing failed: Visual preflight is stale because the page URL
+      // changed after the screenshot".
+      const hrefBeforeUrlField = await chrome.evaluate(page, 'location.href');
+      await chrome.evaluate(page, `(() => {
+        document.body.insertAdjacentHTML('beforeend', '<div id="url-field-box"><div id="url-field" contenteditable="true" role="textbox" aria-label="Ticket title" style="min-height: 24px; border: 1px solid #999;"></div></div>');
+        const field = document.getElementById('url-field');
+        field.addEventListener('input', (e) => { if (!e.isTrusted) field.textContent = ''; });
+        field.addEventListener('mousedown', (e) => { if (e.isTrusted) history.replaceState(null, '', location.pathname + location.search + '#editing-title'); });
+        field.scrollIntoView({ block: 'center' });
+        return true;
+      })()`);
+      // An agent run keeps the debugger attached to its tab through an address change. Headless Chrome
+      // reports a replaceState as the tab loading, which detaches it from a tab no run is working on,
+      // so the tab is registered as a run's for this check.
+      const runWorker = await ext.serviceWorker();
+      const runTab = (key, on) => chrome.evaluate(runWorker, `(async () => {
+        const tab = (await chrome.tabs.query({})).find((t) => (t.url || '').startsWith(${JSON.stringify(pageUrl)}));
+        if (${on ? 'true' : 'false'}) offscreenRunTargetTabsForServiceWorker.set(${JSON.stringify(key)}, tab.id);
+        else offscreenRunTargetTabsForServiceWorker.delete(${JSON.stringify(key)});
+        return true;
+      })()`);
+      const urlFieldFound = await observe({ name_filter: 'Ticket title' });
+      await runTab('observe-url-field', true);
+      let urlTyped;
+      try {
+        urlTyped = await act({ action: 'type', ref: refsOf(urlFieldFound)[0], text: 'Login fails' });
+      } finally {
+        await runTab('observe-url-field', false);
+      }
+      const urlFieldState = JSON.parse(await chrome.evaluate(page, `JSON.stringify({ value: document.getElementById('url-field').textContent, hash: location.hash })`));
+      check('typing into a field whose real click changes the address goes through, with no call for a screenshot',
+        urlTyped && urlTyped.ok === true && urlFieldState.value === 'Login fails' && urlFieldState.hash === '#editing-title',
+        { ok: urlTyped && urlTyped.ok, error: urlTyped && urlTyped.error, effect: urlTyped && urlTyped.effect, state: urlFieldState });
+      await chrome.evaluate(page, `(document.getElementById('url-field-box').remove(), history.replaceState(null, '', ${JSON.stringify(hrefBeforeUrlField)}), true)`);
+
+      // A stopped run reaches a page_act still running in the tab. With automation off, typing into
+      // a field that refuses script input waits for the permission prompt. The worker passes the
+      // stop on, so the call ends at once and types nothing, even when automation is turned on after.
+      // Checked against a tab that ignores the stop: the call waited out the whole 60-second
+      // permission wait (59 s after the stop) and then failed for lack of permission.
+      await chrome.evaluate(page, `(() => {
+        document.body.insertAdjacentHTML('beforeend', '<div id="stop-field-box"><div id="stop-field" contenteditable="true" role="textbox" aria-label="Stop field" style="min-height: 24px; border: 1px solid #999;"></div></div>');
+        const field = document.getElementById('stop-field');
+        field.addEventListener('input', (e) => { if (!e.isTrusted) field.textContent = ''; });
+        field.scrollIntoView({ block: 'center' });
+        return true;
+      })()`);
+      const stopFieldFound = await observe({ name_filter: 'Stop field' });
+      await setAutomation(false);
+      let stopped;
+      let stopSentTo;
+      let stopMs;
+      try {
+        const stopPending = act({ action: 'type', ref: refsOf(stopFieldFound)[0], text: 'Should not appear' });
+        await wait(1500);
+        const stopAt = Date.now();
+        const stopWorker = await ext.serviceWorker();
+        stopSentTo = await chrome.evaluate(stopWorker, `(async () => {
+          const tab = (await chrome.tabs.query({})).find((t) => (t.url || '').startsWith(${JSON.stringify(pageUrl)}));
+          return forwardPageToolCancelForServiceWorker(1, 'browser-test', [tab.id]);
+        })()`);
+        stopped = await stopPending;
+        stopMs = Date.now() - stopAt;
+      } finally {
+        await setAutomation(true);
+      }
+      await wait(1500);
+      const stopFieldText = await chrome.evaluate(page, `document.getElementById('stop-field').textContent`);
+      check('a stop passed on by the worker ends a page_act waiting for permission, and nothing is typed after',
+        stopped && stopped.ok === false && /Cancelled/.test(stopped.error || '') && Array.isArray(stopSentTo) && stopSentTo.length === 1 &&
+        stopMs < 2000 && stopFieldText === '',
+        { error: stopped && stopped.error, stopMs, stopSentTo, stopFieldText });
+      await chrome.evaluate(page, `(document.getElementById('stop-field-box').remove(), true)`);
+
+      // A stop that reaches the worker while it is still getting a call ready for the tab. The worker
+      // waits for the tab's content script before it forwards a call, and a stop sent to the tab in
+      // that time finds nothing to stop. The wait is held open here, the stop arrives during it, and
+      // the call must never reach the tab. Checked against a worker with no list of stopped runs, and
+      // against one that checks the list before the wait instead of after it: in both the call went
+      // through once the wait was released and typed into the field.
+      await chrome.evaluate(page, `(() => {
+        document.body.insertAdjacentHTML('beforeend', '<label id="held-field-box">Held field <input id="held-field" type="text"></label>');
+        window.__heldEvents = [];
+        const field = document.getElementById('held-field');
+        for (const t of ['focus', 'click', 'keydown', 'input']) field.addEventListener(t, () => window.__heldEvents.push(t));
+        field.scrollIntoView({ block: 'center' });
+        return true;
+      })()`);
+      const heldRef = refsOf(await observe({ name_filter: 'Held field' }))[0];
+      const heldWorker = await ext.serviceWorker();
+      const heldReady = await chrome.evaluate(heldWorker, 'ensureOffscreenDocumentForServiceWorker()');
+      const heldTarget = heldReady === true
+        && (await chrome.send('Target.getTargets')).result.targetInfos.find((t) => t.url.indexOf(ext.extId) !== -1 && t.url.endsWith('/offscreen/offscreen.html'));
+      const heldOffscreen = heldTarget ? await chrome.attach(heldTarget.targetId) : null;
+      const heldTabId = await chrome.evaluate(heldWorker, `(async () => (await chrome.tabs.query({})).find((t) => (t.url || '').startsWith(${JSON.stringify(pageUrl)})).id)()`);
+      const heldMapHadChat = await chrome.evaluate(heldWorker, 'offscreenRunTargetTabsForServiceWorker.has(1)');
+      await chrome.evaluate(heldWorker, `(() => {
+        const tm = tabMessagingForServiceWorker;
+        globalThis.__heldEnsureOriginal = tm.ensureContentInjected;
+        globalThis.__heldEnsureCalls = 0;
+        globalThis.__heldEnsureGate = new Promise((r) => { globalThis.__heldEnsureRelease = r; });
+        tm.ensureContentInjected = async function (tabId) {
+          globalThis.__heldEnsureCalls++;
+          await globalThis.__heldEnsureGate;
+          return globalThis.__heldEnsureOriginal.call(tm, tabId);
+        };
+        return true;
+      })()`);
+      let heldStopSent = false;
+      try {
+        await chrome.evaluate(heldOffscreen, `(() => {
+          globalThis.__heldDelegate = new Promise((resolve) => chrome.runtime.sendMessage({
+            action: 'delegatePageTool', tool: 'page_act', args: { action: 'type', ref: ${JSON.stringify(heldRef)}, text: 'Should not appear' },
+            chatId: 1, targetTabId: ${JSON.stringify(heldTabId)}, runId: 'held-stop', toolCallId: 'held-1', iteration: 1
+          }, (response) => resolve(response || { noResponse: (chrome.runtime.lastError && chrome.runtime.lastError.message) || true })));
+          return true;
+        })()`);
+        await waitUntil(() => chrome.evaluate(heldWorker, 'globalThis.__heldEnsureCalls'), (n) => n >= 1, { timeout: 5000 });
+        heldStopSent = await chrome.evaluate(heldWorker, `(forwardPageToolCancelForServiceWorker(1, 'held-stop', [${JSON.stringify(heldTabId)}]), true)`);
+      } finally {
+        await chrome.evaluate(heldWorker, `(globalThis.__heldEnsureRelease && globalThis.__heldEnsureRelease(), tabMessagingForServiceWorker.ensureContentInjected = globalThis.__heldEnsureOriginal, true)`);
+      }
+      const heldAnswer = await chrome.evaluate(heldOffscreen, 'globalThis.__heldDelegate');
+      await wait(800);
+      const heldState = JSON.parse(await chrome.evaluate(page, `JSON.stringify({ value: document.getElementById('held-field').value, events: window.__heldEvents })`));
+      check('a stop that reaches the worker while it waits for the tab keeps the call from ever reaching the tab',
+        heldStopSent === true && heldAnswer && heldAnswer.ok === true && heldAnswer.result && heldAnswer.result.cancelled === true &&
+        heldState.value === '' && heldState.events.length === 0,
+        { answer: heldAnswer, state: heldState });
+      if (!heldMapHadChat) await chrome.evaluate(heldWorker, '(offscreenRunTargetTabsForServiceWorker.delete(1), true)');
+      await chrome.evaluate(page, `(document.getElementById('held-field-box').remove(), true)`);
+
       // A delete gets the 800 ms wait a Save button gets.
       await slowSet(500);
       const slow1 = await slowRow(1);
@@ -993,6 +1130,7 @@ export async function run({ extPath, urls }) {
         late && late.ok === true && /changed after the click/.test(late.effect || '') && lateClicks.join(',') === 'tg-late script' && latePressed === 'true',
         { effect: late && late.effect, error: late && late.error, clicks: lateClicks, pressed: latePressed });
       await chrome.evaluate(page, `(document.getElementById('toggle-box').remove(), true)`);
+
     } finally {
       await setAutomation(false);
     }

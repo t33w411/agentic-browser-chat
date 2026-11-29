@@ -2093,6 +2093,22 @@ async function handleAgentWebSearchForServiceWorker(msgForSearch, sendResponseFo
         + purposeForSearch + '". Search for the query as written, and use this only to decide what your summary keeps: '
         + 'keep the details that use depends on (figures with their units, dates, names), and if the results do not answer it, say so in your first sentence.';
     }
+    var bodyForSearch = {
+      model: modelForSearch,
+      tools: [{ type: 'openrouter:web_search', parameters: searchToolParamsForSearch }],
+      messages: [
+        {
+          role: 'system',
+          content: systemContentForSearch
+        },
+        {
+          role: 'user',
+          content: queryForSearch
+        }
+      ]
+    };
+    // A search names one model, so the field reaches only a default helper model, which accepts it.
+    if (secondaryModelsForSearch) secondaryModelsForSearch.applyDefaultReasoning(bodyForSearch);
     var MAX_RETRIES_FOR_SEARCH = 2;
     var RETRY_DELAYS_FOR_SEARCH = [1500, 3000];
     var RETRYABLE_FOR_SEARCH = [429, 502, 503, 504];
@@ -2116,20 +2132,7 @@ async function handleAgentWebSearchForServiceWorker(msgForSearch, sendResponseFo
             'HTTP-Referer': 'chrome-extension://agentic-browser-chat',
             'X-OpenRouter-Title': 'Agentic Browser Chat'
           },
-          body: JSON.stringify({
-            model: modelForSearch,
-            tools: [{ type: 'openrouter:web_search', parameters: searchToolParamsForSearch }],
-            messages: [
-              {
-                role: 'system',
-                content: systemContentForSearch
-              },
-              {
-                role: 'user',
-                content: queryForSearch
-              }
-            ]
-          }),
+          body: JSON.stringify(bodyForSearch),
           signal: requestRecordForSearch ? requestRecordForSearch.signal : undefined
         });
         if (!responseForSearch.ok && RETRYABLE_FOR_SEARCH.indexOf(responseForSearch.status) !== -1 && retryForSearch < MAX_RETRIES_FOR_SEARCH) {
@@ -4115,6 +4118,36 @@ async function fetchImageAsDataUrlForServiceWorker(rawUrlForImageFetch) {
   }
 }
 
+// Runs the agent loop stopped while a page tool was on its way to a tab. delegatePageTool waits
+// for the tab's content script and the tab's details before it forwards a call, and a stop sent to
+// the tab in that time finds no call to stop, or no listener at all when a fresh copy is being
+// injected. So delegatePageTool checks this after those waits and answers cancelled instead of
+// forwarding. Entries are kept for the worker's life: a timer could expire while the injection is
+// still running, and a run is added only when a stop finds a page tool running.
+const stoppedPageToolRunsForServiceWorker = new Set();
+
+// Sends a stop to each tab the loop had a page tool running in, or, when it named none, to the
+// run's target tab. A tab with no copy of the content script has nothing to stop, so no copy is
+// injected for this.
+function forwardPageToolCancelForServiceWorker(chatIdForCancel, runIdForCancel, tabIdsForCancel) {
+  const chatNumberForCancel = Number(chatIdForCancel);
+  if (runIdForCancel != null) stoppedPageToolRunsForServiceWorker.add(runIdForCancel);
+  let targetsForCancel = Array.isArray(tabIdsForCancel)
+    ? tabIdsForCancel.filter(function (tabIdForCancel) { return typeof tabIdForCancel === "number"; })
+    : [];
+  if (!targetsForCancel.length && offscreenRunTargetTabsForServiceWorker.has(chatNumberForCancel)) {
+    targetsForCancel = [offscreenRunTargetTabsForServiceWorker.get(chatNumberForCancel)];
+  }
+  targetsForCancel.forEach(function (tabIdForCancel) {
+    try {
+      chrome.tabs.sendMessage(tabIdForCancel, { action: "cancelDelegatedPageTools", chatId: chatNumberForCancel, runId: runIdForCancel != null ? runIdForCancel : null }, function () {
+        void chrome.runtime.lastError;
+      });
+    } catch (eForCancel) { /* the tab is gone */ }
+  });
+  return targetsForCancel;
+}
+
 chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceWorker, sendResponseForServiceWorker) => {
   if (!messageForServiceWorker || !messageForServiceWorker.type && !messageForServiceWorker.action) {
     return false;
@@ -4381,6 +4414,14 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
   // sendActionToTab is ack-only (it does not surface the content response), so this uses a
   // direct request/response chrome.tabs.sendMessage after ensuring the content script is
   // injected (which also covers the just-reloaded-tab case via re-injection).
+  // The agent loop stopped a run while a page_act or page_spreadsheet was running in a tab. The
+  // tab never sees the loop's abort, so pass it on. Only the offscreen loop sends this.
+  if (messageForServiceWorker.action === "cancelDelegatedPageTools") {
+    if (senderForServiceWorker && senderForServiceWorker.tab) return false;
+    forwardPageToolCancelForServiceWorker(messageForServiceWorker.chatId, messageForServiceWorker.runId, messageForServiceWorker.tabIds);
+    return false;
+  }
+
   if (messageForServiceWorker.action === "delegatePageTool") {
     const chatIdForDelegate = Number(messageForServiceWorker.chatId);
     // The chatId -> targetTabId map is in-memory only, so an MV3 service-worker recycle
@@ -4476,6 +4517,12 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
         let graceTimerForDelegate = null;
         const beforeTabForDelegate = await getTabByIdForServiceWorker(targetTabIdForDelegate);
         const beforeUrlForDelegate = (beforeTabForDelegate && beforeTabForDelegate.url) || "";
+        // After the waits above, which are where a stop can slip past the tab, and before anything
+        // is armed for the call.
+        if (messageForServiceWorker.runId != null && stoppedPageToolRunsForServiceWorker.has(messageForServiceWorker.runId)) {
+          sendResponseForServiceWorker({ ok: true, result: { ok: false, cancelled: true, error: "Cancelled" } });
+          return;
+        }
         if (watchNavigationForDelegate) {
           openedTabWatchForDelegate = watchTabsOpenedByActionForServiceWorker(targetTabIdForDelegate);
         }

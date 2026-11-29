@@ -14,16 +14,14 @@
       type: 'function',
       function: {
         name: 'read',
-        description: 'Read a note, chat, task, question, or file attachment by ID. Returns content as an array of {ln, lc} objects (ln: line number, lc: line content) and a revision token (rev). Use offset and limit to read a contiguous range. When limit is omitted, a default cap of 200 lines is applied; if the item has more lines the response includes has_more: true; use offset to page forward, and keep paging until has_more is false before you treat the content as complete. Two display caps also apply: each line is truncated to 2000 characters (such a line carries lc_truncated: true and lc_len with the original length; use grep to find within a long line), and the whole response is capped at ~200 KB (when this trims the page the response carries truncated_by_bytes: true and has_more: true with guidance on the next offset). For notes, the response includes an attachments field (string) listing each attachment with its name, blob_id, type, size, and readability; this is always present when the note has attachments. To read a text attachment\'s content, call read with type "attachment" and id set to the attachment\'s blob_id. For an image attachment, the same call returns a vision-model description in a description field (with is_image: true); pass prompt to ask about something specific in the image and purpose to say what the answer is for. If no API key is set or the analysis is unavailable, it falls back to image metadata with an explanatory note. Reading a clip (a note whose noteType is \'clip\') returns its FULL captured payload as the content, paged like any other read, not the short excerpt the extension UI shows, so one read is all you need; the exception is a clip whose payload is an image, where the content is a short excerpt and the response notice gives the blob_id to read with type "attachment" for a vision description.',
+        description: 'Read a note, chat, task, question, or file attachment by ID. Returns content as an array of {ln, lc} objects (ln: line number, lc: line content) and a revision token (rev). Use offset and limit to read a contiguous range. When limit is omitted, a default cap of 200 lines is applied; if the item has more lines the response includes has_more: true; use offset to page forward, and keep paging until has_more is false before you treat the content as complete. Two display caps also apply: each line is truncated to 2000 characters (such a line carries lc_truncated: true and lc_len with the original length; use grep to find within a long line), and the whole response is capped at ~200 KB (when this trims the page the response carries truncated_by_bytes: true and has_more: true with guidance on the next offset). For notes, the response includes an attachments field (string) listing each attachment with its name, blob_id, type, size, and readability; this is always present when the note has attachments. To read a text attachment\'s content, call read with type "attachment" and id set to the attachment\'s blob_id. For an image attachment, the same call shows you the image as a picture in the next message, this once (the result has is_image: true). Reading a clip (a note whose noteType is \'clip\') returns its FULL captured payload as the content, paged like any other read, not the short excerpt the extension UI shows, so one read is all you need; the exception is a clip whose payload is an image, where the content is a short excerpt and the response notice gives the blob_id to read with type "attachment" to see it.',
         parameters: {
           type: 'object',
           properties: {
-            type: { type: 'string', enum: ['note', 'chat', 'task', 'question', 'attachment'], description: 'The data type to read. Use "attachment" to read a file attachment by its blob id (passed as id): text attachments return their content as lines, image attachments return a vision-model description. The blob_id is shown in the attachments field of a note read.' },
+            type: { type: 'string', enum: ['note', 'chat', 'task', 'question', 'attachment'], description: 'The data type to read. Use "attachment" to read a file attachment by its blob id (passed as id): text attachments return their content as lines, image attachments are shown to you as a picture. The blob_id is shown in the attachments field of a note read.' },
             id: { type: 'integer', description: 'The integer ID of the item to read. For type "attachment" this is the attachment blob id (shown as blob_id in a note read), NOT the note id.' },
             offset: { type: 'integer', description: '1-indexed line number to start reading from. Defaults to 1. Must be 1 or greater and must not exceed the item\'s total_lines; the call fails with an error if either condition is violated. Check total_lines from a prior read or list result before paginating.' },
-            limit: { type: 'integer', description: 'Maximum number of lines to return. Defaults to 200 when omitted; pass a larger value to read more. When the default truncates the result, the response includes has_more: true; use offset to page forward.' },
-            prompt: { type: 'string', description: 'Image attachments only: what to look for (e.g. "What is the total on this receipt?"), answered instead of a full description.' },
-            purpose: { type: 'string', description: 'Image attachments only. ' + PURPOSE_PARAM_DESCRIPTION_FOR_TOOLS }
+            limit: { type: 'integer', description: 'Maximum number of lines to return. Defaults to 200 when omitted; pass a larger value to read more. When the default truncates the result, the response includes has_more: true; use offset to page forward.' }
           },
           required: ['type', 'id']
         }
@@ -147,13 +145,10 @@
       type: 'function',
       function: {
         name: 'take_screenshot',
-        description: 'Capture the currently visible portion of the active page and return a vision model description of what is on screen. The extension\'s own panel UI is hidden during capture so it never appears in the screenshot. This is a discretionary visual-inspection fallback, NOT a default way to read the page: the page tools (page_observe to list interactive controls, page_read to read text) are far cheaper and must remain your first resort for page content. Use take_screenshot only when those tools have given confusing or insufficient signal, or when the issue is inherently visual and not faithfully represented in the DOM. Concrete triggers: a page_act result that contradicts what page_observe reported; a suspected overlay, modal, or cookie banner covering the target (page_observe reports covered_by_overlay, but a screenshot shows what the overlay actually is and how to dismiss it); a custom widget such as a date picker, canvas chart, map, or slider whose rendered state the DOM does not expose; a visual layout or rendering glitch; or an error/validation state you cannot locate through page_observe or page_read. IMPORTANT: it only sees the current viewport, never off-screen or whole-page content, so scroll the relevant area into view first (page_act scroll, or page_observe with include_offscreen to find what to scroll to). Provide a focused prompt describing exactly what to look for to get a focused answer, and a purpose saying what you will do with it; omit both for a general description. Each call hides the panel, captures, and runs a vision model, so it is comparatively slow and costly: do not call it repeatedly or as a substitute for reading text. Returns { ok, content } where content is the vision model\'s text description, or { ok: false, error } when capture or analysis fails.',
+        description: 'Capture the currently visible portion of the active page and show it to you as a picture in the next message, this once. The extension\'s own panel UI is hidden during capture so it never appears in the screenshot. This is a discretionary visual-inspection fallback, NOT a default way to read the page: the page tools (page_observe to list interactive controls, page_read to read text) are far cheaper and must remain your first resort for page content. Use take_screenshot only when those tools have given confusing or insufficient signal, or when the issue is inherently visual and not faithfully represented in the DOM. Concrete triggers: a page_act result that contradicts what page_observe reported; a suspected overlay, modal, or cookie banner covering the target (page_observe reports covered_by_overlay, but a screenshot shows what the overlay actually is and how to dismiss it); a custom widget such as a date picker, canvas chart, map, or slider whose rendered state the DOM does not expose; a visual layout or rendering glitch; or an error/validation state you cannot locate through page_observe or page_read. IMPORTANT: it only sees the current viewport, never off-screen or whole-page content, so scroll the relevant area into view first (page_act scroll, or page_observe with include_offscreen to find what to scroll to). Each call hides the panel and sends you a picture, which costs more than reading text and counts toward the pictures a reply may look at, so do not call it repeatedly or as a substitute for reading text. Returns { ok, captured_at, width, height, pictures } with the picture in the next message, or { ok: false, error } when capture fails. When no more pictures can be shown in this reply, a vision model describes the screen instead and the result has content in place of the picture.',
         parameters: {
           type: 'object',
-          properties: {
-            prompt: { type: 'string', description: 'A specific question or instruction about what to look for in the screenshot (e.g. "Is an overlay covering the email input? What validation text appears under the Submit button?"). A focused prompt yields a focused answer. Omit for a general description of what is currently visible.' },
-            purpose: { type: 'string', description: PURPOSE_PARAM_DESCRIPTION_FOR_TOOLS }
-          }
+          properties: {}
         }
       }
     },
@@ -340,7 +335,7 @@
       type: 'function',
       function: {
         name: 'web_fetch',
-        description: 'Fetch a URL\'s content and returns either a summary or only the relevant answer to the provided prompt. Handles HTML pages, plain text, JSON, images (JPEG, PNG, GIF, WebP), and documents (PDF, DOCX, XLSX, XLS, ODS, PPTX). HTML pages are parsed into a flattened simplified representation with noise stripped. Images are analyzed by a vision model: provide a prompt to ask a specific question about the image, or omit for a detailed description. Documents are parsed to extracted text. For HTML, text, and documents a fast secondary model summarizes the content; when a prompt is provided it returns only the relevant answer, otherwise it returns a general summary. Give purpose as well, so the answer keeps what your next step needs. Exception: a JSON response, or a non-HTML response to a method other than GET, fetched without a prompt comes back as the raw body, up to 200,000 characters. Has a 15-second timeout. Supports GET, POST, PUT, PATCH, DELETE, and HEAD. Use body and headers for API calls. ENFORCEMENT: The runtime blocks any URL that does not appear in the conversation context (user messages or prior tool results); calls with unrecognized URLs are rejected with an error regardless of the advisory text below. Only call this tool if the URL was explicitly provided by the user or appeared in a tool result (including URLs returned by web_search). If a web_search result does not contain enough detail to answer the question, fetch one or more of the result URLs with this tool to get the full page content. If you are about to construct a URL from memory, stop and call web_search instead.',
+        description: 'Fetch a URL\'s content and returns either a summary or only the relevant answer to the provided prompt. Handles HTML pages, plain text, JSON, images (JPEG, PNG, GIF, WebP), and documents (PDF, DOCX, XLSX, XLS, ODS, PPTX). HTML pages are parsed into a flattened simplified representation with noise stripped. Images are shown to you as a picture in the next message, this once. Documents are parsed to extracted text. For HTML, text, and documents a fast secondary model summarizes the content; when a prompt is provided it returns only the relevant answer, otherwise it returns a general summary. Give purpose as well, so the answer keeps what your next step needs. Exception: a JSON response, or a non-HTML response to a method other than GET, fetched without a prompt comes back as the raw body, up to 200,000 characters. Has a 15-second timeout. Supports GET, POST, PUT, PATCH, DELETE, and HEAD. Use body and headers for API calls. ENFORCEMENT: The runtime blocks any URL that does not appear in the conversation context (user messages or prior tool results); calls with unrecognized URLs are rejected with an error regardless of the advisory text below. Only call this tool if the URL was explicitly provided by the user or appeared in a tool result (including URLs returned by web_search). If a web_search result does not contain enough detail to answer the question, fetch one or more of the result URLs with this tool to get the full page content. If you are about to construct a URL from memory, stop and call web_search instead.',
         parameters: {
           type: 'object',
           properties: {
@@ -804,9 +799,9 @@
   // protocol/constraint clause but drops worked examples and elaboration. Tools not listed here keep
   // their full description at every tier (their full text already reads as core).
   var TOOL_CORE_DESCRIPTIONS_FOR_TOOLS = {
-    take_screenshot: 'Capture the currently visible portion of the active page and return a vision model description of what is on screen. The extension\'s own panel UI is hidden during capture so it never appears in the screenshot. This is a discretionary visual-inspection fallback, NOT a default way to read the page: the page tools (page_observe to list interactive controls, page_read to read text) are far cheaper and must remain your first resort for page content. IMPORTANT: it only sees the current viewport, never off-screen or whole-page content, so scroll the relevant area into view first (page_act scroll, or page_observe with include_offscreen to find what to scroll to). Provide a focused prompt describing exactly what to look for to get a focused answer, and a purpose saying what you will do with it; omit both for a general description. Returns { ok, content } where content is the vision model\'s text description, or { ok: false, error } when capture or analysis fails.',
+    take_screenshot: 'Capture the currently visible portion of the active page and show it to you as a picture in the next message, this once. The extension\'s own panel UI is hidden during capture so it never appears in the screenshot. This is a discretionary visual-inspection fallback, NOT a default way to read the page: the page tools (page_observe to list interactive controls, page_read to read text) are far cheaper and must remain your first resort for page content. IMPORTANT: it only sees the current viewport, never off-screen or whole-page content, so scroll the relevant area into view first (page_act scroll, or page_observe with include_offscreen to find what to scroll to). Returns { ok, captured_at, width, height, pictures } with the picture in the next message, or { ok: false, error } when capture fails. When no more pictures can be shown in this reply, a vision model describes the screen instead and the result has content in place of the picture.',
     eval: 'Run JavaScript in a sandboxed engine (QuickJS, compiled to WebAssembly). Use this whenever in-context reasoning would be imprecise or unreliable (precise arithmetic, bulk data processing, date/time math, string/regex operations, JSON reshaping, encoding/decoding, sorting/ranking): it gives you exact, deterministic results. CONSTRAINTS: This is a pure ECMAScript engine, not a browser environment, so there is no DOM, no chrome APIs, no network (fetch, XHR, WebSocket), no storage (indexedDB, caches), no timers (setTimeout/setInterval), and no crypto. Standard JavaScript is fully available (Math, JSON, Date, RegExp, String/Array/Object/Number, Map/Set, BigInt, typed arrays, parseInt/parseFloat, encodeURIComponent/decodeURIComponent), plus base64 (atob/btoa) and UTF-8 TextEncoder/TextDecoder. Input data is passed via vars_from (exact prior tool results by result_ref message id), vars (inline values), and/or blob_ids (attachment contents). The model-facing return value must be JSON-serializable and under 200 KB; the combined vars + vars_from payload must be under 1 MB; the resolved blob_ids payload and any returned __document__ spec each get a separate 50 MB budget. The code must use an explicit return statement. ATTACHMENT INPUT: to process the contents of attachments already in the conversation, list their blob IDs in blob_ids. Each resolved attachment is injected as an element of a reserved blobs array variable (never also declare a vars or vars_from key named blobs); each entry is { id, name, kind, mimeType, size, text, dataUrl }. The text field holds the already-extracted text content; the sandbox has no document parsers, so for DOCX, XLSX, and PDF rely on the text field rather than dataUrl. An unresolved ID arrives as a { id, error } entry. DOCUMENT OUTPUT: to turn your computation into a downloadable file, return an object whose __document__ key holds a create_document-style spec. Read the guide for the file\'s format first (builtin-docx-pdf, builtin-xlsx-csv, or builtin-pptx): code that returns __document__ is not run until it is in the conversation, and the refusal carries it.',
-    web_fetch: 'Fetch a URL\'s content and returns either a summary or only the relevant answer to the provided prompt. Handles HTML pages, plain text, JSON, images (JPEG, PNG, GIF, WebP), and documents (PDF, DOCX, XLSX, XLS, ODS, PPTX). HTML pages are parsed into a flattened simplified representation with noise stripped. Images are analyzed by a vision model: provide a prompt to ask a specific question about the image, or omit for a detailed description. Documents are parsed to extracted text. For HTML, text, and documents a fast secondary model summarizes the content; when a prompt is provided it returns only the relevant answer, otherwise it returns a general summary. Give purpose as well, so the answer keeps what your next step needs. Exception: a JSON response, or a non-HTML response to a method other than GET, fetched without a prompt comes back as the raw body, up to 200,000 characters. Has a 15-second timeout. Supports GET, POST, PUT, PATCH, DELETE, and HEAD. Use body and headers for API calls. ENFORCEMENT: The runtime blocks any URL that does not appear in the conversation context (user messages or prior tool results); calls with unrecognized URLs are rejected with an error. Only call this tool if the URL was explicitly provided by the user or appeared in a tool result (including URLs returned by web_search). If you are about to construct a URL from memory, stop and call web_search instead.',
+    web_fetch: 'Fetch a URL\'s content and returns either a summary or only the relevant answer to the provided prompt. Handles HTML pages, plain text, JSON, images (JPEG, PNG, GIF, WebP), and documents (PDF, DOCX, XLSX, XLS, ODS, PPTX). HTML pages are parsed into a flattened simplified representation with noise stripped. Images are shown to you as a picture in the next message, this once. Documents are parsed to extracted text. For HTML, text, and documents a fast secondary model summarizes the content; when a prompt is provided it returns only the relevant answer, otherwise it returns a general summary. Give purpose as well, so the answer keeps what your next step needs. Exception: a JSON response, or a non-HTML response to a method other than GET, fetched without a prompt comes back as the raw body, up to 200,000 characters. Has a 15-second timeout. Supports GET, POST, PUT, PATCH, DELETE, and HEAD. Use body and headers for API calls. ENFORCEMENT: The runtime blocks any URL that does not appear in the conversation context (user messages or prior tool results); calls with unrecognized URLs are rejected with an error. Only call this tool if the URL was explicitly provided by the user or appeared in a tool result (including URLs returned by web_search). If you are about to construct a URL from memory, stop and call web_search instead.',
     web_search: 'Search the web for current information. Use this for news, recent events, real-time data, or any question where up-to-date information is needed. Use this whenever you need to look something up, even if you think you know the URL. Each call returns a grounded summary synthesized from the search plus a list of source results (title and url).',
     get_environment: 'Returns the current date, time, timezone, locale, and OS/platform of the user\'s device. Call this when you need accurate temporal context (e.g. "what time is it?", "what day is today?") or when platform-aware answers are needed. The system prompt includes the date at session start; use this tool to get the live value mid-conversation or to get time, timezone, locale, or OS details not included in the system prompt.'
   };
@@ -867,8 +862,75 @@
     return clonedForDescribed;
   }
 
+  // take_screenshot, an image web_fetch fetches, and an image attachment read with read are shown
+  // to a model that can see as a picture. For one that cannot, the vision model describes them, and
+  // these swaps turn each definition back into the one that says so and takes the prompt and
+  // purpose the description is shaped by. Each pair is [what a model with vision reads, what a model
+  // without reads]; a pair whose first text is missing at a cost tier changes nothing there, so
+  // tests/visionTools.test.js checks the described text at every tier.
+  var DESCRIBED_SWAPS_FOR_TOOLS = {
+    take_screenshot: {
+      description: [
+        ['and show it to you as a picture in the next message, this once.', 'and return a vision model description of what is on screen.'],
+        ['find what to scroll to). ', 'find what to scroll to). Provide a focused prompt describing exactly what to look for to get a focused answer, and a purpose saying what you will do with it; omit both for a general description. '],
+        ['Each call hides the panel and sends you a picture, which costs more than reading text and counts toward the pictures a reply may look at, so do not call it repeatedly or as a substitute for reading text.',
+          'Each call hides the panel, captures, and runs a vision model, so it is comparatively slow and costly: do not call it repeatedly or as a substitute for reading text.'],
+        ['Returns { ok, captured_at, width, height, pictures } with the picture in the next message, or { ok: false, error } when capture fails. When no more pictures can be shown in this reply, a vision model describes the screen instead and the result has content in place of the picture.',
+          'Returns { ok, content } where content is the vision model\'s text description, or { ok: false, error } when capture or analysis fails.']
+      ],
+      addProperties: {
+        prompt: { type: 'string', description: 'A specific question or instruction about what to look for in the screenshot (e.g. "Is an overlay covering the email input? What validation text appears under the Submit button?"). A focused prompt yields a focused answer. Omit for a general description of what is currently visible.' },
+        purpose: { type: 'string', description: PURPOSE_PARAM_DESCRIPTION_FOR_TOOLS }
+      }
+    },
+    web_fetch: {
+      description: [
+        ['Images are shown to you as a picture in the next message, this once.', 'Images are analyzed by a vision model: provide a prompt to ask a specific question about the image, or omit for a detailed description.']
+      ]
+    },
+    read: {
+      description: [
+        ['For an image attachment, the same call shows you the image as a picture in the next message, this once (the result has is_image: true).',
+          'For an image attachment, the same call returns a vision-model description in a description field (with is_image: true); pass prompt to ask about something specific in the image and purpose to say what the answer is for. If no API key is set or the analysis is unavailable, it falls back to image metadata with an explanatory note.'],
+        ['the response notice gives the blob_id to read with type "attachment" to see it.', 'the response notice gives the blob_id to read with type "attachment" for a vision description.']
+      ],
+      propertyDescriptions: {
+        type: [['image attachments are shown to you as a picture.', 'image attachments return a vision-model description.']]
+      },
+      addProperties: {
+        prompt: { type: 'string', description: 'Image attachments only: what to look for (e.g. "What is the total on this receipt?"), answered instead of a full description.' },
+        purpose: { type: 'string', description: 'Image attachments only. ' + PURPOSE_PARAM_DESCRIPTION_FOR_TOOLS }
+      }
+    }
+  };
+
+  function swapTextsForTools(textForSwap, pairsForSwap) {
+    var outForSwap = String(textForSwap || '');
+    (pairsForSwap || []).forEach(function (pairForSwap) {
+      outForSwap = outForSwap.split(pairForSwap[0]).join(pairForSwap[1]);
+    });
+    return outForSwap;
+  }
+
+  function describedDefForTools(defForDescribed) {
+    var swapsForDescribed = DESCRIBED_SWAPS_FOR_TOOLS[defForDescribed.function.name];
+    var clonedForDescribed = cloneToolDefForTools(defForDescribed);
+    clonedForDescribed.function.description = swapTextsForTools(clonedForDescribed.function.description, swapsForDescribed.description);
+    var propertiesForDescribed = clonedForDescribed.function.parameters.properties;
+    Object.keys(swapsForDescribed.propertyDescriptions || {}).forEach(function (keyForSwap) {
+      if (propertiesForDescribed[keyForSwap]) {
+        propertiesForDescribed[keyForSwap].description = swapTextsForTools(propertiesForDescribed[keyForSwap].description, swapsForDescribed.propertyDescriptions[keyForSwap]);
+      }
+    });
+    Object.keys(swapsForDescribed.addProperties || {}).forEach(function (keyForAdd) {
+      propertiesForDescribed[keyForAdd] = Object.assign({}, swapsForDescribed.addProperties[keyForAdd]);
+    });
+    return clonedForDescribed;
+  }
+
   // Forward-looking resolver. costCategory trims descriptions, and vision: false (a chat model
-  // known to take no images) drops the tools that only return pictures. agentProfile is accepted so
+  // known to take no images) drops the tools that only return pictures and gives the ones that
+  // show a picture their described version. agentProfile is accepted so
   // sub-agents can later request a tool subset, at which point unionRequiredCore would guarantee
   // mandatory tools survive any subsetting.
   function resolveAgentConfigForTools(optionsForResolve) {
@@ -880,7 +942,8 @@
         return !VISION_ONLY_TOOL_NAMES_FOR_TOOLS[nameForVision];
       }).map(function (defForVision) {
         var nameForVision = defForVision && defForVision.function ? defForVision.function.name : '';
-        return nameForVision === 'page_view' ? pageViewDescribedDefForTools(defForVision) : defForVision;
+        if (nameForVision === 'page_view') return pageViewDescribedDefForTools(defForVision);
+        return DESCRIBED_SWAPS_FOR_TOOLS[nameForVision] ? describedDefForTools(defForVision) : defForVision;
       });
     }
     return { toolDefs: toolDefsForResolve, systemPromptExtras: {} };
