@@ -24,6 +24,8 @@
   <script src="../shared/toolRegistry.js"></script>
   <script src="../shared/storage.js"></script>
   <script src="../shared/secondaryModels.js"></script>
+  <script src="../shared/siteNotes.js"></script>
+  <script src="../shared/debugScreenshots.js"></script>
   <script src="../shared/panelDataRepo.js"></script>
   <script src="../lib/jszip.min.js"></script>
   <script src="../agent/apiLogger.js"></script>
@@ -42,6 +44,9 @@
        page's items with the same file, so it is in the manifest and tabMessaging.js lists too. -->
   <script src="../agent/fileViewRules.js"></script>
   <script src="../agent/pageViewRules.js"></script>
+  <!-- page_act and page_observe looks: when the loop shows the screen with refs drawn on it, and
+       where each tag goes. Read by agentRun.js and fileViewRender.js only, so it is in no other list. -->
+  <script src="../agent/pageLookRules.js"></script>
   <script src="fileViewRender.js"></script>
 
   <script src="../agent/tools.js"></script>
@@ -60,6 +65,9 @@
   <script src="../agent/compactor.js"></script>
   <script src="../agent/pageMutatorBatchGate.js"></script>
   <script src="../agent/researchMode.js"></script>
+  <!-- Site notes: which page_act outcomes are recorded and how a note reads. The worker loads it too,
+       for the store; the content scripts do not. -->
+  <script src="../agent/siteNotesRules.js"></script>
   <script src="../agent/hooks/registry.js"></script>
   <script src="../agent/hooks/builtin/memoryClaimGuard.js"></script>
   <script src="../agent/hooks/builtin/imageGenerationCap.js"></script>

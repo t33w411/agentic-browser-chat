@@ -17878,6 +17878,13 @@
           `</div>`;
       }
 
+      // The run's kept screenshots, near the top because they are what a user opening this record
+      // with the setting on came for. Filled in after render by fillLogShotsForPanelRuntime; it
+      // stays hidden when the run has none.
+      if (isChatLogDetailForPanelRuntime && typeof log.runId === 'string' && log.runId) {
+        html += '<div class="log-shots-wrap hidden" id="log-detail-shots"></div>';
+      }
+
       // Chat with turns: tools live under each turn. Otherwise keep the flat tool list.
       if (!hasChatTurnsForPanelRuntime && log.toolCalls && log.toolCalls.length > 0) {
         html += `<div class="log-detail-section-title">Tool Calls (${log.toolCalls.length})</div>` +
@@ -18085,8 +18092,154 @@
         log = Object.assign({}, log, { turns: apiLogTurnsForDetail.expandTurns(log.turns) });
       }
       activeLogDetailForPanelRuntime = log;
+      activeLogShotsForPanelRuntime = null;
       body.innerHTML = renderLogDetailForPanelRuntime(log);
       overlay.classList.remove('hidden');
+      fillLogShotsForPanelRuntime(log, requestForDetail);
+    }
+
+    // ---- Kept screenshots in a chat log (background/debugScreenshotsImpl.js) ----
+
+    // The open record's screenshots as listed, without their pictures: { runId, shots }. Kept so
+    // switching back from the JSON view does not read the store again. Cleared when the detail closes.
+    let activeLogShotsForPanelRuntime = null;
+    const logShotsInFlightForPanelRuntime = new Set();
+
+    function logShotRowHtmlForPanelRuntime(shotForRow) {
+      const idForRow = Number(shotForRow.id) || 0;
+      const stepForRow = Number(shotForRow.step) || 0;
+      const toolForRow = String(shotForRow.toolName || 'screenshot');
+      const titleForRow = (stepForRow ? 'Turn ' + stepForRow + ' · ' : '') + toolForRow + (shotForRow.origin === 'look' ? ', numbered boxes' : '');
+      const metaPartsForRow = [];
+      const capturedForRow = Date.parse(shotForRow.capturedAt || '');
+      if (Number.isFinite(capturedForRow)) {
+        metaPartsForRow.push(new Date(capturedForRow).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+      }
+      if (Number(shotForRow.width) > 0 && Number(shotForRow.height) > 0) metaPartsForRow.push(shotForRow.width + ' × ' + shotForRow.height);
+      if (Number(shotForRow.bytes) > 0) metaPartsForRow.push(formatBytesForPanelRuntime(shotForRow.bytes));
+      return '<li class="log-shot" data-shot-id="' + idForRow + '">' +
+        '<div class="log-shot-head">' +
+          '<div class="log-shot-text">' +
+            '<span class="log-shot-title" title="' + escapeHtmlForPanelRuntime(String(shotForRow.label || titleForRow)) + '">' + escapeHtmlForPanelRuntime(titleForRow) + '</span>' +
+            '<span class="log-shot-meta">' + escapeHtmlForPanelRuntime(metaPartsForRow.join(' · ')) + '</span>' +
+          '</div>' +
+          '<div class="log-shot-actions">' +
+            '<button type="button" class="btn-ghost btn-sm" data-action="log-shot-toggle" data-shot-id="' + idForRow + '" aria-expanded="false">Show</button>' +
+            '<button type="button" class="btn-ghost btn-sm" data-action="log-shot-download" data-shot-id="' + idForRow + '">Download</button>' +
+          '</div>' +
+        '</div>' +
+      '</li>';
+    }
+
+    function paintLogShotsForPanelRuntime(shotsForPaint) {
+      const wrapForPaint = root.getElementById('log-detail-shots');
+      if (!wrapForPaint) return;
+      if (!Array.isArray(shotsForPaint) || shotsForPaint.length === 0) {
+        wrapForPaint.innerHTML = '';
+        wrapForPaint.classList.add('hidden');
+        return;
+      }
+      wrapForPaint.innerHTML = '<div class="log-detail-section-title">Screenshots (' + shotsForPaint.length + ')</div>' +
+        '<ul class="log-shots-list">' + shotsForPaint.map(logShotRowHtmlForPanelRuntime).join('') + '</ul>';
+      wrapForPaint.classList.remove('hidden');
+    }
+
+    // Lists the run's screenshots into the placeholder the formatted view rendered. requestForFill is
+    // the detail request that rendered it, so a later click's record is never painted with these.
+    async function fillLogShotsForPanelRuntime(logForFill, requestForFill) {
+      if (!logForFill || typeof logForFill.runId !== 'string' || !logForFill.runId) return;
+      if (activeLogShotsForPanelRuntime && activeLogShotsForPanelRuntime.runId === logForFill.runId) {
+        paintLogShotsForPanelRuntime(activeLogShotsForPanelRuntime.shots);
+        return;
+      }
+      const storeForFill = (globalThis.ABChatShared || {}).debugScreenshots;
+      if (!storeForFill || typeof storeForFill.listForRun !== 'function') return;
+      let shotsForFill = [];
+      try {
+        shotsForFill = await storeForFill.listForRun(logForFill.runId);
+      } catch (eListShots) {
+        shotsForFill = [];
+      }
+      if (requestForFill !== logDetailRequestSeqForPanelRuntime || activeLogDetailForPanelRuntime !== logForFill) return;
+      activeLogShotsForPanelRuntime = { runId: logForFill.runId, shots: Array.isArray(shotsForFill) ? shotsForFill : [] };
+      // The JSON view has no placeholder; switching back paints from the cache above.
+      paintLogShotsForPanelRuntime(activeLogShotsForPanelRuntime.shots);
+    }
+
+    function logShotNoteForPanelRuntime(rowForNote, textForNote) {
+      let noteForShot = rowForNote.querySelector('.log-shot-note');
+      if (!noteForShot) {
+        noteForShot = document.createElement('div');
+        noteForShot.className = 'log-shot-note';
+        rowForNote.appendChild(noteForShot);
+      }
+      noteForShot.textContent = textForNote;
+    }
+
+    // Shows the picture under its row, read from the store only now, or hides it again.
+    async function toggleLogShotForPanelRuntime(buttonForToggle) {
+      const rowForToggle = buttonForToggle ? buttonForToggle.closest('.log-shot') : null;
+      const idForToggle = Number(buttonForToggle && buttonForToggle.dataset.shotId);
+      if (!rowForToggle || !Number.isSafeInteger(idForToggle) || idForToggle <= 0) return;
+      const shownForToggle = rowForToggle.querySelector('.log-shot-img');
+      if (shownForToggle) {
+        shownForToggle.remove();
+        buttonForToggle.textContent = 'Show';
+        buttonForToggle.setAttribute('aria-expanded', 'false');
+        return;
+      }
+      const storeForToggle = (globalThis.ABChatShared || {}).debugScreenshots;
+      if (!storeForToggle || logShotsInFlightForPanelRuntime.has(idForToggle)) return;
+      logShotsInFlightForPanelRuntime.add(idForToggle);
+      let recordForToggle = null;
+      try {
+        recordForToggle = await storeForToggle.get(idForToggle);
+      } catch (eGetShot) {
+        recordForToggle = undefined;
+      } finally {
+        logShotsInFlightForPanelRuntime.delete(idForToggle);
+      }
+      if (!rowForToggle.isConnected) return;
+      if (!recordForToggle || typeof recordForToggle.dataUrl !== 'string' || recordForToggle.dataUrl.indexOf('data:image/') !== 0) {
+        logShotNoteForPanelRuntime(rowForToggle, recordForToggle === undefined ? 'The screenshot could not be read. Try again.' : 'This screenshot is no longer kept.');
+        return;
+      }
+      const noteForToggle = rowForToggle.querySelector('.log-shot-note');
+      if (noteForToggle) noteForToggle.remove();
+      const imgForToggle = document.createElement('img');
+      imgForToggle.className = 'log-shot-img';
+      imgForToggle.alt = String(recordForToggle.label || 'Screenshot');
+      imgForToggle.src = recordForToggle.dataUrl;
+      rowForToggle.appendChild(imgForToggle);
+      buttonForToggle.textContent = 'Hide';
+      buttonForToggle.setAttribute('aria-expanded', 'true');
+    }
+
+    // Downloads the picture through a link made for the purpose, as generated files are downloaded.
+    async function downloadLogShotForPanelRuntime(buttonForDownload) {
+      const rowForDownload = buttonForDownload ? buttonForDownload.closest('.log-shot') : null;
+      const idForDownload = Number(buttonForDownload && buttonForDownload.dataset.shotId);
+      if (!rowForDownload || !Number.isSafeInteger(idForDownload) || idForDownload <= 0) return;
+      const storeForDownload = (globalThis.ABChatShared || {}).debugScreenshots;
+      if (!storeForDownload) return;
+      let recordForDownload = null;
+      try {
+        recordForDownload = await storeForDownload.get(idForDownload);
+      } catch (eGetShotDownload) {
+        recordForDownload = undefined;
+      }
+      if (!recordForDownload || typeof recordForDownload.dataUrl !== 'string' || recordForDownload.dataUrl.indexOf('data:image/') !== 0) {
+        if (rowForDownload.isConnected) logShotNoteForPanelRuntime(rowForDownload, recordForDownload === undefined ? 'The screenshot could not be read. Try again.' : 'This screenshot is no longer kept.');
+        return;
+      }
+      const anchorForShot = document.createElement('a');
+      anchorForShot.href = recordForDownload.dataUrl;
+      anchorForShot.download = String(recordForDownload.fileName || 'abchat-screenshot.jpg');
+      anchorForShot.rel = 'noopener noreferrer';
+      anchorForShot.style.display = 'none';
+      root.appendChild(anchorForShot);
+      anchorForShot.click();
+      anchorForShot.remove();
     }
 
     function closeLogDetailForPanelRuntime() {
@@ -18094,6 +18247,7 @@
       closeContentSearchForPanelRuntime(overlay);
       if (overlay) overlay.classList.add('hidden');
       activeLogDetailForPanelRuntime = null;
+      activeLogShotsForPanelRuntime = null;
       activeLogViewRawForPanelRuntime = false;
       activeLogViewWrapForPanelRuntime = false;
       const btnForClose = root.getElementById('log-view-toggle-btn');
@@ -18216,6 +18370,7 @@
         btn.textContent = 'JSON';
         btn.classList.remove('log-view-raw');
         if (wrapBtnForToggle) wrapBtnForToggle.classList.add('hidden');
+        fillLogShotsForPanelRuntime(activeLogDetailForPanelRuntime, logDetailRequestSeqForPanelRuntime);
       }
     }
 
@@ -18271,7 +18426,7 @@
       if (apiSelectedLogIdsForPanelRuntime.size === 0) return;
       const listElForSel = root.getElementById('logs-list-container');
       if (!listElForSel) return;
-      showConfirmPromptForPanelRuntime(listElForSel, 'Delete ' + apiSelectedLogIdsForPanelRuntime.size + ' selected log(s)? This cannot be undone.', 'Delete', function () {
+      showConfirmPromptForPanelRuntime(listElForSel, 'Delete ' + apiSelectedLogIdsForPanelRuntime.size + ' selected log(s)? Their kept screenshots go with them. This cannot be undone.', 'Delete', function () {
         deleteSelectedApiLogsForPanelRuntime();
       });
     }
@@ -18280,7 +18435,15 @@
       const apiLogger = (globalThis.ABChatContent || {}).apiLogger;
       if (!apiLogger || apiSelectedLogIdsForPanelRuntime.size === 0) return;
       const idsForSel = Array.from(apiSelectedLogIdsForPanelRuntime);
+      // A run's kept screenshots are reached only from its log record, so they go with it.
+      const runIdsForSel = apiLogsCacheForPanelRuntime
+        .filter(function (logForRunId) { return apiSelectedLogIdsForPanelRuntime.has(logForRunId.id) && typeof logForRunId.runId === 'string' && logForRunId.runId; })
+        .map(function (logForRunId) { return logForRunId.runId; });
       await apiLogger.deleteLogs(idsForSel);
+      const shotStoreForSel = (globalThis.ABChatShared || {}).debugScreenshots;
+      if (shotStoreForSel && runIdsForSel.length) {
+        try { await shotStoreForSel.deleteRuns(runIdsForSel); } catch (eDeleteShotsForSel) { /* Delete all in settings still reaches them */ }
+      }
       apiSelectedLogIdsForPanelRuntime.clear();
       const totalAfterForSel = await apiLogger.getLogCount();
       const totalPagesAfterForSel = Math.ceil(totalAfterForSel / API_LOGS_PAGE_SIZE_FOR_PANEL_RUNTIME);
@@ -18293,7 +18456,7 @@
     function confirmClearApiLogsForPanelRuntime() {
       const listElForConfirm = root.getElementById('logs-list-container');
       if (!listElForConfirm) return;
-      showConfirmPromptForPanelRuntime(listElForConfirm, 'Clear all API logs? This cannot be undone.', 'Clear all', function () {
+      showConfirmPromptForPanelRuntime(listElForConfirm, 'Clear all API logs? Kept screenshots go with them. This cannot be undone.', 'Clear all', function () {
         clearApiLogsForPanelRuntime();
       });
     }
@@ -18302,6 +18465,10 @@
       const apiLogger = (globalThis.ABChatContent || {}).apiLogger;
       if (!apiLogger) return;
       await apiLogger.clearLogs();
+      const shotStoreForClear = (globalThis.ABChatShared || {}).debugScreenshots;
+      if (shotStoreForClear) {
+        try { await shotStoreForClear.clearAll(); } catch (eClearShotsWithLogs) { /* Delete all in settings still reaches them */ }
+      }
       apiLogsPageForPanelRuntime = 0;
       apiLogsCacheForPanelRuntime = [];
       await loadApiLogsViewForPanelRuntime();
@@ -19438,13 +19605,18 @@
       // Read at send time, so a change made in another tab a moment ago applies. A failed read gives
       // the defaults, which keep the hour-long cache on.
       let longPromptCacheOffscreen = true;
+      let learnSiteNotesOffscreen = true;
+      // Kept screenshots are off unless the setting says otherwise, a failed read included.
+      let keepScreenshotsOffscreen = false;
       try {
         const storageManagerForLongCacheOffscreen = (globalThis.ABChatShared || {}).storageManager;
         if (storageManagerForLongCacheOffscreen) {
           const settingsForLongCacheOffscreen = await storageManagerForLongCacheOffscreen.getSettings();
           longPromptCacheOffscreen = !settingsForLongCacheOffscreen || settingsForLongCacheOffscreen.longPromptCache !== false;
+          learnSiteNotesOffscreen = !settingsForLongCacheOffscreen || settingsForLongCacheOffscreen.learnSiteNotes !== false;
+          keepScreenshotsOffscreen = !!settingsForLongCacheOffscreen && settingsForLongCacheOffscreen.keepDebugScreenshots === true;
         }
-      } catch (eLongCacheOffscreen) { longPromptCacheOffscreen = true; }
+      } catch (eLongCacheOffscreen) { longPromptCacheOffscreen = true; learnSiteNotesOffscreen = true; keepScreenshotsOffscreen = false; }
 
       offscreenInitiatedChatsForPanelRuntime.add(chatId);
       setSendingUIStateForPanelRuntime();
@@ -19462,6 +19634,8 @@
             visionModel: secondaryModelsForOffscreen.vision,
             automationEnabled: automationEnabledOffscreen,
             longPromptCache: longPromptCacheOffscreen,
+            learnSiteNotes: learnSiteNotesOffscreen,
+            keepScreenshots: keepScreenshotsOffscreen,
             reasoningEffort: reasoningEffortForOffscreen,
             aboutUser: getEffectiveProfileTextForPanelRuntime('aboutUser'),
             agentRules: getEffectiveProfileTextForPanelRuntime('agentRules'),
@@ -19861,6 +20035,10 @@
       if (pageContextToggleForBehaviour) pageContextToggleForBehaviour.checked = sendPageContextEnabledForPanelRuntime;
       const longPromptCacheToggleForBehaviour = root.getElementById('settings-long-prompt-cache-toggle');
       if (longPromptCacheToggleForBehaviour) longPromptCacheToggleForBehaviour.checked = settingsForBehaviour.longPromptCache !== false;
+      const siteNotesToggleForBehaviour = root.getElementById('settings-site-notes-toggle');
+      if (siteNotesToggleForBehaviour) siteNotesToggleForBehaviour.checked = settingsForBehaviour.learnSiteNotes !== false;
+      const keptShotsToggleForBehaviour = root.getElementById('settings-kept-shots-toggle');
+      if (keptShotsToggleForBehaviour) keptShotsToggleForBehaviour.checked = settingsForBehaviour.keepDebugScreenshots === true;
       ttsEngineForPanelRuntime = settingsForBehaviour.ttsEngine === 'openrouter' ? 'openrouter' : 'browser';
       const ttsEngineSelectForBehaviour = root.getElementById('settings-tts-engine-select');
       if (ttsEngineSelectForBehaviour) ttsEngineSelectForBehaviour.value = ttsEngineForPanelRuntime;
@@ -19983,6 +20161,165 @@
       const storageManagerForLongCache = (globalThis.ABChatShared || {}).storageManager;
       if (!storageManagerForLongCache) return;
       await storageManagerForLongCache.saveSettings({ longPromptCache: Boolean(checked) });
+    }
+
+    async function saveSiteNotesSettingForPanelRuntime(checked) {
+      const storageManagerForSiteNotes = (globalThis.ABChatShared || {}).storageManager;
+      if (!storageManagerForSiteNotes) return;
+      await storageManagerForSiteNotes.saveSettings({ learnSiteNotes: Boolean(checked) });
+    }
+
+    // The settings list of sites with notes (background/siteNotesImpl.js), newest first, a page of
+    // SITE_NOTES_PAGE_SIZE at a time. reset starts again from the top; otherwise the next page is
+    // added below. The list is data, not a setting, so it is re-read when settings opens and after
+    // a delete here rather than kept in step across tabs.
+    const SITE_NOTES_PAGE_SIZE_FOR_PANEL_RUNTIME = 20;
+    let siteNotesShownForPanelRuntime = 0;
+    let siteNotesLoadTokenForPanelRuntime = 0;
+
+    function siteNotesAgeTextForPanelRuntime(isoForAge) {
+      const thenForAge = Date.parse(isoForAge || '');
+      if (!Number.isFinite(thenForAge)) return '';
+      const daysForAge = Math.floor((Date.now() - thenForAge) / 86400000);
+      if (daysForAge <= 0) return 'today';
+      if (daysForAge === 1) return 'yesterday';
+      return daysForAge + ' days ago';
+    }
+
+    function siteNotesRowForPanelRuntime(siteForRow) {
+      const rowForSite = document.createElement('li');
+      rowForSite.className = 'stg-site-note';
+      const textForSite = document.createElement('div');
+      textForSite.className = 'stg-site-note-text';
+      const originForSite = document.createElement('span');
+      originForSite.className = 'stg-site-note-origin';
+      originForSite.textContent = String(siteForRow.origin || '').replace(/^https?:\/\//, '');
+      originForSite.title = String(siteForRow.origin || '');
+      const metaForSite = document.createElement('span');
+      metaForSite.className = 'stg-site-note-meta';
+      const stepsForSite = Number(siteForRow.steps) || 0;
+      const ageForSite = siteNotesAgeTextForPanelRuntime(siteForRow.updatedAt);
+      metaForSite.textContent = stepsForSite + ' step' + (stepsForSite === 1 ? '' : 's') + (ageForSite ? ', updated ' + ageForSite : '');
+      textForSite.appendChild(originForSite);
+      textForSite.appendChild(metaForSite);
+      const deleteForSite = document.createElement('button');
+      deleteForSite.className = 'btn-ghost btn-sm';
+      deleteForSite.type = 'button';
+      deleteForSite.textContent = 'Delete';
+      deleteForSite.dataset.action = 'delete-site-notes';
+      deleteForSite.dataset.siteOrigin = String(siteForRow.origin || '');
+      deleteForSite.setAttribute('aria-label', 'Delete notes for ' + originForSite.textContent);
+      rowForSite.appendChild(textForSite);
+      rowForSite.appendChild(deleteForSite);
+      return rowForSite;
+    }
+
+    async function loadSiteNotesListForPanelRuntime(resetForList) {
+      const listForSites = root.getElementById('settings-site-notes-list');
+      const summaryForSites = root.getElementById('settings-site-notes-summary');
+      const moreForSites = root.getElementById('settings-site-notes-more-btn');
+      const clearForSites = root.getElementById('settings-site-notes-clear-btn');
+      const storeForSites = (globalThis.ABChatShared || {}).siteNotes;
+      if (!listForSites || !summaryForSites || !storeForSites) return;
+      const tokenForSites = ++siteNotesLoadTokenForPanelRuntime;
+      const offsetForSites = resetForList ? 0 : siteNotesShownForPanelRuntime;
+      let pageForSites = null;
+      try {
+        pageForSites = await storeForSites.listSites(SITE_NOTES_PAGE_SIZE_FOR_PANEL_RUNTIME, offsetForSites);
+      } catch (eListSites) {
+        pageForSites = null;
+      }
+      // A newer load started while this one waited; it owns the list.
+      if (tokenForSites !== siteNotesLoadTokenForPanelRuntime) return;
+      if (!pageForSites || !Array.isArray(pageForSites.sites)) {
+        if (resetForList) {
+          listForSites.textContent = '';
+          siteNotesShownForPanelRuntime = 0;
+        }
+        summaryForSites.textContent = 'Site notes could not be read.';
+        return;
+      }
+      if (resetForList) {
+        listForSites.textContent = '';
+        siteNotesShownForPanelRuntime = 0;
+      }
+      pageForSites.sites.forEach(function (siteForList) {
+        listForSites.appendChild(siteNotesRowForPanelRuntime(siteForList));
+      });
+      siteNotesShownForPanelRuntime += pageForSites.sites.length;
+      const totalForSites = Number(pageForSites.total) || 0;
+      summaryForSites.textContent = totalForSites
+        ? 'Notes on ' + totalForSites + ' site' + (totalForSites === 1 ? '' : 's')
+        : 'No sites noted yet';
+      if (clearForSites) clearForSites.classList.toggle('hidden', !totalForSites);
+      if (moreForSites) moreForSites.classList.toggle('hidden', siteNotesShownForPanelRuntime >= totalForSites);
+    }
+
+    async function deleteSiteNotesForPanelRuntime(originForDelete) {
+      const storeForDelete = (globalThis.ABChatShared || {}).siteNotes;
+      if (!storeForDelete || !originForDelete) return;
+      try { await storeForDelete.deleteSite(originForDelete); } catch (eDeleteSiteNotes) { /* the reload below shows what is left */ }
+      await loadSiteNotesListForPanelRuntime(true);
+    }
+
+    function confirmClearSiteNotesForPanelRuntime() {
+      const rowForConfirm = root.getElementById('settings-site-notes-row');
+      if (!rowForConfirm) return;
+      showConfirmPromptForPanelRuntime(rowForConfirm, 'Delete the notes for every site? This cannot be undone.', 'Delete all', async function () {
+        const storeForClear = (globalThis.ABChatShared || {}).siteNotes;
+        if (storeForClear) {
+          try { await storeForClear.clearAll(); } catch (eClearSiteNotes) { /* the reload below shows what is left */ }
+        }
+        await loadSiteNotesListForPanelRuntime(true);
+      });
+    }
+
+    // "Keep screenshots for debugging". The setting rides in abchatSettings, so its toggle is painted
+    // by loadBehaviourSettingsForPanelRuntime and repainted across tabs with the other synced fields.
+    // The summary is data, not a setting: it is re-read when settings opens and after Delete all.
+    async function saveKeepScreenshotsSettingForPanelRuntime(checked) {
+      const storageManagerForKeptShots = (globalThis.ABChatShared || {}).storageManager;
+      if (!storageManagerForKeptShots) return;
+      await storageManagerForKeptShots.saveSettings({ keepDebugScreenshots: Boolean(checked) });
+    }
+
+    let keptShotsSummaryTokenForPanelRuntime = 0;
+
+    async function loadKeptScreenshotsSummaryForPanelRuntime() {
+      const summaryForKeptShots = root.getElementById('settings-kept-shots-summary');
+      const clearForKeptShots = root.getElementById('settings-kept-shots-clear-btn');
+      const storeForKeptShots = (globalThis.ABChatShared || {}).debugScreenshots;
+      if (!summaryForKeptShots || !storeForKeptShots) return;
+      const tokenForKeptShots = ++keptShotsSummaryTokenForPanelRuntime;
+      let statsForKeptShots = null;
+      try {
+        statsForKeptShots = await storeForKeptShots.stats();
+      } catch (eKeptShotsStats) {
+        statsForKeptShots = null;
+      }
+      // A newer read started while this one waited; it owns the line.
+      if (tokenForKeptShots !== keptShotsSummaryTokenForPanelRuntime) return;
+      if (!statsForKeptShots) {
+        summaryForKeptShots.textContent = 'Kept screenshots could not be read.';
+        return;
+      }
+      const countForKeptShots = Number(statsForKeptShots.count) || 0;
+      summaryForKeptShots.textContent = countForKeptShots
+        ? countForKeptShots + ' screenshot' + (countForKeptShots === 1 ? '' : 's') + ' kept, ' + formatBytesForPanelRuntime(statsForKeptShots.bytes)
+        : 'No screenshots kept';
+      if (clearForKeptShots) clearForKeptShots.classList.toggle('hidden', !countForKeptShots);
+    }
+
+    function confirmClearKeptScreenshotsForPanelRuntime() {
+      const rowForConfirm = root.getElementById('settings-kept-shots-row');
+      if (!rowForConfirm) return;
+      showConfirmPromptForPanelRuntime(rowForConfirm, 'Delete every kept screenshot? This cannot be undone.', 'Delete all', async function () {
+        const storeForClear = (globalThis.ABChatShared || {}).debugScreenshots;
+        if (storeForClear) {
+          try { await storeForClear.clearAll(); } catch (eClearKeptShots) { /* the reload below shows what is left */ }
+        }
+        await loadKeptScreenshotsSummaryForPanelRuntime();
+      });
     }
 
     async function saveAlertSoundForPanelRuntime(checked) {
@@ -20190,6 +20527,8 @@
       loadHeaderButtonIntoSettingsForPanelRuntime();
       loadDeleteChatsOlderThanSettingForPanelRuntime();
       loadClipRetentionSettingForPanelRuntime();
+      loadSiteNotesListForPanelRuntime(true);
+      loadKeptScreenshotsSummaryForPanelRuntime();
     }
 
     // Cross-tab sync for the abchatSettings-backed fields that had no listener: alert sound, reminder
@@ -23335,6 +23674,12 @@
             case 'export-pa-log-run':    exportPaLogRunForPanelRuntime(); break;
             case 'export-all-pa-logs':   exportAllPageActionLogsForPanelRuntime(); break;
             case 'clear-page-action-logs': confirmClearPageActionLogsForPanelRuntime(); break;
+            case 'clear-site-notes':        confirmClearSiteNotesForPanelRuntime(); break;
+            case 'delete-site-notes':       deleteSiteNotesForPanelRuntime(tgtForRuntime.dataset.siteOrigin || ''); break;
+            case 'more-site-notes':         loadSiteNotesListForPanelRuntime(false); break;
+            case 'clear-kept-screenshots':  confirmClearKeptScreenshotsForPanelRuntime(); break;
+            case 'log-shot-toggle':         toggleLogShotForPanelRuntime(tgtForRuntime); break;
+            case 'log-shot-download':       downloadLogShotForPanelRuntime(tgtForRuntime); break;
             case 'toggle-pa-log-select':    togglePaLogSelectForPanelRuntime(tgtForRuntime); break;
             case 'toggle-select-all-pa-logs': toggleSelectAllPaLogsForPanelRuntime(tgtForRuntime); break;
             case 'delete-selected-pa-logs': confirmDeleteSelectedPaLogsForPanelRuntime(); break;
@@ -23399,6 +23744,8 @@
             case 'save-alert-sound':               saveAlertSoundForPanelRuntime(tgtForRuntime.checked); break;
             case 'toggle-page-context':            savePageContextEnabledForPanelRuntime(tgtForRuntime.checked); break;
             case 'toggle-long-prompt-cache':       saveLongPromptCacheForPanelRuntime(tgtForRuntime.checked); break;
+            case 'toggle-site-notes':              saveSiteNotesSettingForPanelRuntime(tgtForRuntime.checked); break;
+            case 'toggle-keep-screenshots':        saveKeepScreenshotsSettingForPanelRuntime(tgtForRuntime.checked); break;
             case 'toggle-automation':              handleAutomationToggleForPanelRuntime(tgtForRuntime.checked); break;
             case 'toggle-pdf-print':               savePdfPrintModeForPanelRuntime(tgtForRuntime.checked); break;
             case 'save-reminder-lead-time':        saveReminderLeadTimeForPanelRuntime(tgtForRuntime.value); break;

@@ -42,7 +42,9 @@
   // them in the next request only and saves the result without them. A tool missing here has its
   // pictures dropped with no error; one that is here but should not be could put a page's bytes in
   // a request.
-  var VIEW_PICTURE_TOOL_NAMES_FOR_AGENT_RUN = { view_file: true, page_view: true, take_screenshot: true, web_fetch: true, read: true };
+  // page_act and page_observe return a picture only when the loop adds a look to their result
+  // (addPageLookForAgentRun), never from the tab.
+  var VIEW_PICTURE_TOOL_NAMES_FOR_AGENT_RUN = { view_file: true, page_view: true, take_screenshot: true, web_fetch: true, read: true, page_act: true, page_observe: true };
   var SOFT_ITERATION_CHECKPOINT_FOR_AGENT_RUN = 20;
   var ITERATION_EXTENSION_SIZE_FOR_AGENT_RUN = 20;
   // Hard ceilings per run, by the model's cost tier. They exist to stop a runaway loop, and a
@@ -462,6 +464,223 @@
     return -1;
   }
 
+  // ---- page_act and page_observe looks (agent/pageLookRules.js) ----
+
+  // Takes the tab's private _lookHint off the result in every case, decides whether to look, and when
+  // it does, asks the tab for the capture and the boxes of the refs the result listed, draws them
+  // (offscreen/fileViewRender.js), and puts the picture in _viewImages, which the round's result
+  // handling queues like any other picture. A picture is reserved before the tab is asked, as
+  // page_view does, so two calls in one response cannot both pass the limit; it is given back when
+  // nothing is shown. A look the model asked for that cannot be shown says why in the result's look
+  // field. One taken on its own that fails adds nothing.
+  async function addPageLookForAgentRun(nameForLook, argsForLook, resultForLook, contextForLook) {
+    var resultOutForLook = resultForLook;
+    if (resultOutForLook && typeof resultOutForLook === 'object' && '_lookHint' in resultOutForLook) {
+      resultOutForLook = Object.assign({}, resultOutForLook);
+      delete resultOutForLook._lookHint;
+    }
+    var agentNsForLook = getAgentNsForAgentRun();
+    var lookRulesForLook = agentNsForLook.pageLookRules;
+    if (!lookRulesForLook) return resultOutForLook;
+    var reasonForLook = lookRulesForLook.lookReason(nameForLook, argsForLook, resultForLook);
+    if (!reasonForLook) return resultOutForLook;
+    var askedForLook = reasonForLook === 'asked';
+    var ctxForLook = contextForLook || {};
+    var notShownForLook = function (whyForNotShown) {
+      if (!askedForLook) return resultOutForLook;
+      var copyForNotShown = Object.assign({}, resultOutForLook);
+      copyForNotShown.look = lookRulesForLook.notShownNote(whyForNotShown);
+      return copyForNotShown;
+    };
+    var fileRulesForLook = agentNsForLook.fileViewRules;
+    var renderForLook = (globalScopeForAgentRun.ABChatOffscreen || {}).fileViewRender;
+    var budgetForLook = ctxForLook.viewBudget;
+    if (ctxForLook.vision === false) return notShownForLook(lookRulesForLook.NOT_SHOWN.blind);
+    if (!fileRulesForLook || !renderForLook || typeof renderForLook.labelRefs !== 'function' || !budgetForLook) {
+      return notShownForLook('the look is not available in this run');
+    }
+    if (budgetForLook.refused) return notShownForLook(lookRulesForLook.NOT_SHOWN.refused);
+    var runStateForLook = runsForAgentRun.get(Number(ctxForLook.chatId)) || null;
+    if (!askedForLook && (!runStateForLook || (runStateForLook.autoLooksUsed || 0) >= lookRulesForLook.LIMITS.autoPerRun)) return resultOutForLook;
+    var stepForLook = ctxForLook.iteration != null ? ctxForLook.iteration : '';
+    if (fileRulesForLook.reserve(budgetForLook, { step: stepForLook, fileKey: '', images: 1 }).error) {
+      return notShownForLook(lookRulesForLook.NOT_SHOWN.budget);
+    }
+    var shownForLook = false;
+    try {
+      if (ctxForLook.signal && ctxForLook.signal.aborted) return resultOutForLook;
+      var lookArgsForLook = { refs: lookRulesForLook.lookRefs(resultForLook), maxObstacles: lookRulesForLook.LIMITS.maxObstacles };
+      // A look taken on its own after a page_act is about the control acted on, so it may be cropped
+      // to the area around it (pageLookRules.planPicture). One the model asked for shows the whole
+      // screen. A control the page drew again is found under acted.centered_on.
+      if (!askedForLook && nameForLook === 'page_act') {
+        var actedForLook = resultForLook && resultForLook.acted;
+        var focusRefForLook = actedForLook && Number.isInteger(actedForLook.centered_on) ? actedForLook.centered_on : Number(argsForLook && argsForLook.ref);
+        if (Number.isInteger(focusRefForLook) && focusRefForLook > 0) lookArgsForLook.focusRef = focusRefForLook;
+      }
+      var capturedForLook = await delegatePageToolForAgentRun('__page_look__', lookArgsForLook, ctxForLook.chatId);
+      if (!capturedForLook || capturedForLook.ok !== true || typeof capturedForLook.dataUrl !== 'string' || !capturedForLook.dataUrl) {
+        return notShownForLook(capturedForLook && capturedForLook.code === 'not-active'
+          ? lookRulesForLook.NOT_SHOWN.notActive
+          : String((capturedForLook && capturedForLook.error) || 'the screen could not be captured'));
+      }
+      if (ctxForLook.signal && ctxForLook.signal.aborted) return resultOutForLook;
+      var drawnForLook = await renderForLook.labelRefs(capturedForLook.dataUrl, capturedForLook.labels || [], capturedForLook.viewport || {}, {
+        focus: capturedForLook.focus || null,
+        obstacles: Array.isArray(capturedForLook.obstacles) ? capturedForLook.obstacles : []
+      });
+      if (!drawnForLook || typeof drawnForLook.dataUrl !== 'string' || !drawnForLook.dataUrl) return notShownForLook('the screen could not be drawn');
+      if (!askedForLook && runStateForLook) runStateForLook.autoLooksUsed = (runStateForLook.autoLooksUsed || 0) + 1;
+      var withLookForLook = Object.assign({}, resultOutForLook);
+      withLookForLook.look = lookRulesForLook.shownNote(reasonForLook, (drawnForLook.drawn || []).length, capturedForLook.moved, drawnForLook.cropped === true);
+      // Unique to its capture, so the context builder never collapses a page_observe look into an
+      // earlier one with the same controls.
+      withLookForLook.captured_at = new Date().toISOString();
+      withLookForLook.pictures = fileRulesForLook.PICTURE_STATES.pending;
+      var lookLabelForLook = lookRulesForLook.pictureLabel(nameForLook, argsForLook, drawnForLook.cropped === true);
+      withLookForLook._viewImages = [{ label: lookLabelForLook, dataUrl: drawnForLook.dataUrl, origin: 'look' }];
+      shownForLook = true;
+      keepScreenshotForAgentRun(ctxForLook, {
+        toolName: nameForLook, origin: 'look', label: lookLabelForLook, drawn: true,
+        dataUrl: drawnForLook.dataUrl, width: drawnForLook.width, height: drawnForLook.height
+      });
+      return withLookForLook;
+    } catch (errForLook) {
+      return notShownForLook('the screen could not be drawn');
+    } finally {
+      if (!shownForLook) fileRulesForLook.release(budgetForLook, stepForLook, 1);
+    }
+  }
+
+  // ---- Kept screenshots (agent/debugScreenshotsRules.js decides, background/debugScreenshotsImpl.js keeps) ----
+
+  // Sends one picture of the screen to the kept screenshot store, when the run started with "Keep
+  // screenshots for debugging" on. It is a copy for the user: the picture the model gets still goes
+  // only in _viewImages, and this copy never enters a saved message, a request or the API log. The
+  // record carries the run's id, which is also on the run's API log record, and the tool call's id
+  // and step, so the viewer can say which call took it.
+  //
+  // Fire and forget: it returns nothing, never throws and is never awaited, so a slow or failed
+  // write costs only the copy. A capture is scaled the way take_screenshot scales a picture for the
+  // model; a look (drawn: true) is already at that size and goes as it is.
+  function keepScreenshotForAgentRun(contextForKeep, pictureForKeep) {
+    var ctxForKeep = contextForKeep || {};
+    var pictureInForKeep = pictureForKeep || {};
+    var runStateForKeep = runsForAgentRun.get(Number(ctxForKeep.chatId)) || null;
+    if (!runStateForKeep || runStateForKeep.keepScreenshots !== true) return;
+    var storeForKeep = (globalScopeForAgentRun.ABChatShared || {}).debugScreenshots;
+    if (!storeForKeep || typeof storeForKeep.add !== 'function') return;
+    if (typeof pictureInForKeep.dataUrl !== 'string' || pictureInForKeep.dataUrl.indexOf('data:image/') !== 0) return;
+    var recordForKeep = {
+      runId: runStateForKeep.runId,
+      chatId: Number(ctxForKeep.chatId) || 0,
+      toolName: String(pictureInForKeep.toolName || ''),
+      toolCallId: String(ctxForKeep.toolCallId || ''),
+      step: Number(ctxForKeep.iteration) || 0,
+      origin: pictureInForKeep.origin,
+      label: String(pictureInForKeep.label || ''),
+      capturedAt: new Date().toISOString()
+    };
+    try {
+      Promise.resolve().then(function () {
+        if (pictureInForKeep.drawn === true) {
+          return { dataUrl: pictureInForKeep.dataUrl, pictureWidth: pictureInForKeep.width, pictureHeight: pictureInForKeep.height };
+        }
+        var renderForKeep = (globalScopeForAgentRun.ABChatOffscreen || {}).fileViewRender;
+        if (!renderForKeep || typeof renderForKeep.scaleImage !== 'function') return null;
+        return renderForKeep.scaleImage(pictureInForKeep.dataUrl, {});
+      }).then(function (scaledForKeep) {
+        if (!scaledForKeep || typeof scaledForKeep.dataUrl !== 'string' || !scaledForKeep.dataUrl) return null;
+        recordForKeep.dataUrl = scaledForKeep.dataUrl;
+        recordForKeep.width = Number(scaledForKeep.pictureWidth) || 0;
+        recordForKeep.height = Number(scaledForKeep.pictureHeight) || 0;
+        return storeForKeep.add(recordForKeep);
+      }).catch(function () { /* the copy is lost; the run is not touched */ });
+    } catch (errForKeep) { /* as above */ }
+  }
+
+  // take_screenshot's capture, with each picture it captures also sent to keepScreenshotForAgentRun.
+  // Called per tool call, so the kept copy names the call. The tool gets the capture unchanged.
+  function keepingCaptureForAgentRun(captureForKeeping, contextForKeeping) {
+    return function captureAndKeepForAgentRun() {
+      return Promise.resolve(captureForKeeping()).then(function (capturedForKeeping) {
+        if (capturedForKeeping && capturedForKeeping.ok === true && typeof capturedForKeeping.dataUrl === 'string') {
+          keepScreenshotForAgentRun(contextForKeeping, {
+            toolName: 'take_screenshot', origin: 'screen', label: 'Screenshot of the tab', dataUrl: capturedForKeeping.dataUrl
+          });
+        }
+        return capturedForKeeping;
+      });
+    };
+  }
+
+  // ---- Site notes (agent/siteNotesRules.js decides, background/siteNotesImpl.js keeps) ----
+
+  // Per run. controls: the controls the model was shown, by tab and ref, each with the page it was
+  // on, so a page_act can be named after its click loaded a new page. lastOk: the last step that
+  // worked on each site, so the next one records what it followed. delivered: the sites whose
+  // notes were already handed over in this run.
+  function createSiteNotesStateForAgentRun(enabledForNotes) {
+    return { enabled: enabledForNotes !== false, controls: {}, lastOk: {}, delivered: {} };
+  }
+
+  function siteNoteControlKeyForAgentRun(tabIdForKey, refForKey) {
+    return String(tabIdForKey == null ? '' : tabIdForKey) + ':' + String(refForKey);
+  }
+
+  // Records what a page_act showed about the site, remembers the controls a result listed, and adds
+  // site_notes to the first page tool result on each site in the run, unless the live window already
+  // holds them. Recording is fire and forget: a failed write costs a note, never the tool call.
+  async function applySiteNotesForAgentRun(nameForNotes, argsForNotes, resultForNotes, contextForNotes) {
+    var ctxForNotes = contextForNotes || {};
+    var runStateForNotes = runsForAgentRun.get(Number(ctxForNotes.chatId)) || null;
+    var notesForRun = runStateForNotes && runStateForNotes.siteNotes;
+    var rulesForNotes = getAgentNsForAgentRun().siteNotesRules;
+    var storeForNotes = (globalScopeForAgentRun.ABChatShared || {}).siteNotes;
+    if (!notesForRun || !notesForRun.enabled || !rulesForNotes || !storeForNotes) return resultForNotes;
+    if (!resultForNotes || typeof resultForNotes !== 'object' || resultForNotes.cancelled === true) return resultForNotes;
+
+    if (nameForNotes === 'page_act' && argsForNotes && Number.isInteger(Number(argsForNotes.ref))) {
+      var knownForNotes = notesForRun.controls[siteNoteControlKeyForAgentRun(ctxForNotes.tabId, Number(argsForNotes.ref))];
+      if (knownForNotes) {
+        var observedForNotes = null;
+        try {
+          observedForNotes = rulesForNotes.stepFromAct({ args: argsForNotes, control: knownForNotes.control, beforeUrl: knownForNotes.url, result: resultForNotes });
+        } catch (eStepForNotes) { observedForNotes = null; }
+        if (observedForNotes) {
+          var originForStep = observedForNotes.step.origin;
+          var afterForStep = observedForNotes.kind === 'ok' ? (notesForRun.lastOk[originForStep] || null) : null;
+          storeForNotes.recordStep(observedForNotes, afterForStep).catch(function () {});
+          if (observedForNotes.kind === 'ok') notesForRun.lastOk[originForStep] = observedForNotes.step;
+        }
+      }
+    }
+
+    var urlForNotes = rulesForNotes.pageUrlOfResult(resultForNotes);
+    // A new page numbers its controls afresh, so refs from the page before mean nothing on it.
+    if (resultForNotes.navigated === true) notesForRun.controls = {};
+    var controlsForNotes = rulesForNotes.controlsOfResult(resultForNotes);
+    Object.keys(controlsForNotes).forEach(function (refForNotes) {
+      notesForRun.controls[siteNoteControlKeyForAgentRun(ctxForNotes.tabId, refForNotes)] = { control: controlsForNotes[refForNotes], url: urlForNotes };
+    });
+
+    var siteForNotes = rulesForNotes.siteOf(urlForNotes);
+    if (!siteForNotes || notesForRun.delivered[siteForNotes.origin]) return resultForNotes;
+    notesForRun.delivered[siteForNotes.origin] = true;
+    if (rulesForNotes.windowHasNote(ctxForNotes.messages, siteForNotes.origin)) return resultForNotes;
+    var noteForNotes = null;
+    try {
+      noteForNotes = await Promise.race([
+        storeForNotes.getNote(siteForNotes.origin, siteForNotes.path),
+        new Promise(function (resolveForTimeout) { setTimeout(function () { resolveForTimeout(null); }, 1500); })
+      ]);
+    } catch (eNoteForNotes) { noteForNotes = null; }
+    if (!noteForNotes || !Array.isArray(noteForNotes.steps) || !noteForNotes.steps.length) return resultForNotes;
+    var withNotesForNotes = Object.assign({}, resultForNotes);
+    withNotesForNotes.site_notes = noteForNotes;
+    return withNotesForNotes;
+  }
+
   async function executeToolForAgentRun(nameForExec, argsForExec, contextForExec) {
     if (PAGE_DELEGATED_TOOLS_FOR_AGENT_RUN[nameForExec]) {
       var pageResultForExec = await delegatePageToolForAgentRun(nameForExec, argsForExec, contextForExec.chatId, {
@@ -469,7 +688,9 @@
         toolCallId: contextForExec.toolCallId,
         iteration: contextForExec.iteration
       });
-      return reportOpenedTabsForAgentRun(pageResultForExec, contextForExec.tabId);
+      pageResultForExec = reportOpenedTabsForAgentRun(pageResultForExec, contextForExec.tabId);
+      pageResultForExec = await addPageLookForAgentRun(nameForExec, argsForExec, pageResultForExec, contextForExec);
+      return applySiteNotesForAgentRun(nameForExec, argsForExec, pageResultForExec, contextForExec);
     }
     var executeToolLocalForAgentRun = getAgentNsForAgentRun().executeTool;
     if (typeof executeToolLocalForAgentRun !== 'function') {
@@ -663,6 +884,12 @@
     // The settings toggle "Keep Claude's prompt cache for an hour", on unless the panel says false,
     // so a run started by a panel copy from before the setting keeps the default.
     var systemCacheTtlForRun = paramsForRun.longPromptCache === false ? '' : '1h';
+    // The settings toggle "Learn how sites work", on unless the panel says false. Off, the run
+    // neither records site notes nor hands them over.
+    var learnSiteNotesForRun = paramsForRun.learnSiteNotes !== false;
+    // The settings toggle "Keep screenshots for debugging", off unless the panel says true. On, each
+    // screenshot and look the run takes goes to the kept screenshot store, never into a message.
+    var keepScreenshotsForRun = paramsForRun.keepScreenshots === true;
     // The chat's reasoning effort from the composer, '' for the model's default. The panel sends
     // only a level the model lists in OpenRouter's model list; the pattern keeps junk out.
     var reasoningEffortForRun = (typeof paramsForRun.reasoningEffort === 'string' && /^[a-z][a-z0-9_-]{0,23}$/.test(paramsForRun.reasoningEffort))
@@ -707,7 +934,11 @@
     // cannot disambiguate parallel tool calls or a retried action). Also stamped on API log records
     // so the two stores share a join key.
     var runIdForRun = chatId + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
-    var runStateForRun = { runId: runIdForRun, controller: controllerForRun, toolsDoneAt: 0, textDebounceTimer: null, userStopRequested: false, pendingText: null, targetTabId: targetTabIdForRun, initiatorTabId: initiatorTabIdForRun, cdpClient: cdpClientForRun, cdpLeaseHeld: false, pageToolTabsInFlight: new Map() };
+    var runStateForRun = { runId: runIdForRun, controller: controllerForRun, toolsDoneAt: 0, textDebounceTimer: null, userStopRequested: false, pendingText: null, targetTabId: targetTabIdForRun, initiatorTabId: initiatorTabIdForRun, cdpClient: cdpClientForRun, cdpLeaseHeld: false, pageToolTabsInFlight: new Map(),
+      // Looks the loop took on its own after an unclear page_act (agent/pageLookRules.js caps them).
+      autoLooksUsed: 0,
+      siteNotes: createSiteNotesStateForAgentRun(learnSiteNotesForRun),
+      keepScreenshots: keepScreenshotsForRun };
     runsForAgentRun.set(chatId, runStateForRun);
     // A page_act or page_spreadsheet runs in the tab, which never sees this controller. When the run
     // stops, tell each tab that still has one running, so it sends no more clicks or keystrokes.
@@ -1647,7 +1878,9 @@
               // close_tab falls back to this tab when it closes the one page tools act on.
               startTabId: runStateForRun.initiatorTabId,
               signal: controllerForRun.signal,
-              captureScreenshot: captureScreenshotForRun,
+              captureScreenshot: keepScreenshotsForRun
+                ? keepingCaptureForAgentRun(captureScreenshotForRun, { chatId: chatId, toolCallId: tc.id, iteration: iterCount })
+                : captureScreenshotForRun,
               collectPageMedia: collectPageMediaForRun,
               // page_view, take_screenshot, web_fetch and read have a picture described in words for a
               // model that cannot see it, and show it through viewBudget to one that can.

@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Feedback fixture</title>
+<style>
+  body { font: 15px system-ui, sans-serif; margin: 24px; color: #111827; }
+  section { border: 1px solid #d1d5db; border-radius: 8px; padding: 12px 14px; margin-bottom: 14px; max-width: 720px; }
+  h2 { font-size: 15px; margin: 0 0 8px; }
+  label { display: block; margin: 6px 0 2px; }
+  input { padding: 5px 8px; border: 1px solid #9ca3af; border-radius: 6px; }
+  input[aria-invalid="true"] { border-color: #dc2626; }
+  button { padding: 6px 12px; border-radius: 6px; border: 1px solid #6b7280; background: #f9fafb; cursor: pointer; margin-right: 6px; }
+  button[disabled] { opacity: 0.45; cursor: not-allowed; }
+  .error-text { color: #b91c1c; font-size: 13px; display: block; margin-top: 3px; }
+  .toast { position: fixed; right: 20px; bottom: 20px; background: #111827; color: #fff; padding: 10px 14px; border-radius: 8px; }
+  .trial { background: #fef3c7; padding: 6px 10px; border-radius: 6px; margin-bottom: 14px; max-width: 720px; }
+  .empty-state { color: #6b7280; }
+  .dialog { border: 2px solid #4b5563; border-radius: 10px; padding: 12px 14px; max-width: 420px; background: #fff; }
+</style>
+</head>
+<body>
+  <div class="trial" role="alert">Your trial ends in 3 days</div>
+
+  <section>
+    <h2>Profile</h2>
+    <label for="email">Email</label>
+    <input id="email" type="text" value="not-an-email">
+    <span id="email-error" class="error-text" hidden></span>
+    <div style="margin-top:8px">
+      <button id="save-profile" type="button">Save profile</button>
+      <button id="publish" type="button">Publish</button>
+      <button id="nothing" type="button">Does nothing</button>
+      <button id="open-dialog" type="button">Edit name</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Search</h2>
+    <input id="q" type="text" aria-label="Search terms" value="kite">
+    <button id="search" type="button">Search</button>
+    <div id="results"></div>
+  </section>
+
+  <section>
+    <h2>Contact</h2>
+    <form id="contact" action="#sent">
+      <label for="phone">Phone</label>
+      <input id="phone" name="phone" required>
+      <button id="send" type="submit">Send</button>
+    </form>
+  </section>
+
+  <div class="dialog" id="name-dialog" role="dialog" aria-modal="true" aria-label="Edit name" hidden>
+    <h2>Edit name</h2>
+    <label for="name">Name</label>
+    <input id="name" type="text" value="Kite">
+    <div style="margin-top:8px">
+      <button id="dialog-save" type="button">Save changes</button>
+      <button id="dialog-cancel" type="button">Cancel</button>
+    </div>
+  </div>
+
+<script>
+  // Save profile: marks the field invalid and links the error text to it, as a design system does.
+  document.getElementById('save-profile').addEventListener('click', function () {
+    var email = document.getElementById('email');
+    var error = document.getElementById('email-error');
+    if (email.value.indexOf('@') === -1) {
+      email.setAttribute('aria-invalid', 'true');
+      email.setAttribute('aria-describedby', 'email-error');
+      error.textContent = 'Enter a valid email address';
+      error.hidden = false;
+    }
+  });
+  // Publish: a toast that leaves after 400 ms, inside page_act's settle window.
+  document.getElementById('publish').addEventListener('click', function () {
+    var toast = document.createElement('div');
+    toast.className = 'toast';
+    toast.setAttribute('role', 'status');
+    toast.textContent = 'Post published';
+    document.body.appendChild(toast);
+    setTimeout(function () { toast.remove(); }, 400);
+  });
+  document.getElementById('search').addEventListener('click', function () {
+    var q = document.getElementById('q').value;
+    document.getElementById('results').innerHTML = '';
+    var p = document.createElement('p');
+    p.className = 'empty-state';
+    p.textContent = 'No results for "' + q + '"';
+    document.getElementById('results').appendChild(p);
+  });
+  document.getElementById('open-dialog').addEventListener('click', function () {
+    document.getElementById('name-dialog').hidden = false;
+  });
+  // The dialog's Save shows it is busy for a moment, then stays open with nothing said, as a form
+  // whose server refused the change without telling the user does.
+  document.getElementById('dialog-save').addEventListener('click', function () {
+    var button = document.getElementById('dialog-save');
+    button.setAttribute('aria-busy', 'true');
+    setTimeout(function () { button.removeAttribute('aria-busy'); }, 200);
+  });
+</script>
+</body>
+</html>

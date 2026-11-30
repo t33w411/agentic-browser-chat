@@ -45,6 +45,14 @@
       // Claude models only: the tools and system prompt stay in the provider's cache for an hour
       // instead of five minutes. Sent to the agent loop as agentRunStart's longPromptCache.
       longPromptCache: true,
+      // Site notes: record what worked on a site and hand it to the agent on its next visit.
+      // Sent to the agent loop as agentRunStart's learnSiteNotes.
+      learnSiteNotes: true,
+      // Keep each screenshot an agent run takes, and each look with refs drawn on it, in the
+      // ABChatDebugScreenshots store for the API log viewer. Off by default: a screenshot holds
+      // whatever was on the page. Sent to the agent loop as agentRunStart's keepScreenshots, and
+      // read again by the store at each write.
+      keepDebugScreenshots: false,
       ttsEngine: "browser"
     };
   }
@@ -212,6 +220,16 @@
         safeBaseSettingsForStorage.longPromptCache,
         safePatchSettingsForStorage.longPromptCache,
         true
+      ),
+      learnSiteNotes: mergeBooleanForStorage(
+        safeBaseSettingsForStorage.learnSiteNotes,
+        safePatchSettingsForStorage.learnSiteNotes,
+        true
+      ),
+      keepDebugScreenshots: mergeBooleanForStorage(
+        safeBaseSettingsForStorage.keepDebugScreenshots,
+        safePatchSettingsForStorage.keepDebugScreenshots,
+        false
       ),
       ttsEngine:
         safePatchSettingsForStorage.ttsEngine === "browser" ||

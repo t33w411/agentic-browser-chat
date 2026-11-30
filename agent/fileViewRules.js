@@ -292,10 +292,13 @@
     file: { of: 'your files, for you to check', content: 'file', tool: 'view_file', refusedAs: 'pictures of your files' },
     page: { of: 'the images and videos on the page, for you to look at', content: 'page', tool: 'page_view', refusedAs: 'pictures of the page' },
     screen: { of: 'what is on screen in the tab, for you to look at', content: 'page', tool: 'take_screenshot', refusedAs: 'screenshots' },
+    // A page_act or page_observe look (agent/pageLookRules.js): the screen with each listed
+    // control's ref drawn on it. It has no described fallback, so the refusal note offers no call.
+    look: { of: 'the screen with the ref of each listed control drawn on it, for you to look at', content: 'page', tool: 'page_observe with look: true', refusedAs: 'screens with refs drawn on them', describable: false },
     web: { of: 'images you fetched with web_fetch, for you to look at', content: 'web', tool: 'web_fetch', refusedAs: 'images from web_fetch' },
     attachment: { of: 'image attachments you read, for you to look at', content: 'attachment', tool: 'read', refusedAs: 'image attachments' }
   };
-  const PICTURE_ORIGIN_ORDER_FOR_FILE_VIEW = ['file', 'page', 'screen', 'web', 'attachment'];
+  const PICTURE_ORIGIN_ORDER_FOR_FILE_VIEW = ['file', 'page', 'screen', 'look', 'web', 'attachment'];
 
   // The origins present in a list of entries or names, in the fixed order, each once.
   function pictureOriginsForFileView(itemsForOrigins) {
@@ -348,11 +351,13 @@
     if (originsForClosing.length === 1 && originsForClosing[0] === 'file') return IMAGES_CLOSING_FOR_FILE_VIEW;
     const others = originsForClosing.filter(function (origin) { return origin !== 'file'; });
     const numbered = others.indexOf('page') !== -1;
+    // A look's numbers are refs, which the model acts on, so the note names controls by them.
+    const refsNamed = others.indexOf('look') !== -1 ? (numbered ? ' and controls by their refs' : ', naming controls by their refs') : '';
     const what = originsForClosing[0] !== 'file'
-      ? ' that bears on their request' + (numbered ? ', naming page items by their numbers' : '')
+      ? ' that bears on their request' + (numbered ? ', naming page items by their numbers' : '') + refsNamed
       : ': for each file, that it looks right or each problem you will fix, and for '
         + (others.length === 1 && others[0] === 'page' ? 'the page' : 'the rest')
-        + ', what bears on their request' + (numbered ? ', naming items by their numbers' : '');
+        + ', what bears on their request' + (numbered ? ', naming items by their numbers' : '') + refsNamed;
     return 'These pictures are in this request only. Start your next message with one or two sentences '
       + 'to the user on what you see' + what + '. '
       + 'They open your reply, so do not say the same thing again later in it. Later requests have only that note to go on. '
@@ -363,7 +368,8 @@
 
   // The user message the agent loop adds after a round's tool results. entries: [{ label,
   // dataUrl, origin }] in call order, where origin is one of PICTURE_ORIGINS ('page' for page_view,
-  // 'screen' for take_screenshot, 'web' for web_fetch, 'attachment' for read) and absent for a
+  // 'screen' for take_screenshot, 'look' for a page_act or page_observe look, 'web' for web_fetch,
+  // 'attachment' for read) and absent for a
   // file's. A label before each picture says which file and page, or which item, it is.
   function imagesMessageForFileView(entriesForMessage) {
     const entries = (Array.isArray(entriesForMessage) ? entriesForMessage : []).filter(function (entry) {
@@ -506,17 +512,20 @@
     const origins = pictureOriginsForFileView(originsForNote);
     const others = origins.filter(function (origin) { return origin !== 'file'; });
     const othersNamed = joinWordsForFileView(others.map(function (origin) { return PICTURE_ORIGINS_FOR_FILE_VIEW[origin].refusedAs; }), 'and');
-    const lookAgain = 'Call ' + joinWordsForFileView(uniqueForFileView(others.map(function (origin) {
-      return PICTURE_ORIGINS_FOR_FILE_VIEW[origin].tool;
-    })), 'or') + ' again to have them described to you in words.';
+    const describable = others.filter(function (origin) { return PICTURE_ORIGINS_FOR_FILE_VIEW[origin].describable !== false; });
+    const lookAgain = describable.length
+      ? 'Call ' + joinWordsForFileView(uniqueForFileView(describable.map(function (origin) {
+        return PICTURE_ORIGINS_FOR_FILE_VIEW[origin].tool;
+      })), 'or') + ' again to have them described to you in words.'
+      : '';
     if (!others.length || origins[0] === 'file') {
       return 'The pictures of your files could not be sent: the model\'s provider refused the request that held them'
         + detailText + '. You did not see them, and view_file is off for the rest of this reply. '
         + 'Do not tell the user you checked how the file looks.'
-        + (others.length ? ' The ' + othersNamed + ' were refused too, so do not say what they show. ' + lookAgain : '');
+        + (others.length ? ' The ' + othersNamed + ' were refused too, so do not say what they show.' + (lookAgain ? ' ' + lookAgain : '') : '');
     }
     return 'The ' + othersNamed + ' could not be sent: the model\'s provider refused the request that held them' + detailText
-      + '. You did not see them, so do not say what they show. Pictures are off for the rest of this reply. ' + lookAgain;
+      + '. You did not see them, so do not say what they show. Pictures are off for the rest of this reply.' + (lookAgain ? ' ' + lookAgain : '');
   }
 
   // Why a kind of file cannot be shown, or '' when it can.

@@ -3251,6 +3251,33 @@ a.log-sources-title:hover { text-decoration: underline; }
   margin: 0;
 }
 
+/* Kept screenshots in a chat log: one row per picture, its image shown under the row on demand. */
+.log-shots-list {
+  list-style: none; margin: 0; padding: 0;
+  border: 1px solid var(--abchat-border); border-radius: var(--abchat-r-sm);
+  overflow: hidden;
+}
+.log-shot + .log-shot { border-top: 1px solid var(--abchat-border); }
+.log-shot-head { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 10px; }
+/* The text takes the spare width and truncates, so the buttons stay in the row at any width. */
+.log-shot-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.log-shot-title {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 13px; font-weight: 600; color: var(--abchat-text-primary);
+}
+.log-shot-meta {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 11px; color: var(--abchat-text-muted);
+}
+.log-shot-actions { flex: 0 0 auto; display: flex; gap: 4px; }
+.log-shot-img {
+  display: block; max-width: 100%; height: auto; margin: 0 auto;
+  border-top: 1px solid var(--abchat-border); background: var(--abchat-bg-sidebar);
+}
+.log-shot-note { padding: 6px 10px; font-size: 12px; color: var(--abchat-text-muted); border-top: 1px solid var(--abchat-border); }
+.log-shots-wrap.hidden { display: none; }
+.log-shots-wrap { display: flex; flex-direction: column; gap: 8px; }
+
 /* ============================================================
    AGENT SKILLS & MEMORY MANAGEMENT
 ============================================================ */
@@ -3272,6 +3299,39 @@ a.log-sources-title:hover { text-decoration: underline; }
 .panel-host.layout-narrow .stg-agent-manage-row { flex-direction: row; align-items: stretch; }
 .panel-host.mode-reduced .stg-agent-manage-row .stg-agent-manage-btn,
 .panel-host.layout-narrow .stg-agent-manage-row .stg-agent-manage-btn { min-width: 0; }
+
+/* Site notes: one line per site, newest first, paged by Show more. */
+/* Kept screenshots (Logs section) use the same box, with a summary line and Delete all. */
+.stg-site-notes,
+.stg-kept-shots {
+  border: 1px solid var(--abchat-border); border-radius: var(--abchat-r-sm);
+  background: var(--abchat-bg-input); margin-top: 4px; overflow: hidden;
+}
+.stg-site-notes-head,
+.stg-kept-shots-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 6px 6px 10px; min-height: 30px;
+}
+.stg-site-notes-summary,
+.stg-kept-shots-summary { min-width: 0; font-size: 12px; color: var(--abchat-text-muted); }
+.stg-kept-shots-head .btn-ghost { flex: 0 0 auto; }
+.stg-kept-shots .hidden { display: none; }
+.stg-site-notes-list { list-style: none; margin: 0; padding: 0; max-height: 240px; overflow-y: auto; }
+.stg-site-notes-list:empty { display: none; }
+.stg-site-note {
+  display: flex; align-items: center; gap: 8px;
+  padding: 5px 6px 5px 10px; border-top: 1px solid var(--abchat-border);
+}
+/* The origin takes the spare width and truncates, so the Delete button never leaves the row. */
+.stg-site-note-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.stg-site-note-origin {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 13px; color: var(--abchat-text-primary);
+}
+.stg-site-note-meta { font-size: 11px; color: var(--abchat-text-muted); }
+.stg-site-note .btn-ghost { flex: 0 0 auto; }
+#settings-site-notes-more-btn { margin: 4px 6px 6px; }
+.stg-site-notes .hidden { display: none; }
 
 #view-skills, #view-memory {
   display: flex; flex-direction: column; height: 100%;

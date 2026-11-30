@@ -2329,6 +2329,433 @@
     return alertsForSnap;
   }
 
+  // The alerts shown after an action that were not shown before it, counted, so a second "Saved"
+  // toast is new. A page with a standing alert or status line (a trial banner, a live region that
+  // always holds text) would otherwise read as having reacted to every action, and a dead click
+  // would never be reported as one.
+  function newVisibleAlertsForPageQuery(beforeAlertsForNew, afterAlertsForNew) {
+    var countsForNew = Object.create(null);
+    (beforeAlertsForNew || []).forEach(function (textForBefore) { countsForNew[textForBefore] = (countsForNew[textForBefore] || 0) + 1; });
+    var outForNew = [];
+    (afterAlertsForNew || []).forEach(function (textForAfter) {
+      if (countsForNew[textForAfter]) countsForNew[textForAfter] -= 1;
+      else outForNew.push(textForAfter);
+    });
+    return outForNew;
+  }
+
+  // ---- What the page said after a page_act (agent/pageMessageRules.js decides what is new) ----
+  // page_act reads the page's message text before the action, watches for message text while the
+  // action runs, and reads it again after the settle. The rules module compares the texts; this code
+  // only finds them. snapshotVisibleAlertsForPageQuery above still feeds the "page reacted" decision.
+
+  function pageMessageRulesForToolExec() {
+    return (globalScopeForToolExec.ABChatAgent || {}).pageMessageRules || null;
+  }
+
+  // A number per field element, so the rules can tell "this field's error changed" from "another
+  // field now has one" without holding the element.
+  var pageMessageIdsForToolExec = (typeof WeakMap !== 'undefined') ? new WeakMap() : null;
+  var nextPageMessageIdForToolExec = 0;
+  function pageMessageIdForToolExec(elForMessageId) {
+    if (!pageMessageIdsForToolExec || !elForMessageId) return null;
+    if (!pageMessageIdsForToolExec.has(elForMessageId)) {
+      nextPageMessageIdForToolExec += 1;
+      pageMessageIdsForToolExec.set(elForMessageId, nextPageMessageIdForToolExec);
+    }
+    return pageMessageIdsForToolExec.get(elForMessageId);
+  }
+
+  var CONTROL_SELECTOR_FOR_PAGE_MESSAGES_FOR_TOOL_EXEC = 'button, a[href], input, select, textarea, [role="button"], [role="link"], ' +
+    '[role="menuitem"], [role="tab"], [role="checkbox"], [role="switch"], [role="option"], [contenteditable="true"]';
+
+  // The extension's own panel and toast hosts carry ids starting with abchat-, and a control's text
+  // is already in the item list.
+  function isSkippedMessageNodeForToolExec(elForSkip) {
+    try {
+      if (elForSkip.closest('[id^="abchat-"]')) return true;
+      if (elForSkip.matches(CONTROL_SELECTOR_FOR_PAGE_MESSAGES_FOR_TOOL_EXEC)) return true;
+    } catch (eSkipMessage) { return true; }
+    return false;
+  }
+
+  function isShownMessageNodeForToolExec(elForShown) {
+    if (!elForShown || !elForShown.isConnected) return false;
+    if (typeof elForShown.checkVisibility === 'function') {
+      try {
+        if (!elForShown.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+      } catch (eCheckVisibility) { /* older Chrome: fall through to the box */ }
+    }
+    var rectForShown = elForShown.getBoundingClientRect ? elForShown.getBoundingClientRect() : null;
+    return !!(rectForShown && rectForShown.width > 0 && rectForShown.height > 0);
+  }
+
+  // '' for a node whose text is too long to be a message (a whole form marked has-error).
+  function messageTextOfNodeForToolExec(elForText, rulesForText) {
+    var rawForText = typeof elForText.innerText === 'string' ? elForText.innerText : (elForText.textContent || '');
+    var textForNode = String(rawForText || '').replace(/\s+/g, ' ').trim();
+    if (!textForNode || textForNode.length > rulesForText.LIMITS.maxNodeChars) return '';
+    return textForNode;
+  }
+
+  function scanPageMessageTextsForToolExec(rulesForScan) {
+    var textsForScan = [];
+    var nodesForScan;
+    try { nodesForScan = document.querySelectorAll(rulesForScan.SELECTOR); } catch (eScanMessages) { return textsForScan; }
+    var limitForScan = Math.min(nodesForScan.length, rulesForScan.LIMITS.scanNodes);
+    for (var iForScan = 0; iForScan < limitForScan; iForScan++) {
+      var nodeForScan = nodesForScan[iForScan];
+      if (isSkippedMessageNodeForToolExec(nodeForScan) || !isShownMessageNodeForToolExec(nodeForScan)) continue;
+      var textForScan = messageTextOfNodeForToolExec(nodeForScan, rulesForScan);
+      if (textForScan) textsForScan.push(textForScan);
+    }
+    return textsForScan;
+  }
+
+  // The ref of a field the model was shown, so it can act on the field the error names. null when
+  // the field has no ref or was never listed.
+  function shownRefOfElementForToolExec(elForShownRef) {
+    var mapForShownRef = stableRefRegistryForToolExec.elementToRef;
+    var refForShown = mapForShownRef && mapForShownRef.has(elForShownRef) ? mapForShownRef.get(elForShownRef) : null;
+    return (refForShown && observeRegistryForToolExec.shownRefs.has(refForShown)) ? refForShown : null;
+  }
+
+  function messageFieldNameForToolExec(elForFieldName) {
+    var nameForField = '';
+    try { nameForField = resolveFormFieldLabelForPageQuery(elForFieldName) || ''; } catch (eFieldName) { nameForField = ''; }
+    if (!nameForField && elForFieldName.getAttribute) {
+      nameForField = elForFieldName.getAttribute('aria-label') || elForFieldName.getAttribute('placeholder') || elForFieldName.getAttribute('name') || '';
+    }
+    return String(nameForField).replace(/\s+/g, ' ').trim().slice(0, 80);
+  }
+
+  // A field's error text: the elements aria-errormessage and aria-describedby name, else an
+  // error-looking element beside it, else the browser's own validation message.
+  function fieldErrorTextForToolExec(fieldForError) {
+    var rootForError = (fieldForError.getRootNode && fieldForError.getRootNode()) || document;
+    var idsForError = ((fieldForError.getAttribute('aria-errormessage') || '') + ' ' + (fieldForError.getAttribute('aria-describedby') || '')).split(/\s+/);
+    var partsForError = [];
+    for (var iForError = 0; iForError < idsForError.length && partsForError.length < 3; iForError++) {
+      if (!idsForError[iForError]) continue;
+      var targetForError = null;
+      try { targetForError = typeof rootForError.getElementById === 'function' ? rootForError.getElementById(idsForError[iForError]) : document.getElementById(idsForError[iForError]); } catch (eErrorTarget) { targetForError = null; }
+      if (!targetForError || !isShownMessageNodeForToolExec(targetForError)) continue;
+      var textForTarget = String(targetForError.innerText || targetForError.textContent || '').replace(/\s+/g, ' ').trim();
+      if (textForTarget && partsForError.indexOf(textForTarget) === -1) partsForError.push(textForTarget);
+    }
+    if (partsForError.length) return partsForError.join(' ');
+    var scopeForError = fieldForError.parentElement;
+    for (var depthForError = 0; scopeForError && depthForError < 3; depthForError++, scopeForError = scopeForError.parentElement) {
+      var nearForError = null;
+      try { nearForError = scopeForError.querySelector('[role="alert"], [class*="error" i], [class*="invalid" i]'); } catch (eNearError) { nearForError = null; }
+      if (!nearForError || nearForError === fieldForError || nearForError.contains(fieldForError)) continue;
+      if (!isShownMessageNodeForToolExec(nearForError)) continue;
+      var textForNear = String(nearForError.innerText || nearForError.textContent || '').replace(/\s+/g, ' ').trim();
+      if (textForNear && textForNear.length <= 200) return textForNear;
+    }
+    return String(fieldForError.validationMessage || '');
+  }
+
+  function snapshotInvalidFieldsForToolExec(rulesForInvalid) {
+    var fieldsForInvalid = [];
+    var nodesForInvalid;
+    try { nodesForInvalid = document.querySelectorAll('[aria-invalid="true"]'); } catch (eInvalidQuery) { return fieldsForInvalid; }
+    var limitForInvalid = Math.min(nodesForInvalid.length, rulesForInvalid.LIMITS.invalidFields);
+    for (var iForInvalid = 0; iForInvalid < limitForInvalid; iForInvalid++) {
+      var fieldForInvalid = nodesForInvalid[iForInvalid];
+      try { if (fieldForInvalid.closest('[id^="abchat-"]')) continue; } catch (eInvalidOwn) { continue; }
+      if (!isShownMessageNodeForToolExec(fieldForInvalid)) continue;
+      fieldsForInvalid.push({
+        id: pageMessageIdForToolExec(fieldForInvalid),
+        field: messageFieldNameForToolExec(fieldForInvalid),
+        ref: shownRefOfElementForToolExec(fieldForInvalid),
+        message: fieldErrorTextForToolExec(fieldForInvalid)
+      });
+    }
+    return fieldsForInvalid;
+  }
+
+  // The fields of a form the browser refused to submit. Read with :invalid and validationMessage,
+  // never checkValidity() or reportValidity(), which fire invalid events the page may act on.
+  function browserRefusedFieldsForToolExec(formForRefused, rulesForRefused) {
+    var fieldsForRefused = [];
+    var nodesForRefused;
+    try { nodesForRefused = formForRefused.querySelectorAll('input, select, textarea'); } catch (eRefusedQuery) { return fieldsForRefused; }
+    for (var iForRefused = 0; iForRefused < nodesForRefused.length && iForRefused < 200; iForRefused++) {
+      var fieldForRefused = nodesForRefused[iForRefused];
+      if (fieldForRefused.disabled || fieldForRefused.type === 'hidden') continue;
+      var invalidForRefused = false;
+      try { invalidForRefused = fieldForRefused.matches(':invalid'); } catch (eRefusedMatch) { invalidForRefused = false; }
+      if (!invalidForRefused) continue;
+      fieldsForRefused.push({
+        id: pageMessageIdForToolExec(fieldForRefused),
+        field: messageFieldNameForToolExec(fieldForRefused),
+        ref: shownRefOfElementForToolExec(fieldForRefused),
+        message: String(fieldForRefused.validationMessage || ''),
+        browser: true
+      });
+      if (fieldsForRefused.length >= rulesForRefused.LIMITS.fieldErrors) break;
+    }
+    return fieldsForRefused;
+  }
+
+  function snapshotPageMessagesForToolExec(rulesForSnapshot) {
+    if (!rulesForSnapshot || typeof document === 'undefined' || !document.body) return null;
+    try {
+      return { texts: scanPageMessageTextsForToolExec(rulesForSnapshot), invalid: snapshotInvalidFieldsForToolExec(rulesForSnapshot) };
+    } catch (eSnapshotMessages) {
+      return null;
+    }
+  }
+
+  // Records message text as it appears during the action, so a toast that shows and leaves inside
+  // the settle window is still reported. Bounded: at most 500 records and 50 added nodes a record
+  // are looked at, and it stops recording after LIMITS.watched texts. stop() disconnects it and
+  // returns the texts; every exit from page_act after start must call it.
+  function startPageMessageWatchForToolExec(rulesForWatch) {
+    var seenForWatch = [];
+    var idleWatch = { stop: function () { return seenForWatch; } };
+    if (!rulesForWatch || typeof MutationObserver !== 'function' || typeof document === 'undefined' || !document.body) return idleWatch;
+    var lastTextForWatch = (typeof WeakMap !== 'undefined') ? new WeakMap() : null;
+    var fullForWatch = false;
+    function noteForWatch(elForNote) {
+      if (fullForWatch || !elForNote || elForNote.nodeType !== 1) return;
+      var targetForNote = null;
+      try {
+        targetForNote = elForNote.matches(rulesForWatch.SELECTOR) ? elForNote : elForNote.closest(rulesForWatch.SELECTOR);
+        if (!targetForNote) targetForNote = elForNote.querySelector(rulesForWatch.SELECTOR);
+      } catch (eNoteMatch) { targetForNote = null; }
+      if (!targetForNote || isSkippedMessageNodeForToolExec(targetForNote)) return;
+      var textForNote = messageTextOfNodeForToolExec(targetForNote, rulesForWatch);
+      if (!textForNote || !isShownMessageNodeForToolExec(targetForNote)) return;
+      if (lastTextForWatch) {
+        if (lastTextForWatch.get(targetForNote) === textForNote) return;
+        lastTextForWatch.set(targetForNote, textForNote);
+      }
+      seenForWatch.push(textForNote);
+      if (seenForWatch.length >= rulesForWatch.LIMITS.watched) fullForWatch = true;
+    }
+    function handleForWatch(recordsForWatch) {
+      for (var iForRecord = 0; iForRecord < recordsForWatch.length && iForRecord < 500 && !fullForWatch; iForRecord++) {
+        var recordForWatch = recordsForWatch[iForRecord];
+        if (recordForWatch.type === 'childList') {
+          for (var jForAdded = 0; jForAdded < recordForWatch.addedNodes.length && jForAdded < 50; jForAdded++) {
+            var addedForWatch = recordForWatch.addedNodes[jForAdded];
+            noteForWatch(addedForWatch.nodeType === 1 ? addedForWatch : addedForWatch.parentElement);
+          }
+        } else if (recordForWatch.type === 'characterData') {
+          noteForWatch(recordForWatch.target && recordForWatch.target.parentElement);
+        }
+      }
+    }
+    var observerForWatch = new MutationObserver(handleForWatch);
+    try {
+      observerForWatch.observe(document.body, { childList: true, subtree: true, characterData: true });
+    } catch (eObserveWatch) {
+      return idleWatch;
+    }
+    var stoppedForWatch = false;
+    return {
+      stop: function () {
+        if (stoppedForWatch) return seenForWatch;
+        stoppedForWatch = true;
+        try { handleForWatch(observerForWatch.takeRecords()); } catch (eTakeWatch) { /* ignore */ }
+        try { observerForWatch.disconnect(); } catch (eDisconnectWatch) { /* ignore */ }
+        return seenForWatch;
+      }
+    };
+  }
+
+  // The messages field for a page_act result, or null. pre is snapshotPageMessagesForToolExec from
+  // before the action, seen is what the watch recorded. actedEl is the control acted on, or the
+  // focused element for a press with no ref.
+  function collectActMessagesForToolExec(rulesForCollect, preForCollect, seenForCollect, actionForCollect, argsForCollect, actedElForCollect, preUrlForCollect) {
+    if (!rulesForCollect || !preForCollect) return null;
+    var postForCollect = snapshotPageMessagesForToolExec(rulesForCollect);
+    if (!postForCollect) return null;
+    var errorsForCollect = rulesForCollect.fieldErrors(preForCollect.invalid, postForCollect.invalid);
+    if (!errorsForCollect.length && actedElForCollect && actedElForCollect.isConnected
+        && (typeof location === 'undefined' || location.href === preUrlForCollect)) {
+      var formForCollect = null;
+      try { formForCollect = actedElForCollect.form || (actedElForCollect.closest && actedElForCollect.closest('form')) || null; } catch (eCollectForm) { formForCollect = null; }
+      var tagForCollect = actedElForCollect.tagName;
+      var typeForCollect = String(actedElForCollect.type || '').toLowerCase();
+      var attemptForCollect = {
+        action: actionForCollect,
+        keys: argsForCollect && argsForCollect.keys,
+        inForm: !!(formForCollect && formForCollect.isConnected),
+        formNoValidate: !!(formForCollect && formForCollect.noValidate) || !!actedElForCollect.formNoValidate,
+        isSubmitControl: (tagForCollect === 'BUTTON' && typeForCollect === 'submit') ||
+          (tagForCollect === 'INPUT' && (typeForCollect === 'submit' || typeForCollect === 'image'))
+      };
+      if (rulesForCollect.isSubmitAttempt(attemptForCollect)) {
+        errorsForCollect = rulesForCollect.fieldErrors([], browserRefusedFieldsForToolExec(formForCollect, rulesForCollect));
+      }
+    }
+    var appearedForCollect = rulesForCollect.appeared(preForCollect.texts, postForCollect.texts, seenForCollect);
+    return rulesForCollect.messages(appearedForCollect, errorsForCollect);
+  }
+
+  // ---- A look for page_act and page_observe: the screen with each listed control's ref on it ----
+  // The agent loop asks for this through the __page_look__ delegation after a page_act or
+  // page_observe result (offscreen/agentRun.js), naming the refs that result listed, and draws the
+  // boxes on the capture itself. Only a ref still registered and shown is measured, so every number
+  // in the picture is one the model may act on. Boxes are measured before and after the capture,
+  // and a control that moved in between is left out rather than boxed where it no longer is.
+  function measureLookRefsForToolExec(refsForMeasure) {
+    var boxesForMeasure = {};
+    var widthForMeasure = (typeof window !== 'undefined' && window.innerWidth) || (document.documentElement && document.documentElement.clientWidth) || 0;
+    var heightForMeasure = (typeof window !== 'undefined' && window.innerHeight) || (document.documentElement && document.documentElement.clientHeight) || 0;
+    refsForMeasure.forEach(function (rawRefForMeasure) {
+      var refForMeasure = Number(rawRefForMeasure);
+      if (!Number.isInteger(refForMeasure) || refForMeasure <= 0 || !observeRegistryForToolExec.shownRefs.has(refForMeasure)) return;
+      var entryForMeasure = observeRegistryForToolExec.refs[String(refForMeasure)];
+      if (!entryForMeasure || !entryForMeasure.el || !entryForMeasure.el.isConnected) return;
+      var rectForMeasure = null;
+      try { rectForMeasure = entryForMeasure.el.getBoundingClientRect(); } catch (eMeasureRect) { return; }
+      if (!rectForMeasure || rectForMeasure.width < 2 || rectForMeasure.height < 2) return;
+      // A control mostly past the screen's edge is not numbered: its sliver of a box would push its
+      // tag onto the control beside it.
+      var centreXForMeasure = rectForMeasure.left + rectForMeasure.width / 2;
+      var centreYForMeasure = rectForMeasure.top + rectForMeasure.height / 2;
+      if (centreXForMeasure < 0 || centreYForMeasure < 0 || centreXForMeasure > widthForMeasure || centreYForMeasure > heightForMeasure) return;
+      var leftForMeasure = Math.max(0, rectForMeasure.left);
+      var topForMeasure = Math.max(0, rectForMeasure.top);
+      boxesForMeasure[refForMeasure] = {
+        ref: refForMeasure,
+        x: Math.round(leftForMeasure),
+        y: Math.round(topForMeasure),
+        width: Math.round(Math.min(widthForMeasure, rectForMeasure.right) - leftForMeasure),
+        height: Math.round(Math.min(heightForMeasure, rectForMeasure.bottom) - topForMeasure)
+      };
+    });
+    return { boxes: boxesForMeasure, width: widthForMeasure, height: heightForMeasure };
+  }
+
+  // The other controls on screen, which the look does not number, so its tags keep clear of them.
+  // A tag the renderer pushed onto an unnumbered control read as that control's: a row's trash
+  // tag below its box sat on the next row's trash button. Taken from the controls the last
+  // snapshot gathered, the same set page_observe lists from. A listed control, its ancestors and
+  // its descendants are left out (a link wrapping a card would block every spot around the card's
+  // own controls), and so are covered controls, which sit under a dialog and are not seen, and
+  // anything larger than half the screen.
+  function measureLookObstaclesForToolExec(listedElementsForObstacles, widthForObstacles, heightForObstacles, limitForObstacles) {
+    var outForObstacles = [];
+    if (!(limitForObstacles > 0)) return outForObstacles;
+    var listedSetForObstacles = new Set(listedElementsForObstacles);
+    var relatedForObstacles = new Set();
+    listedElementsForObstacles.forEach(function (listedElForObstacles) {
+      for (var upForObstacles = listedElForObstacles; upForObstacles && upForObstacles !== document.body; upForObstacles = upForObstacles.parentElement) {
+        relatedForObstacles.add(upForObstacles);
+      }
+    });
+    var candidatesForObstacles = lastObserveCandidatesForToolExec;
+    if (!Array.isArray(candidatesForObstacles)) {
+      try { candidatesForObstacles = gatherObserveCandidatesForToolExec(); } catch (eGatherObstacles) { return outForObstacles; }
+    }
+    var screenAreaForObstacles = widthForObstacles * heightForObstacles;
+    for (var cIdxForObstacles = 0; cIdxForObstacles < candidatesForObstacles.length && outForObstacles.length < limitForObstacles; cIdxForObstacles++) {
+      var elForObstacle = candidatesForObstacles[cIdxForObstacles] && candidatesForObstacles[cIdxForObstacles].el;
+      if (!elForObstacle || !elForObstacle.isConnected || relatedForObstacles.has(elForObstacle)) continue;
+      var insideListedForObstacle = false;
+      for (var ancForObstacle = elForObstacle.parentElement, depthForObstacle = 0; ancForObstacle && depthForObstacle < 40; ancForObstacle = ancForObstacle.parentElement, depthForObstacle++) {
+        if (listedSetForObstacles.has(ancForObstacle)) { insideListedForObstacle = true; break; }
+      }
+      if (insideListedForObstacle) continue;
+      var rectForObstacle = null;
+      try { rectForObstacle = elForObstacle.getBoundingClientRect(); } catch (eObstacleRect) { continue; }
+      if (!rectForObstacle || rectForObstacle.width < 2 || rectForObstacle.height < 2) continue;
+      if (rectForObstacle.right <= 0 || rectForObstacle.bottom <= 0 || rectForObstacle.left >= widthForObstacles || rectForObstacle.top >= heightForObstacles) continue;
+      if (rectForObstacle.width * rectForObstacle.height > screenAreaForObstacles / 2) continue;
+      if (isElementCoveredForObserve(elForObstacle)) continue;
+      var leftForObstacle = Math.max(0, rectForObstacle.left);
+      var topForObstacle = Math.max(0, rectForObstacle.top);
+      outForObstacles.push({
+        x: Math.round(leftForObstacle),
+        y: Math.round(topForObstacle),
+        width: Math.round(Math.min(widthForObstacles, rectForObstacle.right) - leftForObstacle),
+        height: Math.round(Math.min(heightForObstacles, rectForObstacle.bottom) - topForObstacle)
+      });
+    }
+    return outForObstacles;
+  }
+
+  // args: { refs, focusRef?, maxObstacles? }. focusRef is the control a page_act acted on, sent only
+  // for a look the loop takes on its own; its box lets the loop crop to the area around it.
+  async function capturePageLookForToolExec(argsForLook) {
+    var captureForLook = ((globalScopeForToolExec.ABChatContent || {}).screenshotCapture || {}).captureWithoutPanelUi;
+    if (typeof captureForLook !== 'function') return { ok: false, error: 'Screen capture is not available in this tab yet.' };
+    if (typeof document === 'undefined' || !document.body) return { ok: false, error: 'No document body available.' };
+    var refsForLook = Array.isArray(argsForLook && argsForLook.refs) ? argsForLook.refs.slice(0, 200) : [];
+    var beforeForLook = measureLookRefsForToolExec(refsForLook);
+    var shotForLook = await captureForLook({ format: 'jpeg' });
+    if (!shotForLook || !shotForLook.ok || !shotForLook.dataUrl) {
+      return { ok: false, error: (shotForLook && shotForLook.error) || 'The screen could not be captured.', code: (shotForLook && shotForLook.code) || '' };
+    }
+    var afterForLook = measureLookRefsForToolExec(refsForLook);
+    var labelsForLook = [];
+    var movedForLook = 0;
+    Object.keys(beforeForLook.boxes).forEach(function (keyForLook) {
+      var boxBeforeForLook = beforeForLook.boxes[keyForLook];
+      var boxAfterForLook = afterForLook.boxes[keyForLook];
+      if (!boxAfterForLook) { movedForLook += 1; return; }
+      if (Math.abs(boxBeforeForLook.x - boxAfterForLook.x) > 3 || Math.abs(boxBeforeForLook.y - boxAfterForLook.y) > 3 ||
+          Math.abs(boxBeforeForLook.width - boxAfterForLook.width) > 3 || Math.abs(boxBeforeForLook.height - boxAfterForLook.height) > 3) {
+        movedForLook += 1;
+        return;
+      }
+      labelsForLook.push(boxAfterForLook);
+    });
+    var listedElementsForLook = [];
+    labelsForLook.forEach(function (labelForEl) {
+      var entryForEl = observeRegistryForToolExec.refs[String(labelForEl.ref)];
+      if (entryForEl && entryForEl.el) listedElementsForLook.push(entryForEl.el);
+    });
+    var obstaclesForLook = [];
+    try {
+      obstaclesForLook = measureLookObstaclesForToolExec(listedElementsForLook, afterForLook.width, afterForLook.height,
+        Math.max(0, Math.min(1000, Math.floor(Number(argsForLook && argsForLook.maxObstacles) || 0))));
+    } catch (eObstaclesForLook) {
+      obstaclesForLook = [];
+    }
+    var focusRefForLook = Number(argsForLook && argsForLook.focusRef);
+    var focusForLook = Number.isInteger(focusRefForLook) && focusRefForLook > 0
+      ? (measureLookRefsForToolExec([focusRefForLook]).boxes[focusRefForLook] || null) : null;
+    // The row the acted control sits in, so a crop around it can keep the row's name in view.
+    var focusRowForLook = null;
+    if (focusForLook) {
+      var focusEntryForLook = observeRegistryForToolExec.refs[String(focusRefForLook)];
+      var rowElForLook = null;
+      try { rowElForLook = focusEntryForLook && focusEntryForLook.el && focusEntryForLook.el.closest(ROW_CONTAINER_SELECTOR_FOR_OBSERVE); } catch (eRowForLook) { rowElForLook = null; }
+      var rowRectForLook = null;
+      try { rowRectForLook = rowElForLook ? rowElForLook.getBoundingClientRect() : null; } catch (eRowRectForLook) { rowRectForLook = null; }
+      if (rowRectForLook && rowRectForLook.width >= 2 && rowRectForLook.height >= 2) {
+        var rowLeftForLook = Math.max(0, rowRectForLook.left);
+        var rowTopForLook = Math.max(0, rowRectForLook.top);
+        focusRowForLook = {
+          x: Math.round(rowLeftForLook),
+          y: Math.round(rowTopForLook),
+          width: Math.round(Math.min(afterForLook.width, rowRectForLook.right) - rowLeftForLook),
+          height: Math.round(Math.min(afterForLook.height, rowRectForLook.bottom) - rowTopForLook)
+        };
+        if (!(focusRowForLook.width > 0 && focusRowForLook.height > 0)) focusRowForLook = null;
+      }
+    }
+    var outForLook = {
+      ok: true,
+      dataUrl: shotForLook.dataUrl,
+      viewport: { width: afterForLook.width, height: afterForLook.height },
+      labels: labelsForLook,
+      obstacles: obstaclesForLook,
+      moved: movedForLook
+    };
+    if (focusForLook) {
+      outForLook.focus = { x: focusForLook.x, y: focusForLook.y, width: focusForLook.width, height: focusForLook.height };
+      if (focusRowForLook) outForLook.focus.row = focusRowForLook;
+    }
+    return outForLook;
+  }
+
   // Scans for currently-open modal dialogs and menus so an action result can
   // flag lingering overlay state (e.g. a folder-picker dialog left open after a
   // click). Returns visible matches with their accessible name, capped.
@@ -5418,7 +5845,7 @@
     var ownStateChangedForClick = ownStateBeforeForClick !== '' &&
       readOwnControlStateForToolExec(elForClick) !== ownStateBeforeForClick;
     var changedForClick = ownStateChangedForClick || !!(diffForClick && (diffForClick.urlChanged || diffForClick.titleChanged || diffForClick.activeElementChanged ||
-      (diffForClick.visibleAlerts && diffForClick.visibleAlerts.length) ||
+      newVisibleAlertsForPageQuery(beforeSnapForClick.visibleAlerts, afterSnapForClick.visibleAlerts).length ||
       (diffForClick.counts && (diffForClick.counts.added || diffForClick.counts.removed || diffForClick.counts.textChanged || diffForClick.counts.attrChanged || diffForClick.counts.classChanged)) ||
       (!diffForClick.counts && mutationsForClick.length > 0)));
     return { ok: !dispatchErrForClick, changed: changedForClick, dispatch_error: dispatchErrForClick };
@@ -5570,7 +5997,14 @@
       expected_fingerprint: getElementFingerprintForPageQuery(elForClick),
       confirm_destructive: argsForClick.confirm === true
     }, contextForClick);
-    if (trustedForClick && trustedForClick.ok) return { ok: true, summary: 'clicked (trusted, escalated after synthetic no-op)' };
+    if (trustedForClick && trustedForClick.ok) {
+      // The trusted click measures the page too. Reporting it as a plain click told the model a
+      // control that ignored both clicks had worked.
+      if (trustedForClick.result && trustedForClick.result.no_observable_change) {
+        return { ok: true, summary: 'clicked (synthetic, then trusted); no observable change after either' };
+      }
+      return { ok: true, summary: 'clicked (trusted, escalated after synthetic no-op)' };
+    }
     return {
       ok: false,
       error: 'Synthetic click produced no observable change. Trusted click failed: '
@@ -6729,6 +7163,9 @@
     var preDialogsForAct = [];
     try { preDialogsForAct = snapshotOpenDialogsForPageQuery(); } catch (ePreDialogsForAct) { preDialogsForAct = []; }
     var preUrlForAct = (typeof location !== 'undefined') ? location.href : '';
+    // The page's message text now, to report only what the action made it say.
+    var messageRulesForAct = pageMessageRulesForToolExec();
+    var preMessagesForAct = snapshotPageMessagesForToolExec(messageRulesForAct);
     var firstPreparedForAct = preparedFillBatchForAct && preparedFillBatchForAct.fields.length
       ? preparedFillBatchForAct.fields[0].resolved
       : null;
@@ -6760,6 +7197,10 @@
     var toggleBeforeForAct = (resolvedForAct && (actionForAct === 'click' || actionForAct === 'press'))
       ? readToggleStateForToolExec(elForAct)
       : null;
+    // A press with no ref lands on whatever has focus, so that is the element a refused submit
+    // is read from.
+    var messageElForAct = elForAct || ((typeof document !== 'undefined' && document.activeElement !== document.body) ? document.activeElement : null);
+    var messageWatchForAct = preMessagesForAct ? startPageMessageWatchForToolExec(messageRulesForAct) : null;
 
     try {
       if (actionForAct === 'click') {
@@ -6802,6 +7243,7 @@
     try { telemetryForAct.t0 = buildVitalsStripForPageActionTelemetry(elForAct); } catch (eT0ForAct) { telemetryForAct.t0 = null; }
 
     if (effectForAct && effectForAct.consent_required && actionForAct !== 'fill') {
+      if (messageWatchForAct) messageWatchForAct.stop();
       return returnActForToolExec({ ok: false, consent_required: true, error: effectForAct.error || 'This action needs advanced automation; a permission prompt was opened. Approve it, then retry.' });
     }
 
@@ -6828,6 +7270,15 @@
     // snapshot describe the same moment.
     var postDialogsForAct = [];
     try { postDialogsForAct = snapshotOpenDialogsForPageQuery(); } catch (ePostDialogsForAct) { postDialogsForAct = []; }
+    var messagesForAct = null;
+    if (messageWatchForAct) {
+      try {
+        messagesForAct = collectActMessagesForToolExec(messageRulesForAct, preMessagesForAct, messageWatchForAct.stop(),
+          actionForAct, argsForAct, messageElForAct, preUrlForAct);
+      } catch (eMessagesForAct) {
+        messagesForAct = null;
+      }
+    }
     var actedStillConnectedForAct = !!(elForAct && elForAct.isConnected);
     // A commit-like click that left the dialog state unchanged is a prime "did it actually commit?"
     // ambiguity; flag it so the finisher captures L3 for review.
@@ -6943,6 +7394,8 @@
 
     var dialogsForAct = diffOpenDialogsForToolExec(preDialogsForAct, postDialogsForAct);
     if (dialogsForAct) resultForAct.dialogs = dialogsForAct;
+    // Ahead of items, so it is read before the long control list.
+    if (messagesForAct) resultForAct.messages = messagesForAct;
 
     if (postSnapForAct.items) resultForAct.items = postSnapForAct.items;
     if (postSnapForAct.text != null) resultForAct.text = postSnapForAct.text;
@@ -6951,6 +7404,10 @@
       resultForAct.partial = effectForAct.partial === true;
     }
     if (!okForAct && effectForAct && effectForAct.error) resultForAct.error = effectForAct.error;
+    // A commit click that left its dialog open, with nothing said, is the step where a model either
+    // clicks again or reports a save that did not happen. The agent loop reads this flag, takes it
+    // off before anything is saved, and shows the model the screen (agent/pageLookRules.js).
+    if (okForAct && telemetryForAct.commitLikeNoDialogChange && !messagesForAct) resultForAct._lookHint = 'dialog_stayed';
     updateOverlayOriginForToolExec(elForAct, placeForAct, originForAct, preOverlayElsForAct);
     return returnActForToolExec(resultForAct);
   }
@@ -9120,7 +9577,7 @@
             !diffForClick.titleChanged &&
             !diffForClick.activeElementChanged &&
             (!diffForClick.openDialogs || diffForClick.openDialogs.length === 0) &&
-            (!diffForClick.visibleAlerts || diffForClick.visibleAlerts.length === 0)
+            newVisibleAlertsForPageQuery(beforeSnapForClick.visibleAlerts, afterSnapForClick.visibleAlerts).length === 0
           );
           if (effectivelyEmptyForClick) {
             diffForClick.warning = 'The click dispatched but produced no observable DOM change within the 3s window (nothing added or removed, no text/attribute/class change, no navigation, no dialog or alert). Do NOT assume it succeeded. Handle two cases differently: (1) if you expected a menu, dropdown, popover, dialog, or similar to appear, this element most likely ignores synthetic DOM clicks (common for custom widgets such as Radix / Headless UI menu triggers) and needs trusted input, so retry ONCE with page_act (action "click") using the same selector and expected_fingerprint instead of repeating this DOM click; (2) otherwise the effect may be async (a network round-trip) or the click may have been intercepted, so verify by re-reading the relevant page state (findText, getPageContext, or findPageElements) before reporting. Do NOT repeat the identical DOM click expecting a different result.';
@@ -16058,6 +16515,9 @@ self.onmessage = function (e) {
   }
 
   ns.executeTool = executeToolForToolExec;
+  // The tab's half of a page_act or page_observe look, reached through content/main.js's
+  // __page_look__ delegation: the capture and the box of each listed ref on screen.
+  ns.capturePageLook = capturePageLookForToolExec;
   // The agent loop sizes the step limit for a page_spreadsheet call from its cell count.
   ns.spreadsheetStepLimitMs = spreadsheetStepLimitMsForToolExec;
   // Stamp result_ref onto a persisted tool-result JSON string (message id). Used by both

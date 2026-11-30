@@ -690,6 +690,23 @@
               <button class="stg-agent-manage-btn" data-action="set-tab" data-tab="skills">Manage Skills <span class="stg-agent-manage-count" id="settings-skills-count">(0)</span></button>
               <button class="stg-agent-manage-btn" data-action="set-tab" data-tab="memory">Manage Memory <span class="stg-agent-manage-count" id="settings-memory-count">(0)</span></button>
             </div>
+            <div class="stg-row stg-row-col" id="settings-site-notes-row">
+              <div class="stg-field-head">
+                <div class="stg-label">
+                  <strong>Learn how sites work</strong>
+                  <span>When an action on a page works, note what was clicked and what the page did, and give those notes to the assistant the next time it works on that site. Kept only in this browser. Typed text is never kept.</span>
+                </div>
+                <label class="ts"><input type="checkbox" id="settings-site-notes-toggle" data-action="toggle-site-notes"><span class="ts-slider"></span></label>
+              </div>
+              <div class="stg-site-notes">
+                <div class="stg-site-notes-head">
+                  <span class="stg-site-notes-summary" id="settings-site-notes-summary">No sites noted yet</span>
+                  <button class="btn-ghost btn-sm hidden" id="settings-site-notes-clear-btn" data-action="clear-site-notes">Clear all</button>
+                </div>
+                <ul class="stg-site-notes-list" id="settings-site-notes-list"></ul>
+                <button class="btn-ghost btn-sm hidden" id="settings-site-notes-more-btn" data-action="more-site-notes">Show more</button>
+              </div>
+            </div>
           </div>
 
           <div class="stg-section">
@@ -785,6 +802,21 @@
 
           <div class="stg-section">
             <div class="stg-section-title">Logs</div>
+            <div class="stg-row stg-row-col" id="settings-kept-shots-row">
+              <div class="stg-field-head">
+                <div class="stg-label">
+                  <strong>Keep screenshots for debugging</strong>
+                  <span>Keeps each screenshot the assistant takes, including the ones with numbered boxes on the page's controls, so you can view or download them from that chat's API log. Kept only in this browser, newest 50. A screenshot shows whatever was on the page.</span>
+                </div>
+                <label class="ts"><input type="checkbox" id="settings-kept-shots-toggle" data-action="toggle-keep-screenshots"><span class="ts-slider"></span></label>
+              </div>
+              <div class="stg-kept-shots">
+                <div class="stg-kept-shots-head">
+                  <span class="stg-kept-shots-summary" id="settings-kept-shots-summary">No screenshots kept</span>
+                  <button class="btn-ghost btn-sm hidden" id="settings-kept-shots-clear-btn" data-action="clear-kept-screenshots">Delete all</button>
+                </div>
+              </div>
+            </div>
             <div class="stg-data-row">
               <button class="btn-ghost btn-sm" data-action="set-tab" data-tab="logs">View API logs</button>
               <button class="btn-ghost btn-sm" data-action="set-tab" data-tab="page-action-logs">View page action logs</button>

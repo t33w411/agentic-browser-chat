@@ -570,6 +570,22 @@
           });
         return true;
       }
+      // A page_act or page_observe look: the screen and the box of each ref the result listed. The
+      // agent loop asks for it after the tool's result and draws the boxes itself. It hides the
+      // panel for the capture on its own, so it needs no mounted panel.
+      if (delegatedToolForContentMain === '__page_look__') {
+        var agentNsForLook = (typeof globalThis !== 'undefined' ? globalThis : self).ABChatAgent || {};
+        if (typeof agentNsForLook.capturePageLook !== 'function') {
+          sendResponseForContentMain({ ok: false, error: 'The look is not available in this tab yet. The page may still be loading.' });
+          return true;
+        }
+        Promise.resolve(agentNsForLook.capturePageLook(delegatedArgsForContentMain))
+          .then(function (resultForLook) { sendResponseForContentMain(resultForLook); })
+          .catch(function (errForLook) {
+            sendResponseForContentMain({ ok: false, error: (errForLook && errForLook.message) || 'The screen could not be captured.' });
+          });
+        return true;
+      }
       if (domToolsForDelegate[delegatedToolForContentMain]) {
         var agentNsForDelegate = (typeof globalThis !== 'undefined' ? globalThis : self).ABChatAgent || {};
         if (typeof agentNsForDelegate.executeTool !== 'function') {

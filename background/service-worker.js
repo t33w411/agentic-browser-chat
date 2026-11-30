@@ -15,6 +15,10 @@ importScripts(
   "../shared/domainConfig.js",
   "../shared/storage.js",
   "../shared/secondaryModels.js",
+  "../agent/siteNotesRules.js",
+  "./siteNotesImpl.js",
+  "../agent/debugScreenshotsRules.js",
+  "./debugScreenshotsImpl.js",
   "./injectionIndicator.js",
   "./tabMessaging.js",
   "./contextMenus.js",
@@ -5541,6 +5545,31 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
 
   if (messageForServiceWorker.action === 'pageActionLogOp') {
     dbHandlerForServiceWorker.handlePageActionLogOp(messageForServiceWorker, sendResponseForServiceWorker);
+    return true;
+  }
+
+  // Site notes (background/siteNotesImpl.js): the agent loop records and reads them, the panel's
+  // settings view lists and deletes them. The store refuses a write from a sender with a tab.
+  if (messageForServiceWorker.action === 'siteNotesOp') {
+    const siteNotesStoreForServiceWorker = (globalThis.ABChatBackground || {}).siteNotesStore;
+    if (!siteNotesStoreForServiceWorker) {
+      sendResponseForServiceWorker({ ok: false, error: 'Site notes are not available.' });
+      return false;
+    }
+    siteNotesStoreForServiceWorker.handleOp(messageForServiceWorker, senderForServiceWorker, sendResponseForServiceWorker);
+    return true;
+  }
+
+  // Kept screenshots (background/debugScreenshotsImpl.js): the agent loop adds them while the
+  // setting is on, the panel's API log viewer and settings view list, read and delete them. The
+  // store refuses an add from a sender with a tab.
+  if (messageForServiceWorker.action === 'debugScreenshotsOp') {
+    const debugScreenshotsStoreForServiceWorker = (globalThis.ABChatBackground || {}).debugScreenshotsStore;
+    if (!debugScreenshotsStoreForServiceWorker) {
+      sendResponseForServiceWorker({ ok: false, error: 'Kept screenshots are not available.' });
+      return false;
+    }
+    debugScreenshotsStoreForServiceWorker.handleOp(messageForServiceWorker, senderForServiceWorker, sendResponseForServiceWorker);
     return true;
   }
 

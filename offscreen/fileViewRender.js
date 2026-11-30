@@ -2,7 +2,8 @@
 // the pages of a PDF at full size, or contact sheets of page thumbnails. Which pages and how many
 // is decided in agent/fileViewRules.js; this file only draws. It also draws page_view's pictures:
 // items cut from a screen capture or downloaded, and the numbered grids they go into, laid out by
-// agent/pageViewRules.js.
+// agent/pageViewRules.js; and a page_act or page_observe look, the screen with each listed
+// control's ref drawn on it, laid out by agent/pageLookRules.js.
 //
 // It needs a page canvas and pdf.js (through pdfRaster.js), so it lives in the offscreen
 // document, where the agent loop runs, and in no other script list. Canvases are encoded with
@@ -84,8 +85,9 @@
   }
 
   // A picture for the model: as it is when it is small enough and of a type every provider takes,
-  // otherwise drawn on white and encoded as JPEG. Resolves to { dataUrl, width, height }, where
-  // width and height are the picture's own size.
+  // otherwise drawn on white and encoded as JPEG. Resolves to { dataUrl, width, height,
+  // pictureWidth, pictureHeight }, where width and height are the source picture's own size and
+  // pictureWidth and pictureHeight are the size of the picture in dataUrl.
   function scaleImageForFileViewRender(dataUrlForScale, optionsForScale) {
     var rules = rulesForFileViewRender();
     var optsForScale = optionsForScale || {};
@@ -100,7 +102,7 @@
         if (fitsForScale
             && PASS_THROUGH_TYPES_FOR_FILE_VIEW_RENDER.indexOf(decodedForScale.mime) !== -1
             && String(dataUrlForScale).length <= PASS_THROUGH_MAX_CHARS_FOR_FILE_VIEW_RENDER) {
-          return { dataUrl: String(dataUrlForScale), width: widthForScale, height: heightForScale };
+          return { dataUrl: String(dataUrlForScale), width: widthForScale, height: heightForScale, pictureWidth: widthForScale, pictureHeight: heightForScale };
         }
         var factorForScale = Math.min(1, maxEdgeForScale / Math.max(widthForScale, heightForScale));
         // An SVG with no pixels of its own is drawn as large as the limit allows.
@@ -111,9 +113,11 @@
         contextForScale.fillRect(0, 0, canvasForScale.width, canvasForScale.height);
         contextForScale.drawImage(decodedForScale.source, 0, 0, canvasForScale.width, canvasForScale.height);
         var encodedForScale = canvasForScale.toDataURL('image/jpeg', qualityForScale);
+        var pictureWidthForScale = canvasForScale.width;
+        var pictureHeightForScale = canvasForScale.height;
         canvasForScale.width = 0;
         canvasForScale.height = 0;
-        return { dataUrl: encodedForScale, width: widthForScale, height: heightForScale };
+        return { dataUrl: encodedForScale, width: widthForScale, height: heightForScale, pictureWidth: pictureWidthForScale, pictureHeight: pictureHeightForScale };
       } finally {
         decodedForScale.done();
       }
@@ -398,12 +402,80 @@
     });
   }
 
+  // A page_act or page_observe look: the capture scaled to the size the model is sent, with a red
+  // box round each listed control on screen and its ref in a tag beside the box. labels: [{ ref, x,
+  // y, width, height }] in CSS pixels of a viewport of viewport.width; agent/pageLookRules.js moves
+  // them into the picture and places the tags. Boxes are drawn before tags, so no box line crosses
+  // a number. Resolves to { dataUrl, width, height, drawn }, where drawn lists the refs boxed.
+  // options: { focus, obstacles }, both in CSS pixels of the viewport. focus, the acted control's
+  // box, lets pageLookRules.planPicture crop to the area around it; obstacles are the other
+  // controls on screen, which tags keep clear of. Returns cropped: true when it cropped.
+  function labelRefsForFileViewRender(captureDataUrlForLabels, labelsForDraw, viewportForDraw, optionsForDraw) {
+    var drawOptions = optionsForDraw || {};
+    var rules = rulesForFileViewRender();
+    var lookRules = (globalScopeForFileViewRender.ABChatAgent || {}).pageLookRules;
+    if (!lookRules) return Promise.reject(new Error('The look rules are not loaded.'));
+    var limits = lookRules.LIMITS;
+    var colors = lookRules.COLORS;
+    return decodeForFileViewRender(captureDataUrlForLabels).then(function (decodedForLabels) {
+      try {
+        var widthForLabels = decodedForLabels.width;
+        var heightForLabels = decodedForLabels.height;
+        if (!(widthForLabels > 0 && heightForLabels > 0)) throw new Error('The capture has no size.');
+        var planForLabels = lookRules.planPicture({ width: widthForLabels, height: heightForLabels }, viewportForDraw,
+          drawOptions.focus || null, rules.LIMITS.imageEdge);
+        var canvasForLabels = canvasForFileViewRender(planForLabels.picture.width, planForLabels.picture.height);
+        var contextForLabels = canvasForLabels.getContext('2d');
+        var sourceForLabels = planForLabels.source;
+        contextForLabels.drawImage(decodedForLabels.source, sourceForLabels.x, sourceForLabels.y, sourceForLabels.width, sourceForLabels.height,
+          0, 0, canvasForLabels.width, canvasForLabels.height);
+        var pictureForLabels = { width: canvasForLabels.width, height: canvasForLabels.height };
+        var boxesForLabels = lookRules.scaleBoxes(labelsForDraw, viewportForDraw, pictureForLabels, planForLabels.crop);
+        var obstaclesForLabels = lookRules.scaleRects(drawOptions.obstacles || [], viewportForDraw, pictureForLabels, planForLabels.crop);
+        contextForLabels.font = '700 ' + limits.tagFontPx + 'px system-ui, -apple-system, "Segoe UI", sans-serif';
+        var tagWidthsForLabels = {};
+        boxesForLabels.forEach(function (boxForWidth) {
+          tagWidthsForLabels[boxForWidth.ref] = contextForLabels.measureText(String(boxForWidth.ref)).width + limits.tagPadPx * 2;
+        });
+        var placedForLabels = lookRules.placeTags(boxesForLabels, tagWidthsForLabels, pictureForLabels, obstaclesForLabels);
+        contextForLabels.lineWidth = limits.boxLinePx;
+        contextForLabels.strokeStyle = colors.box;
+        placedForLabels.forEach(function (placedForBox) {
+          var boxForStroke = placedForBox.box;
+          contextForLabels.strokeRect(boxForStroke.x + 1, boxForStroke.y + 1, Math.max(1, boxForStroke.width - 2), Math.max(1, boxForStroke.height - 2));
+        });
+        contextForLabels.textBaseline = 'middle';
+        contextForLabels.textAlign = 'left';
+        placedForLabels.forEach(function (placedForTag) {
+          var tagForDraw = placedForTag.tag;
+          contextForLabels.fillStyle = colors.tag;
+          contextForLabels.fillRect(tagForDraw.x, tagForDraw.y, tagForDraw.width, tagForDraw.height);
+          contextForLabels.fillStyle = colors.text;
+          contextForLabels.fillText(String(placedForTag.ref), tagForDraw.x + limits.tagPadPx, tagForDraw.y + tagForDraw.height / 2 + 0.5);
+        });
+        var encodedForLabels = canvasForLabels.toDataURL('image/jpeg', rules.LIMITS.pageQuality);
+        canvasForLabels.width = 0;
+        canvasForLabels.height = 0;
+        return {
+          dataUrl: encodedForLabels,
+          width: pictureForLabels.width,
+          height: pictureForLabels.height,
+          cropped: !!planForLabels.crop,
+          drawn: placedForLabels.map(function (placedForRef) { return placedForRef.ref; })
+        };
+      } finally {
+        decodedForLabels.done();
+      }
+    });
+  }
+
   nsForFileViewRender.fileViewRender = {
     scaleImage: scaleImageForFileViewRender,
     renderPdf: renderPdfForFileViewRender,
     cropRegions: cropRegionsForFileViewRender,
     loadPicture: loadPictureForFileViewRender,
-    composeGrid: composeGridForFileViewRender
+    composeGrid: composeGridForFileViewRender,
+    labelRefs: labelRefsForFileViewRender
   };
   globalScopeForFileViewRender.ABChatOffscreen = nsForFileViewRender;
 })();
