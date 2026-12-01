@@ -589,6 +589,9 @@
 
     var onDocumentKeydownForContentSelector = function (evtForContentSelector) {
       if (evtForContentSelector.key === "Escape") {
+        // This press only closes the menu. The panel's Esc handlers listen further along the
+        // event's path, and would otherwise also turn selection mode off on the same press.
+        evtForContentSelector.stopPropagation();
         removeContextMenuForContentSelector();
       }
     };

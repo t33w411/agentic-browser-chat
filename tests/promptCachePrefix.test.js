@@ -13,6 +13,11 @@
 // instructions were appended to the newest user turn only and left the earlier turn when the next
 // message came. The test within one run passes on both, by design: it guards the steps of a run,
 // which the old note did not break. The database test needs the new field, so it has no old form.
+//
+// The compaction test was checked the same way. Over HEAD it fails because there is no summary
+// message, the summary being in the system message. Over the new code with the skills list left
+// out of the loop's updateChat it fails at message 1, because the next run builds the summary
+// message without the list.
 
 const test = require('node:test');
 const assert = require('node:assert');
@@ -36,6 +41,7 @@ require('../agent/builtinGuides.js');
 require('../agent/contextBuilder.js');
 require('../agent/client.js');
 require('../agent/researchMode.js');
+require('../agent/compactor.js');
 require('../offscreen/agentRun.js');
 require('../background/panelDataRepoImpl.js');
 const realRepoForTest = globalThis.ABChatShared.panelDataRepo;
@@ -52,16 +58,21 @@ function copyForTest(value) {
 // A chat store that, like the database, never shares objects with its callers.
 function createStoreForTest() {
   const records = [];
+  const chat = {};
   let nextId = 1;
   return {
     records: records,
-    addUserMessage: function (fields) {
-      const record = Object.assign({ id: nextId++, chatId: 1, role: 'user' }, fields);
+    chat: chat,
+    addMessage: function (fields) {
+      const record = Object.assign({ id: nextId++, chatId: 1 }, fields);
       records.push(record);
       return record;
     },
+    addUserMessage: function (fields) {
+      return this.addMessage(Object.assign({ role: 'user' }, fields));
+    },
     repo: {
-      getChat: async function () { return { id: 1, messages: copyForTest(records) }; },
+      getChat: async function () { return Object.assign(copyForTest(chat), { id: 1, messages: copyForTest(records) }); },
       createMessage: async function (chatId, record) {
         const saved = Object.assign(copyForTest(record), { id: nextId++, chatId: chatId });
         records.push(saved);
@@ -72,7 +83,10 @@ function createStoreForTest() {
         if (target) Object.assign(target, copyForTest(updates));
         return target ? copyForTest(target) : null;
       },
-      updateChat: async function () { return null; }
+      updateChat: async function (chatId, patch) {
+        Object.assign(chat, copyForTest(patch));
+        return null;
+      }
     }
   };
 }
@@ -185,6 +199,51 @@ test('every request within a run begins with the request before it, when nothing
   assert.strictEqual(run.length, 3);
   assertStartsWithForTest(run[1], run[0]);
   assertStartsWithForTest(run[2], run[1]);
+});
+
+test('a compacted chat keeps the system message every chat shares, and its summary message is the same in the next run', async function () {
+  const store = createStoreForTest();
+  store.addUserMessage({ content: '/weekly-report', md: '/weekly-report' });
+  store.addMessage({ role: 'assistant', content: '', tool_calls: [toolCallForTest('k1', 'skill', { operation: 'read', slug: 'weekly-report' })] });
+  store.addMessage({ role: 'tool', tool_call_id: 'k1', content: JSON.stringify({ ok: true, operation: 'read', id: 41, title: 'Weekly report', body: 'Step 1.' }) });
+  store.addMessage({ role: 'assistant', content: 'Report drafted. ' + 'x'.repeat(3200), md: 'Report drafted.' });
+  store.addUserMessage({ content: 'now the monthly one', md: 'now the monthly one' });
+  store.addMessage({ role: 'assistant', content: 'Monthly drafted.', md: 'Monthly drafted.' });
+  store.addUserMessage({ content: 'and a summary', md: 'and a summary' });
+
+  const realFetchForTest = globalThis.fetch;
+  globalThis.fetch = async function () {
+    return { ok: true, status: 200, json: async function () { return { model: 'stub', choices: [{ message: { content: 'The user asked for reports.' } }], usage: null }; } };
+  };
+  let firstRun;
+  try {
+    // A small window makes this run compact; the next run passes none, so it only reads what was saved.
+    firstRun = await runOnceForTest(store, function () {
+      return { message: { role: 'assistant', content: 'Summary written.' }, usage: null };
+    }, { targetTabId: 812, initiatorTabId: 812, contextWindow: 1000 });
+  } finally {
+    globalThis.fetch = realFetchForTest;
+  }
+  const summaryMessage = firstRun[0][1];
+  assert.strictEqual(summaryMessage.role, 'user');
+  assert.ok(summaryMessage.content.indexOf('The user asked for reports.') !== -1, 'the run that compacted sends the summary');
+  assert.ok(summaryMessage.content.indexOf('- /weekly-report: Weekly report (note id: 41)') !== -1, 'and lists the skill');
+  assert.ok(firstRun[0][0].content.indexOf('The user asked for reports.') === -1, 'the summary stays out of the system message');
+
+  // A chat that was never compacted sends the same system message, so both read one cache entry.
+  const freshStore = createStoreForTest();
+  freshStore.addUserMessage({ content: 'hello', md: 'hello' });
+  const freshRun = await runOnceForTest(freshStore, function () {
+    return { message: { role: 'assistant', content: 'Hi.' }, usage: null };
+  }, { targetTabId: 812, initiatorTabId: 812 });
+  assert.strictEqual(firstRun[0][0].content, freshRun[0][0].content);
+
+  store.addUserMessage({ content: 'shorter please', md: 'shorter please' });
+  const secondRun = await runOnceForTest(store, function () {
+    return { message: { role: 'assistant', content: 'Shorter.' }, usage: null };
+  }, { targetTabId: 812, initiatorTabId: 812 });
+
+  assertStartsWithForTest(secondRun[0], firstRun[firstRun.length - 1]);
 });
 
 test('the database keeps the tab id a later request builds the note from, and nothing else in its place', async function () {

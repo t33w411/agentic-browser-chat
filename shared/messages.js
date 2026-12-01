@@ -105,6 +105,12 @@
     //   cancelDelegatedPageTools: offscreen → SW → content. A run stopped while a page_act or
     //                            page_spreadsheet was running in the tab; the call stops
     //                            before its next click or keystroke.
+    //   agentCompactNow:         content → SW. The /compact command. SW ensures the offscreen
+    //                            doc, relays it, and answers { ok, reason } when it ends.
+    //   agentCompactNowOffscreen: SW → offscreen. The relayed /compact; the offscreen doc
+    //                            refuses a chat with a run and answers when the summary is saved.
+    agentCompactNow: "agentCompactNow",
+    agentCompactNowOffscreen: "agentCompactNowOffscreen",
     agentRunStart: "agentRunStart",
     offscreenStreamBroadcast: "offscreenStreamBroadcast",
     offscreenCancelRequest: "offscreenCancelRequest",

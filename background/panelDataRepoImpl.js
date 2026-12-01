@@ -415,6 +415,27 @@
     return stringIdForPanelDataRepo ? stringIdForPanelDataRepo : null;
   }
 
+  // The skills compaction found read in folded turns: { slug, id, title } each. The compactor caps
+  // and orders the list; this keeps only well-formed entries, so a bad write cannot reach the prompt.
+  function normalizeCompactionSkillsReadForPanelDataRepo(rawListForPanelDataRepo) {
+    if (!Array.isArray(rawListForPanelDataRepo)) return [];
+    var keptForPanelDataRepo = [];
+    for (var iForPanelDataRepo = 0; iForPanelDataRepo < rawListForPanelDataRepo.length && keptForPanelDataRepo.length < 50; iForPanelDataRepo++) {
+      var entryForPanelDataRepo = rawListForPanelDataRepo[iForPanelDataRepo];
+      if (!entryForPanelDataRepo || typeof entryForPanelDataRepo !== 'object') continue;
+      var slugForPanelDataRepo = typeof entryForPanelDataRepo.slug === 'string' ? entryForPanelDataRepo.slug.trim().slice(0, 60) : '';
+      var idForPanelDataRepo = Number(entryForPanelDataRepo.id);
+      if (!Number.isInteger(idForPanelDataRepo) || idForPanelDataRepo <= 0) idForPanelDataRepo = 0;
+      if (!slugForPanelDataRepo && !idForPanelDataRepo) continue;
+      keptForPanelDataRepo.push({
+        slug: slugForPanelDataRepo,
+        id: idForPanelDataRepo,
+        title: typeof entryForPanelDataRepo.title === 'string' ? entryForPanelDataRepo.title.trim().slice(0, 120) : ''
+      });
+    }
+    return keptForPanelDataRepo;
+  }
+
   async function createChatForPanelDataRepo(chatInputForPanelDataRepo) {
     var dbForPanelDataRepo = requireDbForPanelDataRepo();
     var inputForPanelDataRepo = chatInputForPanelDataRepo || {};
@@ -430,6 +451,7 @@
       // The chat's reasoning effort, '' for the model default. Written with lastModel.
       lastReasoningEffort: normalizeReasoningEffortForPanelDataRepo(inputForPanelDataRepo.lastReasoningEffort),
       compactionSummary: String(inputForPanelDataRepo.compactionSummary || ''),
+      compactionSkillsRead: normalizeCompactionSkillsReadForPanelDataRepo(inputForPanelDataRepo.compactionSkillsRead),
       compactedThroughMessageId: normalizeCompactedThroughMessageIdForPanelDataRepo(inputForPanelDataRepo.compactedThroughMessageId),
       compactionUpdatedAt: inputForPanelDataRepo.compactionUpdatedAt
         ? normalizeTimestampForPanelDataRepo(inputForPanelDataRepo.compactionUpdatedAt, nowForPanelDataRepo)
@@ -481,6 +503,9 @@
     }
     if (patchForUpdate.compactionSummary != null) {
       updateForPanelDataRepo.compactionSummary = String(patchForUpdate.compactionSummary);
+    }
+    if (Object.prototype.hasOwnProperty.call(patchForUpdate, 'compactionSkillsRead')) {
+      updateForPanelDataRepo.compactionSkillsRead = normalizeCompactionSkillsReadForPanelDataRepo(patchForUpdate.compactionSkillsRead);
     }
     if (Object.prototype.hasOwnProperty.call(patchForUpdate, 'compactedThroughMessageId')) {
       updateForPanelDataRepo.compactedThroughMessageId = normalizeCompactedThroughMessageIdForPanelDataRepo(patchForUpdate.compactedThroughMessageId);

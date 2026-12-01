@@ -14167,6 +14167,17 @@
       return true;
     }
 
+    // Esc turns the content selector off before it hides the panel, because the selector's only
+    // switch is in the panel and a hidden panel would leave the page highlighting. Same route as
+    // the header button. Reports whether the selector was on and is now off.
+    function turnOffContentSelectorFromShortcutForPanelRuntime() {
+      const nsForSelectorShortcut = globalThis.ABChatContent || {};
+      if (!nsForSelectorShortcut.state || !nsForSelectorShortcut.state.isContentSelectorEnabled) return false;
+      const toolForSelectorShortcut = nsForSelectorShortcut.tools && nsForSelectorShortcut.tools.contentSelector;
+      if (!toolForSelectorShortcut || typeof toolForSelectorShortcut.setEnabled !== 'function') return false;
+      return toolForSelectorShortcut.setEnabled(false) === true;
+    }
+
     // Cmd/Ctrl+Enter clicks the Save button of the editor holding focus, so it runs exactly the
     // button's path and does nothing while that button is hidden or disabled.
     const EDITOR_SAVE_BUTTONS_FOR_PANEL_RUNTIME = [
@@ -14208,7 +14219,9 @@
         if (evtForShortcut.key === 'Escape') {
           // A held Esc would otherwise walk down every layer and then hide the panel.
           if (hasModifierForShortcut || evtForShortcut.repeat) return;
-          if (closeTopPanelLayerForPanelRuntime() || hidePanelFromShortcutForPanelRuntime()) {
+          if (closeTopPanelLayerForPanelRuntime()
+              || turnOffContentSelectorFromShortcutForPanelRuntime()
+              || hidePanelFromShortcutForPanelRuntime()) {
             evtForShortcut.preventDefault();
           }
           return;
@@ -14226,19 +14239,23 @@
     // Esc pressed with focus outside the panel still closes a modal overlay when one is showing.
     // Each covers the whole viewport, so while one is up the user is not working in the page;
     // this is also how Esc reaches an overlay after closing its content search bar, which
-    // leaves focus on the page body. It never hides the panel, which needs focus inside it.
-    // Keys from inside the panel belong to the mount handler above.
+    // leaves focus on the page body. With no overlay up it turns the content selector off, since
+    // a click on the page in selection mode moves focus there. It never hides the panel, which
+    // needs focus inside it. Keys from inside the panel belong to the mount handler above.
     function handlePageEscapeForPanelRuntime(evtForPageEscape) {
       if (isStaleFocusGuardForPanelRuntime()) {
         document.removeEventListener('keydown', handlePageEscapeForPanelRuntime);
         return;
       }
       if (evtForPageEscape.key !== 'Escape' || evtForPageEscape.isComposing) return;
+      // A held Esc would otherwise close an overlay and then turn the selector off.
+      if (evtForPageEscape.repeat) return;
       const originForPageEscape = typeof evtForPageEscape.composedPath === 'function'
         ? evtForPageEscape.composedPath()[0]
         : evtForPageEscape.target;
       if (isNodeWithinPanelForPanelRuntime(originForPageEscape)) return;
-      closeTopModalOverlayForPanelRuntime();
+      if (closeTopModalOverlayForPanelRuntime()) return;
+      turnOffContentSelectorFromShortcutForPanelRuntime();
     }
     document.addEventListener('keydown', handlePageEscapeForPanelRuntime);
 
@@ -14772,7 +14789,8 @@
     var loadedImageModelsForPanelRuntime = [];
     var loadedChatModelsForPanelRuntime = [];
     // v17 added supportedEfforts. Bump on any change to the mapped model's fields, or cached entries
-    // without the new field serve for up to the 6-hour TTL.
+    // without the new field serve for up to the 6-hour TTL. tests/browser/lib/panelPage.mjs and
+    // tests/browser/extension/models.mjs seed the cache under this key, so bump all three together.
     const MODEL_CACHE_KEY_FOR_PANEL_RUNTIME = 'abchat_model_cache_v17';
     const ROUTER_EXCEPTION_MODEL_IDS_FOR_PANEL_RUNTIME = ['openrouter/auto', 'openrouter/free'];
     // OpenRouter variant suffixes this extension cannot drive. ':batch' queues the request and
@@ -16669,10 +16687,16 @@
     // Real input tokens (prompt_tokens) of the turn currently shown in the counter, used to cap the
     // system+tools estimate so a current-config estimate can never exceed the turn's actual usage.
     let overheadCapForPanelRuntime = 0;
+    // The counter shows a request's size beside the chat's running cost, with no room in the row to
+    // say so. Without these lines its cost reads as a per-request price, and a total that rises after
+    // a compaction shrank the request looks like a fault.
+    let counterMeaningLinesForPanelRuntime = [];
 
-    function applySystemOverheadTitleForPanelRuntime() {
+    // The counter's hover title: what its two numbers mean, then the system+tools estimate.
+    function applyTokenCounterTitleForPanelRuntime() {
       const counterForOverheadTitle = root.getElementById('abchat-token-counter');
       if (!counterForOverheadTitle) return;
+      const linesForTitle = counterMeaningLinesForPanelRuntime.slice();
       // system+tools is physically a subset of the turn's prompt_tokens, so cap the estimate at the
       // real input. This also stops a current-config estimate from dwarfing an older turn that was
       // sent with a smaller (or no) tool set, which otherwise read as overhead larger than the total.
@@ -16684,9 +16708,12 @@
         const overheadShareLabelForTitle = rawOverheadShareForTitle < 1
           ? '<1%'
           : '~' + Math.min(100, Math.round(rawOverheadShareForTitle)) + '%';
-        counterForOverheadTitle.title = 'System + tools ≈ '
+        linesForTitle.push('System + tools ≈ '
           + formatTokenAmountForPanelRuntime(cappedOverheadForTitle, true)
-          + ' tok (est.), ' + overheadShareLabelForTitle + " of this turn's input";
+          + ' tok (est.), ' + overheadShareLabelForTitle + " of this turn's input");
+      }
+      if (linesForTitle.length > 0) {
+        counterForOverheadTitle.title = linesForTitle.join('\n');
       } else {
         counterForOverheadTitle.removeAttribute('title');
       }
@@ -16748,7 +16775,7 @@
           costCategory: costCategoryForOverhead
         }, toolDefsForOverhead);
         systemOverheadEstimateForPanelRuntime = Number(estimateForOverhead) || 0;
-        applySystemOverheadTitleForPanelRuntime();
+        applyTokenCounterTitleForPanelRuntime();
       } catch (eOverhead) {
       } finally {
         systemOverheadEstimateRefreshingForPanelRuntime = false;
@@ -16780,7 +16807,7 @@
         : 0;
       const totalTokensForDisplay = Math.max(0, rawTotalTokensForDisplay - reasoningTokensForDisplay);
       const numCumulativeCost = Number(cumulativeCost) || 0;
-      if (!totalTokensForDisplay && !numCumulativeCost) { counterElForDisplay.textContent = ''; counterElForDisplay.style.color = 'var(--text-muted,#888)'; counterElForDisplay.removeAttribute('title'); return; }
+      if (!totalTokensForDisplay && !numCumulativeCost) { counterMeaningLinesForPanelRuntime = []; counterElForDisplay.textContent = ''; counterElForDisplay.style.color = 'var(--text-muted,#888)'; counterElForDisplay.removeAttribute('title'); return; }
       const tokensLabelForDisplay = formatTokenAmountForPanelRuntime(totalTokensForDisplay, true);
 
       // Context fill: estimate budget from active model and show fill fraction.
@@ -16837,16 +16864,24 @@
       }
       counterElForDisplay.style.color = contextColorForDisplay;
 
+      const costLabelForDisplay = numCumulativeCost < 0.00001
+        ? '<$0.00001'
+        : '$' + numCumulativeCost.toFixed(5);
+      counterMeaningLinesForPanelRuntime = [];
+      if (totalTokensForDisplay > 0) {
+        counterMeaningLinesForPanelRuntime.push(tokensLabelForDisplay + ' tok is the size of the last request.');
+      }
+      if (numCumulativeCost > 0) {
+        counterMeaningLinesForPanelRuntime.push('~' + costLabelForDisplay + ' is the total spent in this chat so far.');
+      }
+
       const rawPromptTokensForOverhead = (usageObj && Number(usageObj.prompt_tokens)) || 0;
       overheadCapForPanelRuntime = rawPromptTokensForOverhead > 0 ? rawPromptTokensForOverhead : totalTokensForDisplay;
-      applySystemOverheadTitleForPanelRuntime();
+      applyTokenCounterTitleForPanelRuntime();
       refreshSystemOverheadEstimateForPanelRuntime();
 
       const tokenPartForDisplay = tokensLabelForDisplay + contextFillLabelForDisplay + ' tok' + contextPercentLabelForDisplay;
       if (numCumulativeCost > 0) {
-        const costLabelForDisplay = numCumulativeCost < 0.00001
-          ? '<$0.00001'
-          : '$' + numCumulativeCost.toFixed(5);
         counterElForDisplay.textContent = tokenPartForDisplay + ' · ~' + costLabelForDisplay;
       } else {
         counterElForDisplay.textContent = tokenPartForDisplay;
@@ -16854,6 +16889,7 @@
     }
 
     function clearSessionTokenCounterForPanelRuntime() {
+      counterMeaningLinesForPanelRuntime = [];
       const counterForClear = root.getElementById('abchat-token-counter');
       if (counterForClear) counterForClear.remove();
     }
@@ -19085,6 +19121,10 @@
         showSkillErr('Commands starting with ' + builtinGuidesForSave.SLUG_PREFIX + ' are reserved for built-in guides.');
         return;
       }
+      if (slugForSave === getCompactCommandSlugForPanelRuntime()) {
+        showSkillErr('/' + slugForSave + ' is a built-in command. Choose another command.');
+        return;
+      }
       if (slugForSave.length > skillSlugMaxLenForPanelRuntime) { showSkillErr('Command must be ' + skillSlugMaxLenForPanelRuntime + ' characters or fewer.'); return; }
       if (!titleForSave) { showSkillErr('Title is required.'); return; }
       if (titleForSave.length > skillTitleMaxLenForPanelRuntime) { showSkillErr('Title must be ' + skillTitleMaxLenForPanelRuntime + ' characters or fewer.'); return; }
@@ -19461,6 +19501,11 @@
         ? ''
         : chatTaForSend.value.trim();
       if (!isResendForPanelRuntime && !text) return;
+      // Before the draft lock is taken, so clearing the command goes through the ordinary save.
+      if (!isResendForPanelRuntime && isCompactCommandForPanelRuntime(text)) {
+        await runCompactCommandForPanelRuntime(chatTaForSend);
+        return;
+      }
       const draftScopeForSend = isResendForPanelRuntime
         ? null
         : (draftMountedScopeForPanelRuntime || getActiveInputDraftScopeForPanelRuntime());
@@ -19773,6 +19818,122 @@
         offscreenInitiatedChatsForPanelRuntime.delete(chatId);
         setSendingUIStateForPanelRuntime();
         appendSystemMsgToContainerForPanelRuntime('Could not start the agent run. Please try again.');
+      }
+    }
+
+    // ---- The /compact command ----
+    // A message that is exactly "/compact" never reaches the model. It asks the offscreen document to
+    // fold the chat's history into its summary now, keeping the latest user turns in full. The
+    // compactor owns the rules and the command's name; the panel only words the answer.
+
+    function getCompactCommandSlugForPanelRuntime() {
+      const compactorForSlug = (globalThis.ABChatAgent || {}).compactor;
+      return (compactorForSlug && compactorForSlug.COMMAND_SLUG) || 'compact';
+    }
+
+    function isCompactCommandForPanelRuntime(textForCommand) {
+      return String(textForCommand || '').trim().toLowerCase() === '/' + getCompactCommandSlugForPanelRuntime();
+    }
+
+    function compactCommandReplyForPanelRuntime(resultForReply) {
+      const compactorForReply = (globalThis.ABChatAgent || {}).compactor;
+      const keptForReply = (compactorForReply && compactorForReply.KEPT_USER_TURNS) || 2;
+      const reasonForReply = resultForReply && resultForReply.ok === true ? 'ok' : String((resultForReply && resultForReply.reason) || '');
+      switch (reasonForReply) {
+        case 'ok':
+          return 'Condensed the earlier part of this chat into a summary. Your last ' + keptForReply + ' messages and the replies to them stay in full.';
+        case 'too-few-turns':
+          return 'Nothing to condense yet. Your last ' + keptForReply + ' messages and the replies to them always stay in full.';
+        case 'nothing-new':
+          return 'Nothing new to condense. Everything before your last ' + keptForReply + ' messages is already in the summary.';
+        case 'running':
+          return 'A response is in progress in this chat. Condense it once the response finishes.';
+        case 'busy':
+          return 'This chat is already being condensed.';
+        case 'no-key':
+          return 'No API key set. Please add your OpenRouter API key in Settings.';
+        case 'summary-failed':
+          return 'Could not condense this chat because the summary request failed. Try again in a moment.';
+        default:
+          return 'Could not condense this chat. Try again in a moment.';
+      }
+    }
+
+    // Clears the command and checks what the panel can, then leaves the compaction running so the
+    // composer is free. A message sent meanwhile starts a run that waits for the summary.
+    async function runCompactCommandForPanelRuntime(chatTaForCompact) {
+      if (!chatTaForCompact) return;
+      chatTaForCompact.value = '';
+      updateAutoExpandForTextareaForPanelRuntime(chatTaForCompact);
+      try { await saveDraftForPanelRuntime(); } catch (errForCompactDraft) { /* the next keystroke saves it */ }
+
+      const chatIdForCompact = (S.activeChatId !== null && S.activeChatId !== undefined && Number.isFinite(Number(S.activeChatId)))
+        ? Number(S.activeChatId)
+        : null;
+      if (chatIdForCompact === null) {
+        // A new chat shows its start screen, which hides the message list, so this answer is a toast.
+        const toastForCompact = ABChatContent && ABChatContent.ui && ABChatContent.ui.toast;
+        if (toastForCompact && typeof toastForCompact.show === 'function') {
+          toastForCompact.show('Nothing to condense yet. Start the chat first.', { durationMs: 4500 });
+        }
+        return;
+      }
+      if (remoteStreamingChatsForPanelRuntime.has(chatIdForCompact) || offscreenInitiatedChatsForPanelRuntime.has(chatIdForCompact)) {
+        appendSystemMsgToContainerForPanelRuntime(compactCommandReplyForPanelRuntime({ ok: false, reason: 'running' }));
+        return;
+      }
+      const apiKeyForCompact = await getApiKeyForPanelRuntime();
+      if (!apiKeyForCompact) {
+        appendSystemMsgToContainerForPanelRuntime(compactCommandReplyForPanelRuntime({ ok: false, reason: 'no-key' }));
+        return;
+      }
+      const modelSelectForCompact = root.querySelector('.model-select');
+      const modelForCompact = (modelSelectForCompact && modelSelectForCompact.value) ? modelSelectForCompact.value : DEFAULT_MODEL_FOR_PANEL_RUNTIME;
+      const secondaryModelsForCompact = await getStoredSecondaryModelsForPanelRuntime();
+      if (Number(S.activeChatId) === chatIdForCompact) showCompactingBubbleForPanelRuntime();
+      void finishCompactCommandForPanelRuntime(chatIdForCompact, {
+        chatId: chatIdForCompact,
+        apiKey: apiKeyForCompact,
+        model: modelForCompact,
+        cheapModel: secondaryModelsForCompact.cheap
+      });
+    }
+
+    async function finishCompactCommandForPanelRuntime(chatIdForFinish, paramsForFinish) {
+      let resultForFinish = null;
+      try {
+        resultForFinish = await new Promise(function (resolveForFinish) {
+          try {
+            chrome.runtime.sendMessage({ action: 'agentCompactNow', params: paramsForFinish }, function (answerForFinish) {
+              if (chrome.runtime.lastError) { resolveForFinish(null); return; }
+              resolveForFinish(answerForFinish || null);
+            });
+          } catch (errForFinishSend) {
+            resolveForFinish(null);
+          }
+        });
+      } finally {
+        removeCompactingBubbleForPanelRuntime();
+      }
+      // Re-read the chat before the reply goes up, so the divider shows where the history now
+      // starts. The other tabs get the same change from the chat-row broadcast. Re-reading first
+      // also means that broadcast finds nothing new here and does not repaint over the reply.
+      if (resultForFinish && resultForFinish.ok === true) {
+        const repoForFinish = getPanelDataRepoForPanelRuntime();
+        if (repoForFinish && typeof repoForFinish.getChat === 'function') {
+          try {
+            const chatForFinish = await repoForFinish.getChat(chatIdForFinish);
+            if (chatForFinish) {
+              refreshChatStoreFromPersistedForPanelRuntime(chatForFinish);
+              if (Number(S.activeChatId) === chatIdForFinish && !remoteStreamingChatsForPanelRuntime.has(chatIdForFinish)) {
+                renderChatMessages();
+              }
+            }
+          } catch (errForFinishRead) { /* the chat-row broadcast still brings the change */ }
+        }
+      }
+      if (Number(S.activeChatId) === chatIdForFinish) {
+        appendSystemMsgToContainerForPanelRuntime(compactCommandReplyForPanelRuntime(resultForFinish));
       }
     }
 

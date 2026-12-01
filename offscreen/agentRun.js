@@ -179,6 +179,11 @@
 
   // chatId -> { controller, toolsDoneAt, textDebounceTimer, pendingText }
   var runsForAgentRun = new Map();
+  // chatId -> the promise of a /compact for that chat. A run that starts meanwhile waits for it
+  // before reading the chat, and /compact refuses a chat with a run, so the two never overlap.
+  var compactionsInFlightForAgentRun = new Map();
+  // A /compact holds back any run on its chat, so a summarizer that never answers is cut off.
+  var MANUAL_COMPACTION_TIMEOUT_MS_FOR_AGENT_RUN = 120000;
 
   function getRepoForAgentRun() {
     return (globalScopeForAgentRun.ABChatShared || {}).panelDataRepo || null;
@@ -188,6 +193,126 @@
   }
   function getApiLoggerForAgentRun() {
     return (globalScopeForAgentRun.ABChatContent || {}).apiLogger || null;
+  }
+
+  // ---- compaction: shared by a run's own and the /compact command ----
+
+  // Saves a compaction that folded something. Returns false when the chat could not be updated.
+  async function persistCompactionForAgentRun(repoForPersist, chatIdForPersist, resultForPersist) {
+    if (!repoForPersist || typeof repoForPersist.updateChat !== 'function') return false;
+    try {
+      await repoForPersist.updateChat(chatIdForPersist, {
+        compactionSummary: resultForPersist.summaryText,
+        compactionSkillsRead: resultForPersist.skillsRead,
+        compactedThroughMessageId: resultForPersist.compactedThroughMessageId,
+        compactionUpdatedAt: new Date().toISOString()
+      });
+      return true;
+    } catch (errForPersist) {
+      return false;
+    }
+  }
+
+  // Logs the summarizer call of a compaction (section 30): success, error, or cancelled. Nothing is
+  // logged when the compactor decided there was nothing to fold, since then no call was made.
+  // statusForLog is 'cancelled' for a stopped run, or '' to take the status from the result.
+  function logCompactionForAgentRun(chatIdForLog, resultForLog, startForLog, requestedModelForLog, statusForLog, errorTextForLog) {
+    var calledForLog = !resultForLog || resultForLog.didCompact || resultForLog.reason === 'summary-failed';
+    if (!calledForLog) return;
+    var loggerForLog = getApiLoggerForAgentRun();
+    if (!loggerForLog || typeof loggerForLog.writeLog !== 'function') return;
+    var succeededForLog = !!(resultForLog && resultForLog.didCompact);
+    var finalStatusForLog = succeededForLog ? 'success' : (statusForLog || 'error');
+    try {
+      loggerForLog.writeLog({
+        requestType: 'compaction',
+        timestamp: new Date(startForLog).toISOString(),
+        chatId: chatIdForLog,
+        model: (succeededForLog && resultForLog.summarizerModel) || requestedModelForLog || null,
+        iterationCount: 1,
+        totalLatencyMs: Date.now() - startForLog,
+        status: finalStatusForLog,
+        errorMessage: succeededForLog ? '' : (errorTextForLog || (finalStatusForLog === 'cancelled' ? 'Stopped before the summary came back.' : 'The summary request failed.')),
+        responseContent: succeededForLog ? (resultForLog.summaryText || null) : null,
+        usage: succeededForLog ? (resultForLog.summarizerUsage || null) : null
+      }).catch(function () {});
+    } catch (errForLog) { /* logging never breaks the call */ }
+  }
+
+  // The /compact command: folds everything before the chat's last two user turns into the summary,
+  // whatever the chat's size. Its cost is in the API log only, like a title's, since no run saves a
+  // message for it. Answers { ok: true } or { ok: false, reason } for the panel to word.
+  async function compactNowForAgentRun(paramsForCompactNow) {
+    var chatIdForCompactNow = Number(paramsForCompactNow && paramsForCompactNow.chatId);
+    if (!Number.isFinite(chatIdForCompactNow)) return { ok: false, reason: 'unavailable' };
+    if (runsForAgentRun.has(chatIdForCompactNow)) return { ok: false, reason: 'running' };
+    if (compactionsInFlightForAgentRun.has(chatIdForCompactNow)) return { ok: false, reason: 'busy' };
+    var promiseForCompactNow = runManualCompactionForAgentRun(chatIdForCompactNow, paramsForCompactNow || {});
+    compactionsInFlightForAgentRun.set(chatIdForCompactNow, promiseForCompactNow);
+    try {
+      return await promiseForCompactNow;
+    } catch (errForCompactNow) {
+      return { ok: false, reason: 'summary-failed' };
+    } finally {
+      compactionsInFlightForAgentRun.delete(chatIdForCompactNow);
+    }
+  }
+
+  async function runManualCompactionForAgentRun(chatIdForManual, paramsForManual) {
+    var apiKeyForManual = String(paramsForManual.apiKey || '');
+    var modelForManual = String(paramsForManual.model || '');
+    if (!apiKeyForManual || !modelForManual) return { ok: false, reason: 'no-key' };
+    var repoForManual = getRepoForAgentRun();
+    var compactorForManual = getAgentNsForAgentRun().compactor;
+    if (!repoForManual || typeof repoForManual.getChat !== 'function' || !compactorForManual || typeof compactorForManual.maybeCompact !== 'function') {
+      return { ok: false, reason: 'unavailable' };
+    }
+    var secondaryModelsForManual = (globalScopeForAgentRun.ABChatShared || {}).secondaryModels || null;
+    var cheapModelForManual = secondaryModelsForManual
+      ? secondaryModelsForManual.cheapModel(paramsForManual.cheapModel)
+      : String(paramsForManual.cheapModel || '');
+    var chatForManual = null;
+    try { chatForManual = await repoForManual.getChat(chatIdForManual); } catch (errForManualRead) { chatForManual = null; }
+    if (!chatForManual) return { ok: false, reason: 'unavailable' };
+
+    var controllerForManual = new AbortController();
+    var timedOutForManual = false;
+    var timerForManual = setTimeout(function () {
+      timedOutForManual = true;
+      controllerForManual.abort();
+    }, MANUAL_COMPACTION_TIMEOUT_MS_FOR_AGENT_RUN);
+    var startForManual = Date.now();
+    var resultForManual = null;
+    try {
+      resultForManual = await compactorForManual.maybeCompact({
+        force: true,
+        apiKey: apiKeyForManual,
+        model: modelForManual,
+        summarizerModel: cheapModelForManual,
+        messages: Array.isArray(chatForManual.messages) ? chatForManual.messages : [],
+        existingSummary: typeof chatForManual.compactionSummary === 'string' ? chatForManual.compactionSummary : '',
+        existingSkillsRead: Array.isArray(chatForManual.compactionSkillsRead) ? chatForManual.compactionSkillsRead : [],
+        loadSkillNotes: function () {
+          return loadAgentMemoryContextForAgentRun(repoForManual).then(function (memCtxForManual) {
+            return memCtxForManual.agentSkills;
+          });
+        },
+        compactedThroughMessageId: chatForManual.compactedThroughMessageId != null ? chatForManual.compactedThroughMessageId : null,
+        signal: controllerForManual.signal
+      });
+    } catch (errForManual) {
+      resultForManual = null;
+    } finally {
+      clearTimeout(timerForManual);
+    }
+    logCompactionForAgentRun(chatIdForManual, resultForManual, startForManual, cheapModelForManual, '',
+      timedOutForManual ? 'No summary came back within ' + Math.round(MANUAL_COMPACTION_TIMEOUT_MS_FOR_AGENT_RUN / 1000) + ' seconds.' : '');
+    if (!resultForManual) return { ok: false, reason: 'summary-failed' };
+    if (!resultForManual.didCompact) return { ok: false, reason: resultForManual.reason || 'nothing-new' };
+    if (!(await persistCompactionForAgentRun(repoForManual, chatIdForManual, resultForManual))) {
+      return { ok: false, reason: 'save-failed' };
+    }
+    return { ok: true };
   }
 
   // ---- stream event emission (offscreen -> SW -> all tabs) ----
@@ -1158,6 +1283,8 @@
     var messagesForRun = [];
     var compactionSummaryForRun = '';
     var compactedThroughMessageIdForRun = null;
+    // Skills read in the folded turns, saved on the chat with the summary and listed after it.
+    var compactionSkillsReadForRun = [];
 
     // Every tool is advertised on every run. The trusted page tools (page_act, page_spreadsheet)
     // are no longer hidden when advanced automation is off; the first trusted action prompts the
@@ -1318,10 +1445,16 @@
     };
 
     try {
+      // A /compact may be folding this chat; read it once that has saved.
+      var compactionInFlightForRun = compactionsInFlightForAgentRun.get(chatId);
+      if (compactionInFlightForRun) {
+        try { await compactionInFlightForRun; } catch (errForInFlightCompaction) { /* the chat is read as it stands */ }
+      }
       var chatRecordForRun = await repoForRun.getChat(chatId);
       messagesForRun = (chatRecordForRun && Array.isArray(chatRecordForRun.messages)) ? chatRecordForRun.messages : [];
       compactionSummaryForRun = (chatRecordForRun && typeof chatRecordForRun.compactionSummary === 'string') ? chatRecordForRun.compactionSummary : '';
       compactedThroughMessageIdForRun = (chatRecordForRun && chatRecordForRun.compactedThroughMessageId != null) ? chatRecordForRun.compactedThroughMessageId : null;
+      compactionSkillsReadForRun = (chatRecordForRun && Array.isArray(chatRecordForRun.compactionSkillsRead)) ? chatRecordForRun.compactionSkillsRead : [];
       researchModeForRun = Boolean(researchModeApiForRun
         && typeof researchModeApiForRun.isResearchRun === 'function'
         && researchModeApiForRun.isResearchRun(messagesForRun));
@@ -1373,6 +1506,13 @@
             summarizerModel: cheapModelForRun,
             messages: messagesForRun,
             existingSummary: compactionSummaryForRun,
+            existingSkillsRead: compactionSkillsReadForRun,
+            // Called only when a folded turn read a note, to tell a skill note from any other.
+            loadSkillNotes: function () {
+              return loadAgentMemoryContextForAgentRun(repoForRun).then(function (memCtxForSkills) {
+                return memCtxForSkills.agentSkills;
+              });
+            },
             compactedThroughMessageId: compactedThroughMessageIdForRun,
             systemOverheadTokens: systemOverheadTokensForRun,
             contextWindow: contextWindowForRun,
@@ -1380,35 +1520,19 @@
           });
           compactionSummaryForRun = (compactionResultForRun && typeof compactionResultForRun.summaryText === 'string') ? compactionResultForRun.summaryText : compactionSummaryForRun;
           compactedThroughMessageIdForRun = (compactionResultForRun && compactionResultForRun.compactedThroughMessageId != null) ? compactionResultForRun.compactedThroughMessageId : compactedThroughMessageIdForRun;
+          compactionSkillsReadForRun = (compactionResultForRun && Array.isArray(compactionResultForRun.skillsRead)) ? compactionResultForRun.skillsRead : compactionSkillsReadForRun;
           if (compactionResultForRun && compactionResultForRun.didCompact) {
-            var compactionUpdatedAtForRun = new Date().toISOString();
             if (compactionResultForRun.summarizerUsage && costFromUsageForRun) {
               sideCallCostForRun += costFromUsageForRun(compactionResultForRun.summarizerUsage);
             }
-            if (typeof repoForRun.updateChat === 'function') {
-              try {
-                await repoForRun.updateChat(chatId, {
-                  compactionSummary: compactionSummaryForRun,
-                  compactedThroughMessageId: compactedThroughMessageIdForRun,
-                  compactionUpdatedAt: compactionUpdatedAtForRun
-                });
-              } catch (compactionPersistErrForRun) {}
-            }
-            var compactionApiLoggerForRun = getApiLoggerForAgentRun();
-            if (compactionApiLoggerForRun && typeof compactionApiLoggerForRun.writeLog === 'function') {
-              compactionApiLoggerForRun.writeLog({
-                requestType: 'compaction',
-                timestamp: new Date(compactionLogStartForRun).toISOString(),
-                chatId: chatId,
-                model: compactionResultForRun.summarizerModel || null,
-                iterationCount: 1,
-                totalLatencyMs: Date.now() - compactionLogStartForRun,
-                status: 'success',
-                responseContent: compactionSummaryForRun || null,
-                usage: compactionResultForRun.summarizerUsage || null
-              }).catch(function () {});
-            }
+            await persistCompactionForAgentRun(repoForRun, chatId, {
+              summaryText: compactionSummaryForRun,
+              skillsRead: compactionSkillsReadForRun,
+              compactedThroughMessageId: compactedThroughMessageIdForRun
+            });
           }
+          logCompactionForAgentRun(chatId, compactionResultForRun, compactionLogStartForRun, cheapModelForRun,
+            controllerForRun.signal.aborted ? 'cancelled' : '', '');
         } catch (compactionErrForRun) {
         } finally {
           emitForAgentRun('stream_compacting', chatId, { active: false });
@@ -1465,6 +1589,7 @@
               agentMemoryId: memCtxForRun.agentMemoryId,
               agentSkills: memCtxForRun.agentSkills,
               compactionSummary: compactionSummaryForRun,
+              compactionSkillsRead: compactionSkillsReadForRun,
               compactedThroughMessageId: compactedThroughMessageIdForRun,
               automationEnabled: automationEnabledForRun,
               pageNavigationAllowed: true,
@@ -2445,9 +2570,19 @@
       cancelRunForAgentRun(msgForAgentRun.chatId);
       return false;
     }
+    // The /compact command, relayed by the service worker. Only the worker's copy is answered; the
+    // panel sends agentCompactNow, which this document does not handle.
+    if (msgForAgentRun.action === 'agentCompactNowOffscreen') {
+      if (senderForAgentRun && senderForAgentRun.tab) return;
+      compactNowForAgentRun(msgForAgentRun.params).then(function (resultForCompactNow) {
+        try { sendResponseForAgentRun(resultForCompactNow); } catch (eForCompactNow) {}
+      });
+      return true;
+    }
   });
 
   nsForAgentRun.ready = true;
   nsForAgentRun.activeRunCount = function () { return runsForAgentRun.size; };
+  nsForAgentRun.compactNow = compactNowForAgentRun;
   globalScopeForAgentRun.ABChatOffscreen = nsForAgentRun;
 })();

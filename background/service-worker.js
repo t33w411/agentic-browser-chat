@@ -3274,6 +3274,28 @@ function deliverAgentRunStartForServiceWorker(paramsForDeliver, attemptForDelive
   });
 }
 
+// Relays a /compact request to the offscreen document. A document created a moment ago may not
+// have registered its listener yet, which comes back as no answer, so the request is sent again a
+// few times. Once the listener has it, the answer arrives when the compaction ends.
+const COMPACT_NOW_MAX_ATTEMPTS_FOR_SERVICE_WORKER = 8;
+const COMPACT_NOW_RETRY_DELAY_MS_FOR_SERVICE_WORKER = 250;
+
+async function relayCompactNowForServiceWorker(paramsForRelay) {
+  const ensuredForRelay = await ensureOffscreenDocumentForServiceWorker();
+  if (!ensuredForRelay) return { ok: false, reason: 'unavailable' };
+  for (let attemptForRelay = 0; attemptForRelay < COMPACT_NOW_MAX_ATTEMPTS_FOR_SERVICE_WORKER; attemptForRelay++) {
+    const answerForRelay = await sendOffscreenMessageForServiceWorker({
+      action: actionsForServiceWorker.agentCompactNowOffscreen || "agentCompactNowOffscreen",
+      params: paramsForRelay
+    });
+    if (answerForRelay && typeof answerForRelay.ok === 'boolean') return answerForRelay;
+    await new Promise(function (resolveForRelayDelay) {
+      setTimeout(resolveForRelayDelay, COMPACT_NOW_RETRY_DELAY_MS_FOR_SERVICE_WORKER);
+    });
+  }
+  return { ok: false, reason: 'unavailable' };
+}
+
 async function playReminderBeepViaOffscreenForServiceWorker() {
   var ensured = await ensureOffscreenDocumentForServiceWorker();
   if (!ensured) return;
@@ -4304,6 +4326,16 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
     });
     sendResponseForServiceWorker({ ok: true });
     return false;
+  }
+
+  // The /compact command from a panel. The compactor runs in the offscreen document, so the worker
+  // makes sure it exists and relays the request, then answers with its { ok, reason } once the
+  // summary is saved or refused, which can take a minute or two.
+  if (messageForServiceWorker.action === (actionsForServiceWorker.agentCompactNow || "agentCompactNow")) {
+    relayCompactNowForServiceWorker(messageForServiceWorker.params || {}).then(function (resultForCompactNow) {
+      try { sendResponseForServiceWorker(resultForCompactNow); } catch (errForCompactNowReply) {}
+    });
+    return true;
   }
 
   // Read-aloud shared audio cache, hosted in the offscreen document (cross-tab, survives page

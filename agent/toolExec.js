@@ -1054,6 +1054,11 @@
       if (!/^[a-z0-9-]+$/.test(slug)) {
         return { ok: false, error: 'slug must contain only lowercase letters, numbers, and hyphens' };
       }
+      // The panel runs "/compact" itself and never sends it, so a skill with that command could not be used.
+      var compactorForSkill = (globalScopeForToolExec.ABChatAgent || {}).compactor;
+      if (slug === ((compactorForSkill && compactorForSkill.COMMAND_SLUG) || 'compact')) {
+        return { ok: false, error: '/' + slug + ' is a built-in command of the app, so a skill cannot use it. Use a different slug.' };
+      }
       var existingForCreate = await findSkillBySlugForToolExec(panelDataRepo, slug);
       if (existingForCreate) {
         return { ok: false, error: 'A skill with the command /' + slug + ' already exists (note id: ' + existingForCreate.id + ', title: "' + (existingForCreate.title || '') + '"). Use a different slug or use operation "update" to replace it.' };
