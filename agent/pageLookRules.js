@@ -82,12 +82,17 @@
     return AUTO_REASONS_FOR_PAGE_LOOK[reasonForAuto] === true;
   }
 
-  // The refs a result listed that can be on screen: not covered, not scrolled away. A page_act
-  // that navigated lists the landed page's controls under landed_page.
-  function lookRefsForPageLook(resultForRefs) {
-    const result = resultForRefs || {};
-    const items = Array.isArray(result.items) ? result.items
+  // The controls a result listed. A page_act that navigated lists the landed page's controls under
+  // landed_page.
+  function listedItemsForPageLook(resultForItems) {
+    const result = resultForItems || {};
+    return Array.isArray(result.items) ? result.items
       : (result.landed_page && Array.isArray(result.landed_page.items) ? result.landed_page.items : []);
+  }
+
+  // The refs a result listed that can be on screen: not covered, not scrolled away.
+  function lookRefsForPageLook(resultForRefs) {
+    const items = listedItemsForPageLook(resultForRefs);
     const refs = [];
     items.forEach(function (item) {
       if (!item || !Number.isInteger(item.ref) || item.ref <= 0) return;
@@ -96,6 +101,19 @@
       if (refs.indexOf(item.ref) === -1) refs.push(item.ref);
     });
     return refs.slice(0, LIMITS_FOR_PAGE_LOOK.maxLabels);
+  }
+
+  // How many controls a result listed as off the screen: scrolled past the window's edge, or out
+  // of a scrolled container. A look draws none of them, and without a word on why, a model that
+  // listed a long page with include_offscreen sees 20 boxes for 80 controls and has to guess.
+  function offScreenCountForPageLook(resultForCount) {
+    const seen = [];
+    listedItemsForPageLook(resultForCount).forEach(function (item) {
+      if (!item || !Number.isInteger(item.ref) || item.ref <= 0) return;
+      if (!(item.state && item.state.offscreen)) return;
+      if (seen.indexOf(item.ref) === -1) seen.push(item.ref);
+    });
+    return seen.length;
   }
 
   function overlapsForPageLook(a, b) {
@@ -302,10 +320,12 @@
     return what + ', with the ref of each listed control on screen in a red box';
   }
 
-  // The look field of the result when the picture was drawn.
-  function shownNoteForPageLook(reasonForShown, drawnForShown, movedForShown, croppedForShown) {
+  // The look field of the result when the picture was drawn. offScreenForShown: how many listed
+  // controls are off the screen (offScreenCount).
+  function shownNoteForPageLook(reasonForShown, drawnForShown, movedForShown, croppedForShown, offScreenForShown) {
     const drawn = Math.max(0, Math.floor(Number(drawnForShown) || 0));
     const moved = Math.max(0, Math.floor(Number(movedForShown) || 0));
+    const offScreen = Math.max(0, Math.floor(Number(offScreenForShown) || 0));
     const listed = croppedForShown ? ' listed control' + (drawn === 1 ? '' : 's') + ' in that area' : ' listed control' + (drawn === 1 ? '' : 's');
     let text = (REASON_TEXTS_FOR_PAGE_LOOK[reasonForShown] ? REASON_TEXTS_FOR_PAGE_LOOK[reasonForShown] + ' ' : '')
       + (croppedForShown ? 'The area of the screen around the control you acted on' : 'The screen')
@@ -313,6 +333,12 @@
         ? 'the ref of ' + drawn + listed + ' drawn in red boxes. Act on those refs as usual.'
         : 'no refs drawn, since none of the listed controls is ' + (croppedForShown ? 'in it.' : 'on screen.'));
     if (moved) text += ' ' + moved + ' control' + (moved === 1 ? '' : 's') + ' moved while the screen was captured and ' + (moved === 1 ? 'is' : 'are') + ' not boxed.';
+    // page_act reaches an off-screen control without a scroll first, so the model is told it need
+    // not scroll to act, and how to see one if it wants to.
+    if (offScreen) {
+      text += ' ' + offScreen + ' listed control' + (offScreen === 1 ? ' is' : 's are') + ' off the screen' + (drawn ? ' and not boxed' : '') + '.'
+        + ' page_act reaches a control off the screen without a scroll first. To see one, call page_act with action "scroll", its ref and look: true.';
+    }
     if (croppedForShown) text += ' To see the whole screen, call page_observe with look: true.';
     return text;
   }
@@ -338,6 +364,7 @@
     lookReason: lookReasonForPageLook,
     isAutoReason: isAutoReasonForPageLook,
     lookRefs: lookRefsForPageLook,
+    offScreenCount: offScreenCountForPageLook,
     placeTags: placeTagsForPageLook,
     scaleBoxes: scaleBoxesForPageLook,
     scaleRects: scaleRectsForPageLook,

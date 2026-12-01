@@ -88,6 +88,25 @@
     };
   }
 
+  // The inside of the containers that scroll or clip an item, judged as page_observe and looks
+  // judge "on screen" (ABChatAgent.visibleRegion, from agent/toolExec.js, which loads first), or
+  // null when none cuts the window. Without it, an image scrolled out of a carousel inside the
+  // window counted as on screen and was cut from the capture where something else showed. Only an
+  // item inside the window is measured, since its ancestors are walked, so a feed of thousands of
+  // images pays for those on screen. An item no part of which can be seen gets an empty clip.
+  function clipForPageView(elementForClip, rectForClip) {
+    const inWindow = rectForClip.x < window.innerWidth && rectForClip.y < window.innerHeight
+      && rectForClip.x + rectForClip.width > 0 && rectForClip.y + rectForClip.height > 0;
+    if (!inWindow) return null;
+    const regionFn = (globalScopeForPageView.ABChatAgent || {}).visibleRegion;
+    if (typeof regionFn !== 'function') return null;
+    let region = null;
+    try { region = regionFn(elementForClip); } catch (err) { return null; }
+    if (!region) return { left: 0, top: 0, right: 0, bottom: 0 };
+    if (!region.clipped) return null;
+    return { left: region.left, top: region.top, right: region.right, bottom: region.bottom };
+  }
+
   function isRenderedForPageView(elementForCheck) {
     try {
       if (typeof elementForCheck.checkVisibility === 'function') {
@@ -176,6 +195,8 @@
       offScreenSource: false,
       meta: {}
     };
+    const clip = clipForPageView(elementForDescribe, rect);
+    if (clip) candidate.clip = clip;
     const meta = candidate.meta;
     if (kindForDescribe === 'image') {
       const src = imageSourceForPageView(elementForDescribe);
@@ -440,7 +461,7 @@
     for (let i = 0; i < chosen.length; i++) {
       const entry = chosen[i];
       const candidate = entry.candidate;
-      const ratio = rules.visibleRatio(candidate.rect, viewport);
+      const ratio = rules.visibleRatio(candidate.rect, viewport, candidate.clip);
       const item = {
         n: entry.n,
         kind: candidate.kind,
@@ -462,7 +483,7 @@
       if (ratio >= rules.LIMITS.onScreenRatio && !sharperFromFile) {
         item.source = 'screen';
         item.from = 'screen';
-        item.crop = rules.visiblePart(candidate.rect, viewport);
+        item.crop = rules.visiblePart(candidate.rect, viewport, candidate.clip);
         item.element = entry.element;
         item.candidate = candidate;
       } else {

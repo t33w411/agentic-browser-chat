@@ -1275,6 +1275,10 @@
         <span class="ap-title" id="ap-title"></span>
       </div>
       <div class="ap-header-actions">
+        <div class="ap-view-switch hidden" id="ap-view-switch" role="group" aria-label="Preview as">
+          <button type="button" class="ap-view-btn is-active" data-action="set-attach-preview-view" data-view="text" aria-pressed="true" title="Show the HTML source">Text</button>
+          <button type="button" class="ap-view-btn" data-action="set-attach-preview-view" data-view="rendered" aria-pressed="false" title="Show the HTML as a page, with scripts turned off">Rendered</button>
+        </div>
         <button class="cs-toggle hidden" data-action="content-search-toggle" title="Search (⌘/Ctrl+F)" aria-label="Search preview">${icForPanelTemplate.search12}</button>
         <button class="ap-close" data-action="close-attach-preview">${icForPanelTemplate.x13}</button>
       </div>

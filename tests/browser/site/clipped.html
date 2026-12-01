@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Clipped controls fixture</title>
+<style>
+  body { font: 15px system-ui, sans-serif; margin: 24px; color: #111827; }
+  h1 { font-size: 20px; margin: 0 0 16px; }
+  h2 { font-size: 15px; margin: 0 0 8px; }
+  .row { display: flex; gap: 24px; align-items: flex-start; }
+  section { margin-bottom: 24px; }
+  #folders { height: 200px; width: 220px; overflow: auto; border: 1px solid #d1d5db; border-radius: 6px; }
+  #folders button { display: block; width: 100%; height: 32px; border: 0; border-bottom: 1px solid #e5e7eb; background: #fff; text-align: left; padding: 0 10px; cursor: pointer; }
+  #orders-scroll { width: 420px; overflow-x: auto; border: 1px solid #d1d5db; border-radius: 6px; }
+  #orders-scroll table { width: 1100px; border-collapse: collapse; }
+  #orders-scroll td { padding: 6px 10px; border-bottom: 1px solid #e5e7eb; }
+  .clip { overflow: hidden; height: 40px; width: 220px; border: 1px dashed #9ca3af; }
+  .menu { position: absolute; top: 44px; left: 0; background: #fff; border: 1px solid #d1d5db; padding: 4px; }
+  .menu button { display: block; }
+  #gallery { width: 300px; overflow-x: auto; display: flex; gap: 10px; }
+  #gallery img { flex: none; width: 280px; height: 160px; display: block; }
+  .box { height: 40px; width: 200px; border: 1px dashed #9ca3af; }
+  .stack button { display: block; width: 100%; height: 32px; }
+  #shell { position: fixed; inset: 0; overflow: auto; background: #fff; }
+  html.big body > :not(#shell) { display: none; }
+</style>
+</head>
+<body>
+<script>
+  // ?big=1 is an app shell for timing: the page itself does not scroll, a full-window container
+  // does, and each control sits 24 elements deep inside it. With &dense=1 the controls flow side
+  // by side, so about 500 are in sight at once, the most ancestors a snapshot walks.
+  var paramsForBig = new URLSearchParams(location.search);
+  if (paramsForBig.get('big') === '1') {
+    document.documentElement.classList.add('big');
+    var shellForBig = document.createElement('div');
+    shellForBig.id = 'shell';
+    var openTagForBig = paramsForBig.get('dense') === '1' ? '<div style="display: inline-block">' : '<div>';
+    var htmlForBig = '';
+    for (var i = 1; i <= 3000; i++) {
+      var open = '', close = '';
+      for (var d = 0; d < 24; d++) { open += openTagForBig; close += '</div>'; }
+      htmlForBig += open + '<button type="button">Shell button ' + i + '</button>' + close;
+    }
+    shellForBig.innerHTML = htmlForBig;
+    document.body.appendChild(shellForBig);
+  }
+</script>
+  <h1>Clipped controls</h1>
+  <div class="row">
+    <section>
+      <h2>Folders</h2>
+      <nav id="folders" aria-label="Folders"></nav>
+      <p>Below the list</p>
+    </section>
+    <section>
+      <h2>Orders</h2>
+      <div id="orders-scroll">
+        <table id="orders"></table>
+      </div>
+    </section>
+    <section>
+      <h2>Gallery</h2>
+      <!-- Scrolled so Tile 2 shows. Tile 1 is out of the strip to its left, inside the window. -->
+      <div id="gallery">
+        <img src="media/tile-1.svg" alt="Tile 1" width="280" height="160">
+        <img src="media/tile-2.svg" alt="Tile 2" width="280" height="160">
+        <img src="media/tile-3.svg" alt="Tile 3" width="280" height="160">
+        <img src="media/tile-4.svg" alt="Tile 4" width="280" height="160">
+      </div>
+    </section>
+  </div>
+
+  <section>
+    <h2>Menus</h2>
+    <div class="row">
+      <!-- The menu's containing block is the positioned wrapper outside the clip, so the clip does not hide it. -->
+      <div style="position: relative; width: 240px; height: 120px;">
+        <div class="clip" id="menu-clip">
+          <button type="button">Open menu</button>
+          <div class="menu">
+            <button type="button">Menu choice A</button>
+            <button type="button">Menu choice B</button>
+          </div>
+        </div>
+      </div>
+      <!-- A fixed control escapes the clip around it. -->
+      <div class="clip" id="pinned-clip">
+        <button type="button" style="position: fixed; right: 24px; bottom: 24px;">Chat with us</button>
+      </div>
+      <!-- This clip is the absolute control's containing block, so it hides it. -->
+      <div class="clip" style="position: relative;">
+        <button type="button" style="position: absolute; top: 60px; left: 0;">Hidden by card</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Each control here is judged against the browser's own hit test (data-truth="hit"). -->
+  <section>
+    <h2>Containers</h2>
+    <div class="row">
+      <!-- A transform makes the card the fixed control's containing block, so its overflow hides it. -->
+      <div class="box" style="overflow: hidden; transform: translateZ(0);">
+        <button type="button" data-truth="hit" style="position: fixed; top: 60px; left: 0;">Fixed in transformed card</button>
+      </div>
+      <!-- Paint containment clips without any overflow set. -->
+      <div class="box" style="contain: paint;">
+        <div style="height: 60px;"></div>
+        <button type="button" data-truth="hit">Below paint box</button>
+      </div>
+      <!-- A size container is not a fixed control's containing block in Chrome, so the button escapes the clip and shows at the window's top left. -->
+      <div class="box" style="container-type: inline-size; overflow: hidden;">
+        <button type="button" data-truth="hit" style="position: fixed; top: 60px; left: 0;">Fixed in container</button>
+      </div>
+      <!-- Light-DOM buttons slotted into a scrolling list inside a shadow root. -->
+      <slot-list style="display: block; width: 200px;">
+        <button type="button" data-truth="hit">Slotted 1</button>
+        <button type="button" data-truth="hit">Slotted 2</button>
+        <button type="button" data-truth="hit">Slotted 3</button>
+        <button type="button" data-truth="hit">Slotted 4</button>
+      </slot-list>
+      <!-- A scrolling list drawn at half size: 100px of it shows, not its 200px layout height. -->
+      <div style="transform: scale(0.5); transform-origin: 0 0; width: 200px; height: 100px;">
+        <div class="stack" style="height: 200px; width: 400px; overflow: auto;" id="scaled-list"></div>
+      </div>
+    </div>
+  </section>
+
+  <p id="clicked">none</p>
+
+<script>
+  var foldersForFixture = document.getElementById('folders');
+  for (var k = 1; k <= 30; k++) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = 'Folder ' + k;
+    b.addEventListener('click', function (e) { document.getElementById('clicked').textContent = e.currentTarget.textContent; });
+    foldersForFixture.appendChild(b);
+  }
+  // Folders 1 to 7 are scrolled above the list's top edge, 8 to 14 show, 15 to 30 are below it.
+  foldersForFixture.scrollTop = 224;
+
+  customElements.define('slot-list', class extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode: 'open' }).innerHTML =
+        '<style>::slotted(button) { display: block; width: 100%; height: 32px; }</style>'
+        + '<div style="height: 64px; overflow: auto; border: 1px solid #d1d5db;"><slot></slot></div>';
+    }
+  });
+
+  var scaledForFixture = document.getElementById('scaled-list');
+  for (var s = 1; s <= 12; s++) {
+    var sb = document.createElement('button');
+    sb.type = 'button';
+    sb.textContent = 'Scaled ' + s;
+    sb.setAttribute('data-truth', 'hit');
+    sb.style.height = '40px';
+    scaledForFixture.appendChild(sb);
+  }
+
+  document.getElementById('gallery').scrollLeft = 290;
+
+  var ordersForFixture = document.getElementById('orders');
+  for (var r = 1; r <= 4; r++) {
+    var tr = document.createElement('tr');
+    tr.innerHTML = '<td><button type="button">View order ' + r + '</button></td><td>Kite</td><td>2 items</td><td>Paid</td>'
+      + '<td style="width: 700px"></td><td><button type="button">Refund order ' + r + '</button></td>';
+    ordersForFixture.appendChild(tr);
+  }
+</script>
+</body>
+</html>

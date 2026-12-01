@@ -7679,8 +7679,11 @@
                 };
               }
               const clipTextForPreview = clipPayloadForPreview.text || String(clipNoteForPreview.body || '');
+              const clipIsHtmlForPreview = clipPayloadForPreview.mimeType === 'text/html';
               return {
-                previewType: clipPayloadForPreview.mimeType === 'text/html' ? 'code' : 'markdown',
+                previewType: clipIsHtmlForPreview ? 'code' : 'markdown',
+                html: clipIsHtmlForPreview,
+                baseUrl: String(clipNoteForPreview.sourceUrl || ''),
                 content: clipTextForPreview,
                 sourceChanged: clipChangedForPreview,
                 sourceType: 'note'
@@ -7774,7 +7777,7 @@
 
       if (inlineContentForPanelRuntime.trim()) {
         if (isHtmlMimeTypeForPanelRuntime) {
-          return { previewType: 'code', content: inlineContentForPanelRuntime };
+          return { previewType: 'code', html: true, content: inlineContentForPanelRuntime };
         }
         return { previewType: 'markdown', content: inlineContentForPanelRuntime };
       }
@@ -7785,7 +7788,7 @@
 
       if (blobTextContentForPanelRuntime) {
         if (isHtmlMimeTypeForPanelRuntime) {
-          return { previewType: 'code', content: blobTextContentForPanelRuntime };
+          return { previewType: 'code', html: true, content: blobTextContentForPanelRuntime };
         }
         return { previewType: 'text', content: blobTextContentForPanelRuntime };
       }
@@ -12845,6 +12848,7 @@
       }
       openAttachmentPreview(String(clipRecordForView.title || 'Clip'), {
         previewType: payloadForView.mimeType === 'text/html' ? 'code' : 'markdown',
+        html: payloadForView.mimeType === 'text/html',
         content: payloadForView.text,
         pageUrl: String(clipRecordForView.sourceUrl || ''),
         pageTitle: String(clipRecordForView.sourceTitle || '')
@@ -13126,6 +13130,10 @@
     }
 
     let currentAttachPreviewForPanelRuntime = null;
+    // The payload the open preview was built from, kept so the Text / Rendered switch can redraw
+    // it without resolving the chip again.
+    let currentAttachPreviewPayloadForPanelRuntime = null;
+    let attachPreviewViewForPanelRuntime = 'text';
     // Per-surface find-in-content state, keyed by the scope element. See the CONTENT SEARCH block.
     const contentSearchStateByScopeForPanelRuntime = new WeakMap();
 
@@ -13230,25 +13238,52 @@
           changedBannerEl.classList.add('hidden');
         }
       }
+      currentAttachPreviewPayloadForPanelRuntime = normalizedPayloadForPanelRuntime;
+      renderAttachPreviewBodyForPanelRuntime(name, normalizedPayloadForPanelRuntime);
+      configureAttachPreviewFooterForPanelRuntime(name, normalizedPayloadForPanelRuntime);
+      syncAttachPreviewViewControlsForPanelRuntime(overlay, normalizedPayloadForPanelRuntime);
+      overlay.classList.remove('hidden');
+    }
+
+    function isHtmlAttachPreviewForPanelRuntime(payloadForHtmlCheck) {
+      return !!(payloadForHtmlCheck && payloadForHtmlCheck.html === true
+        && String(payloadForHtmlCheck.content || '').length > 0);
+    }
+
+    function isRenderedAttachPreviewForPanelRuntime(payloadForRenderedCheck) {
+      return attachPreviewViewForPanelRuntime === 'rendered' && isHtmlAttachPreviewForPanelRuntime(payloadForRenderedCheck);
+    }
+
+    function renderAttachPreviewBodyForPanelRuntime(nameForBody, payloadForBody) {
+      const apContentEl = root.getElementById('ap-content');
+      if (!apContentEl) return;
+      const modalElForBody = root.querySelector('#attach-preview-overlay .ap-modal');
+      const renderedForBody = isRenderedAttachPreviewForPanelRuntime(payloadForBody);
       apContentEl.innerHTML = '';
+      apContentEl.classList.toggle('ap-body-rendered', renderedForBody);
+      if (modalElForBody) modalElForBody.classList.toggle('ap-modal-rendered', renderedForBody);
+      if (renderedForBody) {
+        renderAttachPreviewFrameForPanelRuntime(apContentEl, nameForBody, payloadForBody);
+        return;
+      }
       // A file blob now holds the whole extracted document, which can be far more text than a
       // <pre> should be asked to lay out. Bound what gets painted; Copy and Download below still
       // hand over the complete content.
-      const previewBodyForPanelRuntime = clampPreviewTextForPanelRuntime(String(normalizedPayloadForPanelRuntime.content || ''));
-      if (normalizedPayloadForPanelRuntime.previewType === 'image' && normalizedPayloadForPanelRuntime.dataUrl) {
+      const previewBodyForPanelRuntime = clampPreviewTextForPanelRuntime(String(payloadForBody.content || ''));
+      if (payloadForBody.previewType === 'image' && payloadForBody.dataUrl) {
         const imageNodeForPanelRuntime = document.createElement('img');
         imageNodeForPanelRuntime.className = 'ap-image-preview';
-        imageNodeForPanelRuntime.src = String(normalizedPayloadForPanelRuntime.dataUrl || '');
-        imageNodeForPanelRuntime.alt = String(name || 'Attachment image');
+        imageNodeForPanelRuntime.src = String(payloadForBody.dataUrl || '');
+        imageNodeForPanelRuntime.alt = String(nameForBody || 'Attachment image');
         apContentEl.appendChild(imageNodeForPanelRuntime);
-      } else if (normalizedPayloadForPanelRuntime.previewType === 'code') {
+      } else if (payloadForBody.previewType === 'code') {
         const preNodeForPanelRuntime = document.createElement('pre');
         preNodeForPanelRuntime.className = 'ap-code-preview';
         const codeNodeForPanelRuntime = document.createElement('code');
         codeNodeForPanelRuntime.textContent = previewBodyForPanelRuntime;
         preNodeForPanelRuntime.appendChild(codeNodeForPanelRuntime);
         apContentEl.appendChild(preNodeForPanelRuntime);
-      } else if (normalizedPayloadForPanelRuntime.previewType === 'text') {
+      } else if (payloadForBody.previewType === 'text') {
         const textNodeForPanelRuntime = document.createElement('pre');
         textNodeForPanelRuntime.className = 'ap-plain-text';
         textNodeForPanelRuntime.style.whiteSpace = 'pre-wrap';
@@ -13259,14 +13294,87 @@
         apContentEl.innerHTML = renderNoteMarkdown(previewBodyForPanelRuntime);
         hydrateRenderedMarkdownForPanelRuntime(apContentEl);
       }
-      configureAttachPreviewFooterForPanelRuntime(name, normalizedPayloadForPanelRuntime);
-      // Search is offered only when there is text to search (never for an image preview).
-      const apIsImageForSearch = normalizedPayloadForPanelRuntime.previewType === 'image'
-        && String(normalizedPayloadForPanelRuntime.dataUrl || '').indexOf('data:image/') === 0;
-      const apHasTextForSearch = !apIsImageForSearch && String(normalizedPayloadForPanelRuntime.content || '').length > 0;
-      closeContentSearchForPanelRuntime(overlay);
-      setContentSearchToggleVisibleForPanelRuntime(overlay, apHasTextForSearch);
-      overlay.classList.remove('hidden');
+    }
+
+    // The Rendered view never draws the HTML in this document. The srcdoc frame would take on the
+    // host page's Content-Security-Policy, so a site that limits images would blank them, and the
+    // same chip would look different from tab to tab. It goes to the extension's sandboxed page
+    // instead (preview/htmlPreview.html), which draws it in a child frame with scripts off. The
+    // message is posted with '*' because that page has an opaque origin, which no other target
+    // origin matches. It goes to the window of the frame made here, and holds only chip text the
+    // page could already read through the panel's open shadow root.
+    function renderAttachPreviewFrameForPanelRuntime(apContentElForFrame, nameForFrame, payloadForFrame) {
+      const htmlPreviewNsForFrame = (globalThis.ABChatContent || {}).htmlPreview;
+      const htmlForFrame = String(payloadForFrame.content || '');
+      const noteElForFrame = document.createElement('div');
+      noteElForFrame.className = 'ap-render-note';
+      apContentElForFrame.appendChild(noteElForFrame);
+      let pageUrlForFrame = '';
+      try {
+        pageUrlForFrame = htmlPreviewNsForFrame ? chrome.runtime.getURL(htmlPreviewNsForFrame.PAGE_PATH) : '';
+      } catch (errorForFrameUrl) {
+        pageUrlForFrame = '';
+      }
+      if (!pageUrlForFrame) {
+        noteElForFrame.textContent = 'The rendered view is unavailable right now. Reload the page and try again.';
+        return;
+      }
+      const maxCharsForFrame = Number(htmlPreviewNsForFrame.MAX_RENDER_CHARS) || 0;
+      noteElForFrame.textContent = 'Scripts are off in this view. Links open in a new tab.'
+        + (maxCharsForFrame && htmlForFrame.length > maxCharsForFrame
+          ? ' Showing the first ' + maxCharsForFrame.toLocaleString('en-US') + ' of '
+            + htmlForFrame.length.toLocaleString('en-US') + ' characters.'
+          : '');
+      const frameForPreview = document.createElement('iframe');
+      frameForPreview.className = 'ap-render-frame';
+      frameForPreview.title = 'Rendered preview of ' + String(nameForFrame || 'the attachment');
+      const baseUrlForFrame = String(payloadForFrame.baseUrl || payloadForFrame.pageUrl || '');
+      frameForPreview.addEventListener('load', function () {
+        if (!frameForPreview.isConnected || !frameForPreview.contentWindow) return;
+        frameForPreview.contentWindow.postMessage({
+          type: htmlPreviewNsForFrame.MESSAGE_TYPE,
+          html: htmlForFrame,
+          baseUrl: baseUrlForFrame
+        }, '*');
+      }, { once: true });
+      frameForPreview.src = pageUrlForFrame;
+      apContentElForFrame.appendChild(frameForPreview);
+    }
+
+    function syncAttachPreviewViewControlsForPanelRuntime(overlayForControls, payloadForControls) {
+      const switchElForControls = root.getElementById('ap-view-switch');
+      const htmlForControls = isHtmlAttachPreviewForPanelRuntime(payloadForControls);
+      const renderedForControls = isRenderedAttachPreviewForPanelRuntime(payloadForControls);
+      if (switchElForControls) {
+        switchElForControls.classList.toggle('hidden', !htmlForControls);
+        switchElForControls.querySelectorAll('[data-view]').forEach(function (buttonForControls) {
+          const activeForControls = buttonForControls.dataset.view === (renderedForControls ? 'rendered' : 'text');
+          buttonForControls.classList.toggle('is-active', activeForControls);
+          buttonForControls.setAttribute('aria-pressed', activeForControls ? 'true' : 'false');
+        });
+      }
+      // Search is offered only when there is text to search: never for an image, and never for
+      // the Rendered view, whose page sits in a frame the panel cannot read.
+      const apIsImageForSearch = payloadForControls.previewType === 'image'
+        && String(payloadForControls.dataUrl || '').indexOf('data:image/') === 0;
+      const apHasTextForSearch = !apIsImageForSearch && String(payloadForControls.content || '').length > 0;
+      closeContentSearchForPanelRuntime(overlayForControls);
+      setContentSearchToggleVisibleForPanelRuntime(overlayForControls, apHasTextForSearch && !renderedForControls);
+    }
+
+    // The choice is kept for the next HTML preview in this tab only. It is not a setting, so it
+    // is not stored or synced.
+    function setAttachPreviewViewForPanelRuntime(viewForSet) {
+      const nextViewForSet = viewForSet === 'rendered' ? 'rendered' : 'text';
+      const overlayForSet = root.getElementById('attach-preview-overlay');
+      const payloadForSet = currentAttachPreviewPayloadForPanelRuntime;
+      if (!overlayForSet || !isHtmlAttachPreviewForPanelRuntime(payloadForSet)) return;
+      if (nextViewForSet === attachPreviewViewForPanelRuntime) return;
+      attachPreviewViewForPanelRuntime = nextViewForSet;
+      closeContentSearchForPanelRuntime(overlayForSet);
+      const nameForSet = currentAttachPreviewForPanelRuntime ? currentAttachPreviewForPanelRuntime.name : '';
+      renderAttachPreviewBodyForPanelRuntime(nameForSet, payloadForSet);
+      syncAttachPreviewViewControlsForPanelRuntime(overlayForSet, payloadForSet);
     }
 
     // Matches the old parsed-text cap, so the heaviest preview the panel can be asked to render is
@@ -13325,7 +13433,16 @@
       const overlayForClose = root.getElementById('attach-preview-overlay');
       closeContentSearchForPanelRuntime(overlayForClose);
       overlayForClose.classList.add('hidden');
+      // A rendered page keeps loading its images while hidden, so its frame goes with the modal.
+      const contentForClose = root.getElementById('ap-content');
+      if (contentForClose && contentForClose.classList.contains('ap-body-rendered')) {
+        contentForClose.innerHTML = '';
+        contentForClose.classList.remove('ap-body-rendered');
+        const modalForClose = overlayForClose.querySelector('.ap-modal');
+        if (modalForClose) modalForClose.classList.remove('ap-modal-rendered');
+      }
       currentAttachPreviewForPanelRuntime = null;
+      currentAttachPreviewPayloadForPanelRuntime = null;
       writePanelStateSyncForPanelRuntime({ attachPreviewOpen: false });
     }
 
@@ -23611,6 +23728,7 @@
             case 'send-inline-message':  sendInlineMessage(); break;
             case 'close-picker-modal':   closePickerModal(); break;
             case 'close-attach-preview': closeAttachPreview(); break;
+            case 'set-attach-preview-view': setAttachPreviewViewForPanelRuntime(tgtForRuntime.dataset.view); break;
             case 'content-search-toggle': { const scForCs = tgtForRuntime.closest('[data-content-search-scope]'); if (scForCs) toggleContentSearchForPanelRuntime(scForCs); break; }
             case 'content-search-prev':   { const scForCs = tgtForRuntime.closest('[data-content-search-scope]'); if (scForCs) stepContentSearchForPanelRuntime(scForCs, -1); break; }
             case 'content-search-next':   { const scForCs = tgtForRuntime.closest('[data-content-search-scope]'); if (scForCs) stepContentSearchForPanelRuntime(scForCs, 1); break; }

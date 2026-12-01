@@ -129,9 +129,12 @@ export async function launchChrome({ windowSize = '1280,900', extensionDebugging
 const CONTENT_TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml', '.pdf': 'application/pdf' };
 
 // Serves rootDir on 127.0.0.1. The same server answers as http://localhost:port too, which the
-// panel suite uses as a second origin.
+// panel suite uses as a second origin. Every request is kept in `requests`, with its Host and
+// Referer, so a suite can check what a page asked for and what it never asked for.
 export function serveDirectory(rootDir) {
+  const requests = [];
   const server = createServer((req, res) => {
+    requests.push({ url: req.url, host: req.headers.host || '', referer: req.headers.referer || '' });
     const pathname = decodeURIComponent(new URL(req.url, 'http://x').pathname);
     const filePath = normalize(join(rootDir, pathname === '/' ? 'index.html' : pathname));
     if (!filePath.startsWith(normalize(rootDir + sep))) { res.writeHead(403).end(); return; }
@@ -145,7 +148,7 @@ export function serveDirectory(rootDir) {
   });
   return new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => {
-      resolve({ port: server.address().port, close: () => new Promise((done) => server.close(done)) });
+      resolve({ port: server.address().port, requests, close: () => new Promise((done) => server.close(done)) });
     });
   });
 }

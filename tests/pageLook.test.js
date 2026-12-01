@@ -285,6 +285,32 @@ test('the result says why a look came and how many refs it shows', function () {
   assert.strictEqual(lookRules.notShownNote(lookRules.NOT_SHOWN.blind), 'Not shown: this model cannot see pictures.');
 });
 
+// Run against the rules and loop before off-screen counts existed: this test and the loop test's
+// off-screen assertion both fail there.
+test('the result says how many listed controls are off the screen, and that page_act reaches them without a scroll', function () {
+  assert.strictEqual(lookRules.offScreenCount({ items: [
+    { ref: 1, role: 'button' },
+    { ref: 2, role: 'button', state: { offscreen: true } },
+    { ref: 2, role: 'button', state: { offscreen: true } },
+    { ref: 3, role: 'link', state: { offscreen: true, covered: true } },
+    { ref: 0, role: 'link', state: { offscreen: true } }
+  ] }), 2, 'a repeated ref counts once, and a ref that is not a number above 0 is not counted');
+  assert.strictEqual(lookRules.offScreenCount({ navigated: true, landed_page: { items: [{ ref: 9, state: { offscreen: true } }] } }), 1, 'a landed page is read');
+  assert.strictEqual(lookRules.offScreenCount(null), 0);
+
+  assert.strictEqual(lookRules.shownNote('asked', 20, 1, false, 60),
+    'The screen is in the next message, this once, with the ref of 20 listed controls drawn in red boxes. Act on those refs as usual. '
+    + '1 control moved while the screen was captured and is not boxed. '
+    + '60 listed controls are off the screen and not boxed. page_act reaches a control off the screen without a scroll first. '
+    + 'To see one, call page_act with action "scroll", its ref and look: true.');
+  assert.match(lookRules.shownNote('asked', 0, 0, false, 1), /with no refs drawn, since none of the listed controls is on screen\. 1 listed control is off the screen\. page_act reaches/);
+  assert.match(lookRules.shownNote('no_change', 2, 0, true, 3), /3 listed controls are off the screen and not boxed\..* To see the whole screen, call page_observe with look: true\.$/,
+    'the crop sentence stays last');
+  [['asked', 4, 0, false], ['no_change', 0, 2, true], ['failed', 1, 0, false]].forEach(function (args) {
+    assert.strictEqual(lookRules.shownNote.apply(null, args.concat([0])), lookRules.shownNote.apply(null, args), 'with none off the screen the text is as before');
+  });
+});
+
 // ---------------------------------------------------------------------------
 // agent/fileViewRules.js: the look origin
 // ---------------------------------------------------------------------------
@@ -464,6 +490,8 @@ test('a page_act the page ignored brings a look: the tab is asked for the listed
   const saved = savedResultForTest(outcome.store, 'a0');
   assert.match(saved.look, /^The page reported no change after this action/);
   assert.match(saved.look, /The area of the screen around the control you acted on is in the next message, this once, with the ref of 2 listed controls in that area drawn in red boxes\./);
+  assert.match(saved.look, / 1 listed control is off the screen and not boxed\. page_act reaches a control off the screen without a scroll first\./,
+    'the offscreen Help link is counted from the result');
   assert.match(saved.look, /To see the whole screen, call page_observe with look: true\.$/);
   assert.strictEqual(saved.pictures, fileRules.PICTURE_STATES.shown);
   assert.ok(saved.captured_at);

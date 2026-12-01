@@ -2167,7 +2167,9 @@
     return true;
   }
 
-  function isElementInViewportForPageQuery(elForViewport) {
+  // Whether any of the element lies inside the window's bounds. Cheap, and not the same as on
+  // screen: a container that scrolls or clips can hide an element that is inside them.
+  function isElementInWindowForPageQuery(elForViewport) {
     var rectsForViewport = elForViewport && elForViewport.getClientRects ? elForViewport.getClientRects() : null;
     if (!rectsForViewport || rectsForViewport.length === 0) return false;
     var vpWForViewport = (typeof window !== 'undefined' && window.innerWidth) || 0;
@@ -2176,6 +2178,131 @@
       var rectForViewport = rectsForViewport[rectIdxForViewport];
       if (!rectForViewport || rectForViewport.width <= 0 || rectForViewport.height <= 0) continue;
       if (!(rectForViewport.bottom < 0 || rectForViewport.top > vpHForViewport || rectForViewport.right < 0 || rectForViewport.left > vpWForViewport)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // The element that lays this one out: its slot when it is slotted into a shadow root, else its
+  // parent, crossing from a shadow root to its host.
+  function layoutParentForPageQuery(nodeForLayout) {
+    if (!nodeForLayout) return null;
+    if (nodeForLayout.assignedSlot) return nodeForLayout.assignedSlot;
+    if (nodeForLayout.parentElement) return nodeForLayout.parentElement;
+    var parentNodeForLayout = nodeForLayout.parentNode;
+    return parentNodeForLayout && parentNodeForLayout.host ? parentNodeForLayout.host : null;
+  }
+
+  // Whether an element is the containing block of its fixed descendants, and so of its absolute
+  // ones too, whatever its position. container-type is not on the list: Chrome does not make a
+  // size container hold a fixed child, and counting it hid a visible button in the clippedControls
+  // suite.
+  function formsContainingBlockForFixedForPageQuery(styleForBlock) {
+    var noneOrEmpty = function (valueForCheck) { return !valueForCheck || valueForCheck === 'none'; };
+    if (!noneOrEmpty(styleForBlock.transform) || !noneOrEmpty(styleForBlock.translate) || !noneOrEmpty(styleForBlock.rotate) || !noneOrEmpty(styleForBlock.scale)) return true;
+    if (!noneOrEmpty(styleForBlock.perspective) || !noneOrEmpty(styleForBlock.filter) || !noneOrEmpty(styleForBlock.backdropFilter)) return true;
+    if (/\b(paint|layout|strict|content)\b/.test(styleForBlock.contain || '')) return true;
+    return /\b(transform|perspective|filter)\b/.test(styleForBlock.willChange || '');
+  }
+
+  // The part of the window where the element can be seen: the window, cut to the inside of each
+  // ancestor that clips it (overflow other than visible, on that axis, or paint containment). An
+  // absolute element is not cut by ancestors between it and its containing block, and a fixed one
+  // by none below a transformed ancestor, so a menu that hangs out of a clipped toolbar still
+  // counts. Returns { left, top, right, bottom, clipped } in CSS pixels of the viewport, clipped
+  // false when no ancestor cut the window, or null when nothing of the window is left.
+  function visibleRegionForPageQuery(elForRegion) {
+    var regionForRegion = {
+      left: 0,
+      top: 0,
+      right: (typeof window !== 'undefined' && window.innerWidth) || (document.documentElement && document.documentElement.clientWidth) || 0,
+      bottom: (typeof window !== 'undefined' && window.innerHeight) || (document.documentElement && document.documentElement.clientHeight) || 0,
+      clipped: false
+    };
+    var styleOfElForRegion = null;
+    try { styleOfElForRegion = window.getComputedStyle(elForRegion); } catch (eElStyleForRegion) { styleOfElForRegion = null; }
+    var escapeForRegion = !styleOfElForRegion ? '' : (styleOfElForRegion.position === 'fixed' ? 'fixed' : (styleOfElForRegion.position === 'absolute' ? 'absolute' : ''));
+    var nodeForRegion = layoutParentForPageQuery(elForRegion);
+    for (var depthForRegion = 0; nodeForRegion && nodeForRegion.nodeType === 1 && depthForRegion < 400; depthForRegion++) {
+      // The window already bounds what body and html hold, and their overflow scrolls the page.
+      if (nodeForRegion === document.body || nodeForRegion === document.documentElement) break;
+      var styleForRegion = null;
+      try { styleForRegion = window.getComputedStyle(nodeForRegion); } catch (eStyleForRegion) { styleForRegion = null; }
+      if (styleForRegion) {
+        var blockForFixed = formsContainingBlockForFixedForPageQuery(styleForRegion);
+        var holdsForRegion = escapeForRegion === 'fixed' ? blockForFixed
+          : (escapeForRegion === 'absolute' ? (styleForRegion.position !== 'static' || blockForFixed) : true);
+        if (holdsForRegion) {
+          var paintClipForRegion = /\b(paint|strict|content)\b/.test(styleForRegion.contain || '');
+          var clipXForRegion = paintClipForRegion || (!!styleForRegion.overflowX && styleForRegion.overflowX !== 'visible');
+          var clipYForRegion = paintClipForRegion || (!!styleForRegion.overflowY && styleForRegion.overflowY !== 'visible');
+          if ((clipXForRegion || clipYForRegion) && styleForRegion.display !== 'inline' && styleForRegion.display !== 'contents') {
+            var boxForRegion = nodeForRegion.getBoundingClientRect();
+            // clientLeft, clientWidth and the rest are before any transform; the box is after it.
+            var scaleXForRegion = nodeForRegion.offsetWidth > 0 ? boxForRegion.width / nodeForRegion.offsetWidth : 1;
+            var scaleYForRegion = nodeForRegion.offsetHeight > 0 ? boxForRegion.height / nodeForRegion.offsetHeight : 1;
+            var innerLeftForRegion = boxForRegion.left + (nodeForRegion.clientLeft || 0) * scaleXForRegion;
+            var innerTopForRegion = boxForRegion.top + (nodeForRegion.clientTop || 0) * scaleYForRegion;
+            if (clipXForRegion) {
+              regionForRegion.left = Math.max(regionForRegion.left, innerLeftForRegion);
+              regionForRegion.right = Math.min(regionForRegion.right, innerLeftForRegion + (nodeForRegion.clientWidth || 0) * scaleXForRegion);
+            }
+            if (clipYForRegion) {
+              regionForRegion.top = Math.max(regionForRegion.top, innerTopForRegion);
+              regionForRegion.bottom = Math.min(regionForRegion.bottom, innerTopForRegion + (nodeForRegion.clientHeight || 0) * scaleYForRegion);
+            }
+            regionForRegion.clipped = true;
+            if (regionForRegion.right <= regionForRegion.left || regionForRegion.bottom <= regionForRegion.top) return null;
+          }
+          escapeForRegion = styleForRegion.position === 'fixed' ? 'fixed' : (styleForRegion.position === 'absolute' ? 'absolute' : '');
+        }
+      }
+      nodeForRegion = layoutParentForPageQuery(nodeForRegion);
+    }
+    return regionForRegion;
+  }
+
+  function isPointInRegionForPageQuery(xForPoint, yForPoint, regionForPoint) {
+    return !!regionForPoint && xForPoint >= regionForPoint.left && xForPoint <= regionForPoint.right &&
+      yForPoint >= regionForPoint.top && yForPoint <= regionForPoint.bottom;
+  }
+
+  // The part of a rect inside a region from visibleRegionForPageQuery, as { x, y, width, height }
+  // rounded to whole pixels, or null when none of it is inside.
+  function cutRectToRegionForPageQuery(rectForCut, regionForCut) {
+    if (!rectForCut || !regionForCut) return null;
+    var leftForCut = Math.max(regionForCut.left, rectForCut.left);
+    var topForCut = Math.max(regionForCut.top, rectForCut.top);
+    var rightForCut = Math.min(regionForCut.right, rectForCut.right);
+    var bottomForCut = Math.min(regionForCut.bottom, rectForCut.bottom);
+    if (rightForCut <= leftForCut || bottomForCut <= topForCut) return null;
+    return {
+      x: Math.round(leftForCut),
+      y: Math.round(topForCut),
+      width: Math.round(rightForCut - leftForCut),
+      height: Math.round(bottomForCut - topForCut)
+    };
+  }
+
+  // On screen: some of the element is inside the window and inside every container that clips it.
+  // A folder scrolled out of a sidebar list, or a button scrolled out of a wide table, lies inside
+  // the window but out of sight. Judged by the window alone, such controls were listed as on
+  // screen, a look boxed them on whatever showed at that spot, and those whose spot showed a
+  // neighbour were counted as covered by an overlay and left out even with include_offscreen.
+  // Only an element inside the window has its ancestors walked, so a long page pays for what is
+  // on screen, not for every control.
+  function isElementInViewportForPageQuery(elForViewport) {
+    if (!isElementInWindowForPageQuery(elForViewport)) return false;
+    var regionForViewport = visibleRegionForPageQuery(elForViewport);
+    if (!regionForViewport) return false;
+    if (!regionForViewport.clipped) return true;
+    var rectsForClip = elForViewport.getClientRects();
+    for (var rIdxForClip = 0; rIdxForClip < rectsForClip.length; rIdxForClip++) {
+      var rectForClip = rectsForClip[rIdxForClip];
+      if (!rectForClip || rectForClip.width <= 0 || rectForClip.height <= 0) continue;
+      if (rectForClip.right > regionForViewport.left && rectForClip.left < regionForViewport.right &&
+          rectForClip.bottom > regionForViewport.top && rectForClip.top < regionForViewport.bottom) {
         return true;
       }
     }
@@ -2615,18 +2742,22 @@
       try { rectForMeasure = entryForMeasure.el.getBoundingClientRect(); } catch (eMeasureRect) { return; }
       if (!rectForMeasure || rectForMeasure.width < 2 || rectForMeasure.height < 2) return;
       // A control mostly past the screen's edge is not numbered: its sliver of a box would push its
-      // tag onto the control beside it.
+      // tag onto the control beside it. The edge is the window's, or that of a scrolled container
+      // around the control: a folder scrolled out of a sidebar list was boxed on whatever showed
+      // below the list.
       var centreXForMeasure = rectForMeasure.left + rectForMeasure.width / 2;
       var centreYForMeasure = rectForMeasure.top + rectForMeasure.height / 2;
       if (centreXForMeasure < 0 || centreYForMeasure < 0 || centreXForMeasure > widthForMeasure || centreYForMeasure > heightForMeasure) return;
-      var leftForMeasure = Math.max(0, rectForMeasure.left);
-      var topForMeasure = Math.max(0, rectForMeasure.top);
+      var regionForMeasure = visibleRegionForPageQuery(entryForMeasure.el);
+      if (!isPointInRegionForPageQuery(centreXForMeasure, centreYForMeasure, regionForMeasure)) return;
+      var boxForMeasure = cutRectToRegionForPageQuery(rectForMeasure, regionForMeasure);
+      if (!boxForMeasure) return;
       boxesForMeasure[refForMeasure] = {
         ref: refForMeasure,
-        x: Math.round(leftForMeasure),
-        y: Math.round(topForMeasure),
-        width: Math.round(Math.min(widthForMeasure, rectForMeasure.right) - leftForMeasure),
-        height: Math.round(Math.min(heightForMeasure, rectForMeasure.bottom) - topForMeasure)
+        x: boxForMeasure.x,
+        y: boxForMeasure.y,
+        width: boxForMeasure.width,
+        height: boxForMeasure.height
       };
     });
     return { boxes: boxesForMeasure, width: widthForMeasure, height: heightForMeasure };
@@ -2667,15 +2798,12 @@
       if (!rectForObstacle || rectForObstacle.width < 2 || rectForObstacle.height < 2) continue;
       if (rectForObstacle.right <= 0 || rectForObstacle.bottom <= 0 || rectForObstacle.left >= widthForObstacles || rectForObstacle.top >= heightForObstacles) continue;
       if (rectForObstacle.width * rectForObstacle.height > screenAreaForObstacles / 2) continue;
+      // Only the part a person sees blocks a tag: a control scrolled out of its container blocks
+      // nothing, and one half out of it blocks only the half in sight.
+      var seenForObstacle = cutRectToRegionForPageQuery(rectForObstacle, visibleRegionForPageQuery(elForObstacle));
+      if (!seenForObstacle) continue;
       if (isElementCoveredForObserve(elForObstacle)) continue;
-      var leftForObstacle = Math.max(0, rectForObstacle.left);
-      var topForObstacle = Math.max(0, rectForObstacle.top);
-      outForObstacles.push({
-        x: Math.round(leftForObstacle),
-        y: Math.round(topForObstacle),
-        width: Math.round(Math.min(widthForObstacles, rectForObstacle.right) - leftForObstacle),
-        height: Math.round(Math.min(heightForObstacles, rectForObstacle.bottom) - topForObstacle)
-      });
+      outForObstacles.push(seenForObstacle);
     }
     return outForObstacles;
   }
@@ -2730,15 +2858,9 @@
       var rowRectForLook = null;
       try { rowRectForLook = rowElForLook ? rowElForLook.getBoundingClientRect() : null; } catch (eRowRectForLook) { rowRectForLook = null; }
       if (rowRectForLook && rowRectForLook.width >= 2 && rowRectForLook.height >= 2) {
-        var rowLeftForLook = Math.max(0, rowRectForLook.left);
-        var rowTopForLook = Math.max(0, rowRectForLook.top);
-        focusRowForLook = {
-          x: Math.round(rowLeftForLook),
-          y: Math.round(rowTopForLook),
-          width: Math.round(Math.min(afterForLook.width, rowRectForLook.right) - rowLeftForLook),
-          height: Math.round(Math.min(afterForLook.height, rowRectForLook.bottom) - rowTopForLook)
-        };
-        if (!(focusRowForLook.width > 0 && focusRowForLook.height > 0)) focusRowForLook = null;
+        // The part of the row in sight: a row in a table scrolled sideways is wider than its table.
+        focusRowForLook = cutRectToRegionForPageQuery(rowRectForLook, visibleRegionForPageQuery(rowElForLook));
+        if (focusRowForLook && !(focusRowForLook.width > 0 && focusRowForLook.height > 0)) focusRowForLook = null;
       }
     }
     var outForLook = {
@@ -3590,6 +3712,12 @@
     // covered in that case (the visibility/viewport filters already handled off-screen).
     var centerVerdictForCover = hitTestReachableForObserve(elForCover, cxForCover, cyForCover);
     if (centerVerdictForCover !== false) return false;
+    // A point a scrolled container hides shows whatever is beside the container, which says nothing
+    // about an overlay. A centre hidden that way is treated like one past the window's edge, and a
+    // hidden inset point is not probed. Only reached when the centre is blocked, so the common
+    // case walks no ancestors.
+    var regionForCover = visibleRegionForPageQuery(elForCover);
+    if (!isPointInRegionForPageQuery(cxForCover, cyForCover, regionForCover)) return false;
 
     // The midpoint alone is a poor proxy for a wide or tall control: a 550x20 text input whose
     // middle is clipped by a sticky bar or scroll shadow stays clickable across most of its width.
@@ -3604,6 +3732,7 @@
       [cxForCover, rectForCover.top + rectForCover.height * 0.85]
     ];
     for (var pIdxForCover = 0; pIdxForCover < insetPointsForCover.length; pIdxForCover++) {
+      if (!isPointInRegionForPageQuery(insetPointsForCover[pIdxForCover][0], insetPointsForCover[pIdxForCover][1], regionForCover)) continue;
       if (hitTestReachableForObserve(elForCover, insetPointsForCover[pIdxForCover][0], insetPointsForCover[pIdxForCover][1]) === true) {
         return false;
       }
@@ -3854,7 +3983,9 @@
       if (!elForPointer || seenSetForPointer.has(elForPointer)) continue;
       var tagForPointer = elForPointer.tagName;
       if (isNativeInteractiveTagForObserve(tagForPointer)) continue;
-      if (!isElementInViewportForPageQuery(elForPointer)) continue;
+      // The window test alone, as a cheap filter over up to 20,000 elements. A candidate hidden by a
+      // scrolled container is still gathered, and the snapshot marks it offscreen.
+      if (!isElementInWindowForPageQuery(elForPointer)) continue;
       scannedForPointer++;
       if (!isPointerIntroducerForObserve(elForPointer)) continue;
       if (!isElementVisibleForPageQuery(elForPointer)) continue;
@@ -6495,6 +6626,12 @@
     // scroll while the model believes it is driving the ref. Confirm focus actually landed before
     // dispatching, and refuse with a clear message otherwise rather than keying the wrong element.
     if (elForPress) {
+      // A control off the screen is brought into view first, as click and type do. The key lands
+      // either way, but a look after the press showed the screen the control was not on, which
+      // tells the model nothing about what the key did. One already in sight is left where it is.
+      if (!isElementInViewportForPageQuery(elForPress)) {
+        try { elForPress.scrollIntoView({ block: 'center', inline: 'center' }); } catch (eScrollPress) { /* ignore */ }
+      }
       try { if (typeof elForPress.focus === 'function') elForPress.focus({ preventScroll: true }); } catch (eFocusPress) { /* ignore */ }
       if (resolveActiveElementForToolExec() !== elForPress) {
         return {
@@ -16518,6 +16655,9 @@ self.onmessage = function (e) {
   // The tab's half of a page_act or page_observe look, reached through content/main.js's
   // __page_look__ delegation: the capture and the box of each listed ref on screen.
   ns.capturePageLook = capturePageLookForToolExec;
+  // The part of the window an element can be seen in, for page_view's collector (tools/pageView.js),
+  // which loads after this file and must judge "on screen" the way page_observe and looks do.
+  ns.visibleRegion = visibleRegionForPageQuery;
   // The agent loop sizes the step limit for a page_spreadsheet call from its cell count.
   ns.spreadsheetStepLimitMs = spreadsheetStepLimitMsForToolExec;
   // Stamp result_ref onto a persisted tool-result JSON string (message id). Used by both

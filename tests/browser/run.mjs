@@ -20,7 +20,7 @@ const onlyArg = argv.find((a) => a.startsWith('--only='));
 const only = onlyArg ? onlyArg.slice('--only='.length).split(',').filter(Boolean) : null;
 
 const PAGE_SUITES = ['scan-basics', 'field-variants', 'replay', 'dashboard', 'hidden-content', 'large-pages', 'flattener', 'perf'];
-const EXTENSION_SUITES = ['feed', 'reload', 'staleCopies', 'qa', 'panel', 'applyAll', 'apiLogs', 'models', 'priceFilter', 'panelSize', 'tabRow', 'narrowLayout', 'composer', 'sidebarSync', 'picker', 'generatedFiles', 'fileView', 'pageView', 'attachedPdf', 'largeFiles', 'observe', 'noteEditor', 'tabs', 'spreadsheet', 'pageFeedback', 'debugScreenshots'];
+const EXTENSION_SUITES = ['feed', 'reload', 'staleCopies', 'qa', 'panel', 'applyAll', 'apiLogs', 'models', 'priceFilter', 'panelSize', 'tabRow', 'narrowLayout', 'composer', 'sidebarSync', 'picker', 'generatedFiles', 'fileView', 'pageView', 'attachedPdf', 'largeFiles', 'observe', 'noteEditor', 'tabs', 'spreadsheet', 'pageFeedback', 'clippedControls', 'debugScreenshots', 'htmlPreview'];
 const wanted = (name) => !only || only.includes(name);
 
 const results = [];
@@ -107,6 +107,8 @@ async function runExtensionSuites() {
     observe: 'http://127.0.0.1:' + server.port + '/observe.html',
     tabs: 'http://127.0.0.1:' + server.port + '/tabs.html',
     feedback: 'http://127.0.0.1:' + server.port + '/feedback.html',
+    clipped: 'http://127.0.0.1:' + server.port + '/clipped.html',
+    htmlPreview: 'http://127.0.0.1:' + server.port + '/htmlPreview.html',
     feedOtherOrigin: 'http://localhost:' + server.port + '/feed.html'
   };
   try {
@@ -114,7 +116,7 @@ async function runExtensionSuites() {
       const started = Date.now();
       try {
         const mod = await import('./extension/' + suite + '.mjs');
-        const checks = await mod.run({ extPath: PROJECT_ROOT, urls });
+        const checks = await mod.run({ extPath: PROJECT_ROOT, urls, requests: server.requests });
         record('extension/' + suite, checks, Math.round((Date.now() - started) / 1000) + ' s');
       } catch (err) {
         recordError('extension/' + suite, err.stack || err.message);

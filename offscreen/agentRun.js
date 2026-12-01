@@ -532,7 +532,8 @@
       if (!drawnForLook || typeof drawnForLook.dataUrl !== 'string' || !drawnForLook.dataUrl) return notShownForLook('the screen could not be drawn');
       if (!askedForLook && runStateForLook) runStateForLook.autoLooksUsed = (runStateForLook.autoLooksUsed || 0) + 1;
       var withLookForLook = Object.assign({}, resultOutForLook);
-      withLookForLook.look = lookRulesForLook.shownNote(reasonForLook, (drawnForLook.drawn || []).length, capturedForLook.moved, drawnForLook.cropped === true);
+      withLookForLook.look = lookRulesForLook.shownNote(reasonForLook, (drawnForLook.drawn || []).length, capturedForLook.moved, drawnForLook.cropped === true,
+        lookRulesForLook.offScreenCount(resultForLook));
       // Unique to its capture, so the context builder never collapses a page_observe look into an
       // earlier one with the same controls.
       withLookForLook.captured_at = new Date().toISOString();

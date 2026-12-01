@@ -92,6 +92,7 @@
         "panel/panelReasoningEffort.js",
         "panel/panelSpeechChunk.js",
         "panel/panelGeneratedFiles.js",
+        "panel/panelHtmlPreview.js",
         "agent/apiLogger.js",
         "agent/apiLogTurns.js",
         "agent/pageActionLogger.js",
@@ -139,7 +140,13 @@
     }
   },
   "content_security_policy": {
-    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
+    "sandbox": "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; script-src 'self'; object-src 'none'"
+  },
+  "sandbox": {
+    "pages": [
+      "preview/htmlPreview.html"
+    ]
   },
   "web_accessible_resources": [
     {
@@ -154,7 +161,10 @@
         "lib/pdf.worker.min.js",
         "lib/jszip.min.js",
         "lib/quickjs.min.js",
-        "panel/images/*"
+        "panel/images/*",
+        "panel/panelHtmlPreview.js",
+        "preview/htmlPreview.html",
+        "preview/htmlPreview.js"
       ],
       "matches": [
         "<all_urls>"

@@ -46,6 +46,10 @@ OpenRouter then forwards the request to the underlying model provider (OpenAI, A
 
 If you allow Chrome to print the PDFs the assistant makes (asked once, and changeable in Settings under Documents), the page being printed downloads the font files it uses from `cdn.jsdelivr.net`, which serves the open-source [Fontsource](https://fontsource.org) font library. Each request names one font file, such as the Latin bold file of Inter. Because a script's font is fetched only when the document contains that script, the requests can show which writing systems a document uses (for example, that it contains Arabic). They never contain the document's text, and jsDelivr sees your IP address as any website you visit does. If you choose the built-in PDF writer instead, no fonts are downloaded.
 
+### Rendered previews of HTML attachments
+
+When you switch an HTML attachment's preview to Rendered, your browser loads the images, stylesheets and fonts that HTML names, from the sites that host them, as it would if you opened the page yourself. Those sites see your IP address. No referrer is sent with these requests, and scripts in the HTML never run. The Text view loads nothing.
+
 The extension may also fetch publicly-available resources required for features you use (for example, retrieving a page's own assets when you attach page content). It does not contact any analytics, advertising, or developer-controlled server.
 
 ## Permissions and why they are requested

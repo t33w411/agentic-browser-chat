@@ -138,29 +138,46 @@
     return { scope: scope, kind: kind, max: max, items: items.list, pages: args.pages === undefined ? null : args.pages };
   }
 
-  // The share of a box, in viewport coordinates, that is inside the viewport: 0 to 1.
-  function visibleRatioForPageView(rectForRatio, viewportForRatio) {
+  // The edges a box can be seen within: the viewport, cut to clip when one is given. clip is the
+  // inside of the containers that scroll or clip the item, { left, top, right, bottom } in
+  // viewport coordinates, from the collector. Without it, an image scrolled out of a carousel
+  // counted as on screen and was cut from the capture where something else showed.
+  function seenBoundsForPageView(viewportForBounds, clipForBounds) {
+    const viewport = viewportForBounds || {};
+    const bounds = { left: 0, top: 0, right: Number(viewport.width) || 0, bottom: Number(viewport.height) || 0 };
+    if (clipForBounds && typeof clipForBounds === 'object') {
+      bounds.left = Math.max(bounds.left, Number(clipForBounds.left) || 0);
+      bounds.top = Math.max(bounds.top, Number(clipForBounds.top) || 0);
+      bounds.right = Math.min(bounds.right, Number(clipForBounds.right) || 0);
+      bounds.bottom = Math.min(bounds.bottom, Number(clipForBounds.bottom) || 0);
+    }
+    return bounds;
+  }
+
+  // The share of a box, in viewport coordinates, that can be seen: inside the viewport and inside
+  // clip when one is given. 0 to 1.
+  function visibleRatioForPageView(rectForRatio, viewportForRatio, clipForRatio) {
     const rect = rectForRatio || {};
-    const viewport = viewportForRatio || {};
+    const bounds = seenBoundsForPageView(viewportForRatio, clipForRatio);
     const width = Number(rect.width) || 0;
     const height = Number(rect.height) || 0;
     if (width <= 0 || height <= 0) return 0;
-    const left = Math.max(0, Number(rect.x) || 0);
-    const top = Math.max(0, Number(rect.y) || 0);
-    const right = Math.min(Number(viewport.width) || 0, (Number(rect.x) || 0) + width);
-    const bottom = Math.min(Number(viewport.height) || 0, (Number(rect.y) || 0) + height);
+    const left = Math.max(bounds.left, Number(rect.x) || 0);
+    const top = Math.max(bounds.top, Number(rect.y) || 0);
+    const right = Math.min(bounds.right, (Number(rect.x) || 0) + width);
+    const bottom = Math.min(bounds.bottom, (Number(rect.y) || 0) + height);
     if (right <= left || bottom <= top) return 0;
     return ((right - left) * (bottom - top)) / (width * height);
   }
 
-  // The part of a box inside the viewport, which is what a screen capture can show.
-  function visiblePartForPageView(rectForPart, viewportForPart) {
+  // The part of a box that can be seen, which is what a screen capture shows of it.
+  function visiblePartForPageView(rectForPart, viewportForPart, clipForPart) {
     const rect = rectForPart || {};
-    const viewport = viewportForPart || {};
-    const x = Math.max(0, Number(rect.x) || 0);
-    const y = Math.max(0, Number(rect.y) || 0);
-    const right = Math.min(Number(viewport.width) || 0, (Number(rect.x) || 0) + (Number(rect.width) || 0));
-    const bottom = Math.min(Number(viewport.height) || 0, (Number(rect.y) || 0) + (Number(rect.height) || 0));
+    const bounds = seenBoundsForPageView(viewportForPart, clipForPart);
+    const x = Math.max(bounds.left, Number(rect.x) || 0);
+    const y = Math.max(bounds.top, Number(rect.y) || 0);
+    const right = Math.min(bounds.right, (Number(rect.x) || 0) + (Number(rect.width) || 0));
+    const bottom = Math.min(bounds.bottom, (Number(rect.y) || 0) + (Number(rect.height) || 0));
     return { x: x, y: y, width: Math.max(0, right - x), height: Math.max(0, bottom - y) };
   }
 
@@ -211,9 +228,10 @@
   }
 
   // Which candidates a call shows, and their numbers. candidates: [{ id, kind, rect (viewport
-  // coordinates), top, left (page coordinates), src, offScreenSource }], where offScreenSource says
-  // the item can be drawn without the screen (an image or poster it can download, a canvas it can
-  // read). options: { scope, kind, max, viewport: { width, height } }.
+  // coordinates), top, left (page coordinates), src, offScreenSource, clip? }], where
+  // offScreenSource says the item can be drawn without the screen (an image or poster it can
+  // download, a canvas it can read), and clip, when present, is the inside of the containers that
+  // scroll or clip it. options: { scope, kind, max, viewport: { width, height } }.
   // Returns { chosen: [{ id, label, ratio }], counts: { total, offScreen, overMax, needsScroll } }.
   // On-screen items are taken first, then the nearest off-screen ones, and the chosen are numbered
   // in reading order, so 1 is the top left.
@@ -227,7 +245,7 @@
       if (!candidate || (!IMAGE_KINDS_FOR_PAGE_VIEW[candidate.kind] && !VIDEO_KINDS_FOR_PAGE_VIEW[candidate.kind])) return;
       if (kindFilter && !kindFilter[candidate.kind]) return;
       if (!isLargeEnoughForPageView(candidate)) return;
-      const ratio = visibleRatioForPageView(candidate.rect, viewport);
+      const ratio = visibleRatioForPageView(candidate.rect, viewport, candidate.clip);
       const rect = candidate.rect || {};
       pool.push({
         candidate: candidate,

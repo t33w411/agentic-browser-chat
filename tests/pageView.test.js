@@ -110,6 +110,26 @@ test('screen scope takes only what is on screen and counts the rest; page scope 
   assert.strictEqual(page.counts.needsScroll, 1);
 });
 
+// Run against the rules before clip existed: visibleRatio and visiblePart ignored the third
+// argument, so the hidden tile counted as on screen and this test fails there.
+test('a picture scrolled out of its strip is off screen though it is inside the window, and a crop stops at the strip', function () {
+  // A strip 300px wide at x 100, scrolled so the second tile shows; the first sits to its left.
+  const clip = { left: 100, top: 50, right: 400, bottom: 210 };
+  assert.strictEqual(rules.visibleRatio({ x: -190, y: 50, width: 280, height: 160 }, VIEWPORT_FOR_TEST, clip), 0);
+  assert.strictEqual(rules.visibleRatio({ x: 100, y: 50, width: 280, height: 160 }, VIEWPORT_FOR_TEST, clip), 1);
+  assert.strictEqual(rules.visibleRatio({ x: 390, y: 50, width: 280, height: 160 }, VIEWPORT_FOR_TEST, clip), 10 / 280, 'the third shows 10px');
+  assert.strictEqual(rules.visibleRatio({ x: 390, y: 50, width: 280, height: 160 }, VIEWPORT_FOR_TEST), 1, 'without a clip, the window alone decides');
+  assert.deepStrictEqual(rules.visiblePart({ x: 60, y: 40, width: 280, height: 160 }, VIEWPORT_FOR_TEST, clip), { x: 100, y: 50, width: 240, height: 150 });
+  assert.strictEqual(rules.visibleRatio({ x: 0, y: 0, width: 280, height: 160 }, VIEWPORT_FOR_TEST, { left: 0, top: 0, right: 0, bottom: 0 }), 0, 'an empty clip hides it');
+
+  const picked = rules.selectItems([
+    candidateForTest(1, 'image', 410, 50, 280, 160, { src: 'https://a.test/tile-1.jpg', offScreenSource: true, clip: clip }),
+    candidateForTest(2, 'image', 100, 50, 280, 160, { src: 'https://a.test/tile-2.jpg', offScreenSource: true, clip: clip })
+  ], { scope: 'screen', max: 9, viewport: VIEWPORT_FOR_TEST });
+  assert.deepStrictEqual(picked.chosen.map(function (c) { return c.id; }), [2]);
+  assert.strictEqual(picked.counts.offScreen, 1);
+});
+
 test('one picture shown twice is one item, the copy on screen kept; small and unwanted kinds are left out', function () {
   const picked = rules.selectItems([
     candidateForTest(1, 'image', 0, 2000, 800, 600, { src: 'https://a.test/same.jpg', offScreenSource: true }),

@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- A strict page: no frames at all, and images from this origin only. The preview's
+       Rendered view must still load in its extension frame, and still show the chip's image
+       from another origin, because the chip is drawn outside this page's policy. -->
+  <meta http-equiv="Content-Security-Policy" content="frame-src 'none'; img-src 'self'">
+  <title>HTML preview host</title>
+  <style>body { font-family: system-ui, sans-serif; margin: 40px; color: #1f2937; }</style>
+</head>
+<body>
+  <h1>Quarterly report</h1>
+  <p>The host page for the HTML preview suite. Its policy forbids frames and images from other sites.</p>
+</body>
+</html>

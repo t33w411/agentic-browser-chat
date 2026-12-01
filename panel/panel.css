@@ -4054,6 +4054,10 @@ img.ecs-icon {
 #attach-preview-overlay[data-theme="dark"] .ap-modal {
   background: #1e293b; border-color: #3d5272; color: #f1f5f9;
 }
+/* On a phone, 70vw left the header 79px for the title beside the Text / Rendered switch. */
+@media (max-width: 480px) {
+  .ap-modal { max-width: calc(100vw - 32px); }
+}
 .ap-header {
   display: flex; align-items: center; justify-content: space-between;
   padding: 11px 14px; border-bottom: 1px solid #c8d5e3; flex-shrink: 0;
@@ -4075,6 +4079,51 @@ img.ecs-icon {
 .ap-close:hover { background: #f1f5f9; color: #0f172a; }
 #attach-preview-overlay[data-theme="dark"] .ap-close:hover { background: #243147; color: #f1f5f9; }
 .ap-header-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.ap-view-switch {
+  display: inline-flex; align-items: center; gap: 2px;
+  padding: 2px; margin-right: 6px;
+  border: 1px solid #e2e8f0; border-radius: 8px; background: #f1f5f9;
+}
+.ap-view-switch.hidden { display: none; }
+.ap-view-btn {
+  border: none; background: transparent; cursor: pointer;
+  font: inherit; font-size: 12px; font-weight: 500; line-height: 1;
+  color: #64748b; padding: 5px 9px; border-radius: 6px;
+  transition: background 0.12s, color 0.12s, box-shadow 0.12s;
+}
+.ap-view-btn:hover { color: #0f172a; }
+.ap-view-btn.is-active { background: #fff; color: #0f172a; box-shadow: 0 1px 2px rgba(15,23,42,0.12); }
+.ap-view-btn:focus-visible { outline: 2px solid #2563eb; outline-offset: 1px; }
+#attach-preview-overlay[data-theme="dark"] .ap-view-switch { border-color: #3d5272; background: #0f172a; }
+#attach-preview-overlay[data-theme="dark"] .ap-view-btn { color: #94a3b8; }
+#attach-preview-overlay[data-theme="dark"] .ap-view-btn:hover { color: #f1f5f9; }
+#attach-preview-overlay[data-theme="dark"] .ap-view-btn.is-active { background: #243147; color: #f1f5f9; box-shadow: none; }
+/* An iframe has no content size, so the fit-content modal would shrink to its 300x150 default.
+   The 70vw cap is lifted too, or a phone would get a 273px page. */
+.ap-modal.ap-modal-rendered {
+  width: min(1040px, calc(100vw - 32px));
+  max-width: none;
+  min-width: 0;
+  height: min(860px, calc(100vh - 48px));
+  max-height: none;
+}
+.ap-body.ap-body-rendered {
+  padding: 0; overflow: hidden;
+  display: flex; flex-direction: column; min-height: 0;
+}
+.ap-render-note {
+  flex-shrink: 0;
+  padding: 7px 14px;
+  font-size: 12px; line-height: 1.4; color: #64748b;
+  background: #f8fafc; border-bottom: 1px solid #e2e8f0;
+}
+#attach-preview-overlay[data-theme="dark"] .ap-render-note { color: #94a3b8; background: #172033; border-color: #3d5272; }
+/* The page's own colours assume a white page, so the frame stays white in the dark theme. */
+.ap-render-frame {
+  flex: 1 1 auto; min-height: 0;
+  display: block; width: 100%;
+  border: 0; background: #fff;
+}
 
 /* ============================================================
    Shared find-in-content search bar (.cs-*) and match marks
