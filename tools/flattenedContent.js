@@ -15,6 +15,37 @@
       : null;
   const contextMenuTargetTtlMsForFlattenedContent = 6000;
   const contextMenuHighlightSelectorForFlattenedContent = ".abchat-content-selector-highlight";
+  const selectorHighlightClassForFlattenedContent = "abchat-content-selector-highlight";
+  // The extension's own UI in the page. The selector's tooltip and menu sit in <body>, so a capture
+  // of a frame's <body>, or page_read of a page while selection mode is on, would carry their text,
+  // and the tooltip would count its own words. Kept in step with content/pageEventShield.js.
+  const extensionUiIdsForFlattenedContent = {
+    "abchat-panel-shadow-host": true,
+    "abchat-toast-host": true,
+    "abchat-layout-host": true,
+    "abchat-quick-question-overlay": true,
+    "abchat-content-selector-menu-host": true
+  };
+  const extensionUiClassesForFlattenedContent = ["abchat-content-selector-tooltip", "abchat-toast"];
+
+  function isExtensionUiForFlattenedContent(nodeForUi) {
+    if (!nodeForUi || nodeForUi.nodeType !== 1) {
+      return false;
+    }
+    if (nodeForUi.id && extensionUiIdsForFlattenedContent[nodeForUi.id] === true) {
+      return true;
+    }
+    const classListForUi = nodeForUi.classList;
+    if (!classListForUi) {
+      return false;
+    }
+    for (let indexForUi = 0; indexForUi < extensionUiClassesForFlattenedContent.length; indexForUi++) {
+      if (classListForUi.contains(extensionUiClassesForFlattenedContent[indexForUi])) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   // Controls how hidden elements are handled in flattened output.
   // "removed"  - strip hidden elements entirely (default)
@@ -1623,6 +1654,9 @@
     if (liveNodeForFlattenedContent.nodeType !== Node.ELEMENT_NODE) {
       return null;
     }
+    if (isExtensionUiForFlattenedContent(liveNodeForFlattenedContent)) {
+      return null;
+    }
     const tagNameForFlattenedContent = (liveNodeForFlattenedContent.tagName || "div").toLowerCase();
     // Skip slot elements: their slotted content is already present in the host's light DOM children
     if (tagNameForFlattenedContent === "slot") {
@@ -1637,6 +1671,14 @@
         clonedElForFlattenedContent.setAttribute(attrForFlattenedContent.name, attrForFlattenedContent.value);
       } catch (errForFlattenedContent) {}
     });
+    // The selector's outline is on the element being picked; a raw capture keeps every class, so
+    // the outline's is taken off, with the attribute when nothing else was in it.
+    if (clonedElForFlattenedContent.classList && clonedElForFlattenedContent.classList.contains(selectorHighlightClassForFlattenedContent)) {
+      clonedElForFlattenedContent.classList.remove(selectorHighlightClassForFlattenedContent);
+      if (!String(clonedElForFlattenedContent.getAttribute("class") || "").trim()) {
+        clonedElForFlattenedContent.removeAttribute("class");
+      }
+    }
     if (stampFormStateForFlattenedContent) {
       stampLiveFormStateForFlattenedContent(liveNodeForFlattenedContent, clonedElForFlattenedContent);
     }
@@ -1729,7 +1771,7 @@
     if (nonPayloadTextTagsForFlattenedContent[tagForPayloadText]) {
       return;
     }
-    if (nodeForPayloadText.id === "abchat-panel-shadow-host") {
+    if (isExtensionUiForFlattenedContent(nodeForPayloadText)) {
       return;
     }
     // Element boundaries separate words, so two adjacent blocks never merge into one token.
@@ -2022,12 +2064,16 @@
     }
   }
 
-  contentNamespaceForFlattenedContent.registerActionHandler(
-    actionsForFlattenedContent.copyFlattenedContent || "copyFlattenedContent",
-    copyFlattenedContentForFlattenedContent
-  );
-
-  ensureContextMenuTrackingForFlattenedContent();
+  // An iframe's copy of the page tools or of the content selector loads this file for its capture
+  // functions only (background/frameCopies.js). The copy action and its context-menu target belong
+  // to the top frame, which is the only one with an action dispatcher.
+  if (typeof contentNamespaceForFlattenedContent.registerActionHandler === "function" && globalScopeForFlattenedContent.top === globalScopeForFlattenedContent) {
+    contentNamespaceForFlattenedContent.registerActionHandler(
+      actionsForFlattenedContent.copyFlattenedContent || "copyFlattenedContent",
+      copyFlattenedContentForFlattenedContent
+    );
+    ensureContextMenuTrackingForFlattenedContent();
+  }
 
   contentNamespaceForFlattenedContent.tools = contentNamespaceForFlattenedContent.tools || {};
   contentNamespaceForFlattenedContent.tools.flattenedContent = {

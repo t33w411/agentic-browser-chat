@@ -10,7 +10,11 @@
 
   const highlightClassForContentSelector = "abchat-content-selector-highlight";
   const tooltipClassForContentSelector = "abchat-content-selector-tooltip";
-  const allowBodyPickForContentSelector = false;
+  // In an iframe this file is loaded by content/frameSelector.js, which stands in for the panel's
+  // relays and passes chips to the top frame. There the frame's <body> can be picked: it is the
+  // whole embedded app, the way the <iframe> element would be from the page around it.
+  const isFrameCopyForContentSelector = globalScopeForContentSelector.top !== globalScopeForContentSelector;
+  const allowBodyPickForContentSelector = isFrameCopyForContentSelector;
   const contextMenuTargetTtlMsForContentSelector = 6000;
   const tooltipOffsetXForContentSelector = 12;
   const tooltipOffsetYForContentSelector = 16;
@@ -237,12 +241,11 @@
       return false;
     }
     var parentForExpandCheck = elementForExpandCheck.parentElement;
-    if (
-      !parentForExpandCheck ||
-      parentForExpandCheck === document.body ||
-      parentForExpandCheck === document.documentElement
-    ) {
+    if (!parentForExpandCheck || parentForExpandCheck === document.documentElement) {
       return false;
+    }
+    if (parentForExpandCheck === document.body) {
+      return allowBodyPickForContentSelector;
     }
     return true;
   }
@@ -414,11 +417,37 @@
 
   // --- Highlight management ---
 
+  // An element that had no class attribute gets it back without one. classList.remove leaves
+  // class="" behind, which a raw capture then carried on every element the outline had passed
+  // over, and which the page's own [class] selectors would match.
+  var classAttributeAddedForContentSelector = new WeakSet();
+
+  function addHighlightForContentSelector(elementForAdd) {
+    if (!elementForAdd || !elementForAdd.classList) {
+      return;
+    }
+    if (!elementForAdd.hasAttribute("class")) {
+      classAttributeAddedForContentSelector.add(elementForAdd);
+    }
+    elementForAdd.classList.add(highlightClassForContentSelector);
+  }
+
+  function removeHighlightForContentSelector(elementForRemove) {
+    if (!elementForRemove || !elementForRemove.classList) {
+      return;
+    }
+    elementForRemove.classList.remove(highlightClassForContentSelector);
+    if (classAttributeAddedForContentSelector.has(elementForRemove)) {
+      classAttributeAddedForContentSelector.delete(elementForRemove);
+      if (elementForRemove.classList.length === 0) {
+        elementForRemove.removeAttribute("class");
+      }
+    }
+  }
+
   function clearContentSelectorHighlightForContentSelector() {
     var hoveredElementForContentSelector = contentNamespaceForContentSelector.state.contentSelectorHoveredElement;
-    if (hoveredElementForContentSelector && hoveredElementForContentSelector.classList) {
-      hoveredElementForContentSelector.classList.remove(highlightClassForContentSelector);
-    }
+    removeHighlightForContentSelector(hoveredElementForContentSelector);
     contentNamespaceForContentSelector.state.contentSelectorHoveredElement = null;
     contentNamespaceForContentSelector.state.contentSelectorExpansionLocked = false;
     hideTooltipForContentSelector();
@@ -429,9 +458,7 @@
       return;
     }
     document.querySelectorAll("." + highlightClassForContentSelector).forEach(function (nodeForContentSelector) {
-      if (nodeForContentSelector && nodeForContentSelector.classList) {
-        nodeForContentSelector.classList.remove(highlightClassForContentSelector);
-      }
+      removeHighlightForContentSelector(nodeForContentSelector);
     });
   }
 
@@ -449,7 +476,49 @@
     bodyForContentSelector.removeEventListener("mousemove", onMouseMoveForContentSelector, true);
     if (document && document.removeEventListener) {
       document.removeEventListener("click", onClickForContentSelector, true);
+      document.removeEventListener("mouseover", onFrameElementOverForContentSelector, true);
     }
+  }
+
+  // --- Iframes ---
+
+  // An <iframe> is picked from inside, by the selector running in that frame, so the page around it
+  // never outlines the iframe element itself. A frame that appeared after selection mode turned on
+  // has no selector yet; the first time the pointer reaches it, the worker loads one into every
+  // frame that lacks it.
+  var framesAskedForContentSelector = (typeof WeakSet !== "undefined") ? new WeakSet() : null;
+
+  function isFrameElementForContentSelector(elementForFrameCheck) {
+    var tagForFrameCheck = elementForFrameCheck && elementForFrameCheck.tagName ? elementForFrameCheck.tagName.toUpperCase() : "";
+    return tagForFrameCheck === "IFRAME" || tagForFrameCheck === "FRAME";
+  }
+
+  function reachFrameElementForContentSelector(frameElementForReach) {
+    clearContentSelectorHighlightForContentSelector();
+    if (!framesAskedForContentSelector || framesAskedForContentSelector.has(frameElementForReach)) return;
+    framesAskedForContentSelector.add(frameElementForReach);
+    try {
+      chrome.runtime.sendMessage({ action: "frameSelectorRefresh" }, function () { void chrome.runtime.lastError; });
+    } catch (errForReach) { /* the extension was reloaded */ }
+  }
+
+  function onFrameElementOverForContentSelector(eventForFrameOver) {
+    if (isStaleListenerForContentSelector()) {
+      if (document && document.removeEventListener) document.removeEventListener("mouseover", onFrameElementOverForContentSelector, true);
+      return;
+    }
+    if (!contentNamespaceForContentSelector.state.isContentSelectorEnabled || contentNamespaceForContentSelector.state.contextMenuOpen) return;
+    if (eventForFrameOver && isFrameElementForContentSelector(eventForFrameOver.target)) {
+      reachFrameElementForContentSelector(eventForFrameOver.target);
+    }
+  }
+
+  // Selection mode turned on or off in the top frame: the worker passes it to every frame.
+  function notifyFramesForContentSelector(enabledForNotify) {
+    if (isFrameCopyForContentSelector) return;
+    try {
+      chrome.runtime.sendMessage({ action: "frameSelectorSet", enabled: Boolean(enabledForNotify) }, function () { void chrome.runtime.lastError; });
+    } catch (errForNotify) { /* the extension was reloaded */ }
   }
 
   // --- Closed replies inside the picked element ---
@@ -534,7 +603,10 @@
     menuNodeForContentSelector.appendChild(addBtnForContentSelector);
 
     // Offered only when the element holds buttons that load more of a discussion, with their count.
-    var closedCountForContentSelector = closedThreadLabelsForContentSelector(targetElementForContentSelector).length;
+    // Not offered inside an iframe, where the reply expansion of the page tools is not loaded.
+    var closedCountForContentSelector = isFrameCopyForContentSelector
+      ? 0
+      : closedThreadLabelsForContentSelector(targetElementForContentSelector).length;
     var openRepliesBtnForContentSelector = null;
     if (closedCountForContentSelector > 0) {
       openRepliesBtnForContentSelector = document.createElement("button");
@@ -779,7 +851,23 @@
       return;
     }
 
-    // Ensure panel is open
+    deliverChipForContentSelector({
+      type: "page",
+      label: labelForContentSelector,
+      content: flatHtmlForContentSelector,
+      mimeType: "text/html",
+      kind: "page",
+      htmlFormat: isRawForContentSelector ? "raw" : "simplified",
+      pageUrl: window.location.href,
+      pageTitle: document.title,
+      elementSelector: uniqueSelectorForContentSelector
+    });
+  }
+
+  // Opens the panel on the chat tab and adds the chip. In an iframe, ui.panelRuntime is the relay
+  // content/frameSelector.js puts there, which sends the chip to the top frame.
+  function deliverChipForContentSelector(chipForDeliver) {
+    var ns = globalThis.ABChatContent || {};
     var floatingPanelForContentSelector = ns.ui && ns.ui.floatingPanel ? ns.ui.floatingPanel : null;
     var panelUiForContentSelector = ns.ui && ns.ui.panel ? ns.ui.panel : null;
     var isPanelVisibleForContentSelector =
@@ -792,7 +880,6 @@
       floatingPanelForContentSelector.open();
     }
 
-    // Switch to chat tab if not already there
     var panelRuntimeForContentSelector = ns.ui && ns.ui.panelRuntime ? ns.ui.panelRuntime : null;
     if (!panelRuntimeForContentSelector) {
       if (toastForContentSelector) {
@@ -805,20 +892,69 @@
       panelRuntimeForContentSelector.setTab("chats");
     }
 
-    // Add chip to chat input
     if (typeof panelRuntimeForContentSelector.addInputChip === "function") {
-      panelRuntimeForContentSelector.addInputChip({
-        type: "page",
-        label: labelForContentSelector,
-        content: flatHtmlForContentSelector,
-        mimeType: "text/html",
-        kind: "page",
-        htmlFormat: isRawForContentSelector ? "raw" : "simplified",
-        pageUrl: window.location.href,
-        pageTitle: document.title,
-        elementSelector: uniqueSelectorForContentSelector
-      });
+      panelRuntimeForContentSelector.addInputChip(chipForDeliver);
     }
+  }
+
+  // In the top frame: what an iframe's selector sent through the worker. A chip or a clip keeps the
+  // page the user is on as its page, and the frame's address as frameUrl, so the model is told the
+  // element came from an embedded frame and its selector applies there. The text is held to the
+  // same size limit as a capture made here.
+  function onFrameRelayForContentSelector(actionPayloadForRelay) {
+    var relayForContentSelector = actionPayloadForRelay && actionPayloadForRelay.payload && typeof actionPayloadForRelay.payload === "object"
+      ? actionPayloadForRelay.payload
+      : {};
+    var kindForRelay = String(relayForContentSelector.kind || "");
+    if (kindForRelay === "toast") {
+      if (toastForContentSelector && relayForContentSelector.message) {
+        toastForContentSelector.show(String(relayForContentSelector.message).slice(0, 300));
+      }
+      return;
+    }
+    if (kindForRelay !== "chip" && kindForRelay !== "clip") return;
+    var itemForRelay = (kindForRelay === "chip" ? relayForContentSelector.chip : relayForContentSelector.clip) || {};
+    var textForRelay = String((kindForRelay === "chip" ? itemForRelay.content : itemForRelay.payloadText) || "");
+    setContentSelectorEnabledForContentSelector(false, { showToast: false });
+    if (!textForRelay || textForRelay.length > maxCaptureCharsForContentSelector()) {
+      if (toastForContentSelector) {
+        toastForContentSelector.show(textForRelay ? "Element content is too large. Select a smaller element." : "Could not extract element content.");
+      }
+      return;
+    }
+    if (kindForRelay === "clip") {
+      waitForPanelRuntimeForContentSelector().then(function (runtimeForRelayClip) {
+        if (!runtimeForRelayClip) {
+          if (toastForContentSelector) {
+            toastForContentSelector.show("Panel not ready. Open the chat panel once, then try again.");
+          }
+          return;
+        }
+        runtimeForRelayClip.saveClip({
+          clipKind: "page",
+          title: String(itemForRelay.title || "").slice(0, 300),
+          payloadText: textForRelay,
+          mimeType: "text/html",
+          sourceUrl: window.location.href,
+          sourceTitle: document.title,
+          sourceSelector: String(itemForRelay.sourceSelector || "").slice(0, 2000),
+          sourceHtmlFormat: itemForRelay.sourceHtmlFormat === "raw" ? "raw" : "simplified"
+        });
+      });
+      return;
+    }
+    deliverChipForContentSelector({
+      type: "page",
+      label: String(itemForRelay.label || "").slice(0, 300),
+      content: textForRelay,
+      mimeType: "text/html",
+      kind: "page",
+      htmlFormat: itemForRelay.htmlFormat === "raw" ? "raw" : "simplified",
+      pageUrl: window.location.href,
+      pageTitle: document.title,
+      frameUrl: String(itemForRelay.pageUrl || "").slice(0, 2000),
+      elementSelector: String(itemForRelay.elementSelector || "").slice(0, 2000)
+    });
   }
 
   // "Open closed replies, then add to chat". Opens the buttons inside the element that load more of
@@ -929,6 +1065,11 @@
       return;
     }
 
+    if (isFrameElementForContentSelector(targetForContentSelector)) {
+      reachFrameElementForContentSelector(targetForContentSelector);
+      return;
+    }
+
     if (targetForContentSelector === contentNamespaceForContentSelector.state.contentSelectorHoveredElement) {
       updateTooltipForContentSelector(
         contentNamespaceForContentSelector.state.contentSelectorTooltipText || "",
@@ -965,7 +1106,7 @@
       (!allowBodyPickForContentSelector && targetForContentSelector === document.body);
 
     if (targetForContentSelector && targetForContentSelector.classList && !isExcludedElementForContentSelector) {
-      targetForContentSelector.classList.add(highlightClassForContentSelector);
+      addHighlightForContentSelector(targetForContentSelector);
       contentNamespaceForContentSelector.state.contentSelectorHoveredElement = targetForContentSelector;
 
       var selectorTextForContentSelector = generateSelectorForContentSelector(targetForContentSelector);
@@ -1032,7 +1173,7 @@
     var candidateForContentSelector = currentElementForContentSelector.parentElement;
     while (
       candidateForContentSelector &&
-      candidateForContentSelector !== document.body &&
+      (allowBodyPickForContentSelector || candidateForContentSelector !== document.body) &&
       candidateForContentSelector !== document.documentElement
     ) {
       if (getWordCountForContentSelector(candidateForContentSelector) > baseWordCountForContentSelector) {
@@ -1046,12 +1187,8 @@
       return;
     }
 
-    if (currentElementForContentSelector.classList) {
-      currentElementForContentSelector.classList.remove(highlightClassForContentSelector);
-    }
-    if (targetForContentSelector.classList) {
-      targetForContentSelector.classList.add(highlightClassForContentSelector);
-    }
+    removeHighlightForContentSelector(currentElementForContentSelector);
+    addHighlightForContentSelector(targetForContentSelector);
 
     contentNamespaceForContentSelector.state.contentSelectorHoveredElement = targetForContentSelector;
     contentNamespaceForContentSelector.state.contentSelectorExpansionLocked = true;
@@ -1134,12 +1271,14 @@
 
     contentNamespaceForContentSelector.state.isContentSelectorEnabled = shouldEnableForContentSelector;
     setContentSelectorStyleGateForContentSelector(shouldEnableForContentSelector);
+    notifyFramesForContentSelector(shouldEnableForContentSelector);
 
     if (shouldEnableForContentSelector) {
       removeContentSelectorListenersForContentSelector(bodyForContentSelector);
       bodyForContentSelector.addEventListener("mousemove", onMouseMoveForContentSelector, false);
       if (document && document.addEventListener) {
         document.addEventListener("click", onClickForContentSelector, true);
+        document.addEventListener("mouseover", onFrameElementOverForContentSelector, true);
       }
 
       syncSelectorButtonStateForContentSelector(true);
@@ -1152,6 +1291,7 @@
     clearPendingContextMenuTargetForContentSelector();
     removeContextMenuForContentSelector();
     syncSelectorButtonStateForContentSelector(false);
+    if (framesAskedForContentSelector) framesAskedForContentSelector = new WeakSet();
 
     return true;
   }
@@ -1183,6 +1323,9 @@
     actionsForContentSelector.toggleContentSelector || "toggleContentSelector",
     toggleContentSelectorForContentSelector
   );
+  if (!isFrameCopyForContentSelector) {
+    contentNamespaceForContentSelector.registerActionHandler("frameSelectorRelay", onFrameRelayForContentSelector);
+  }
 
   ensureContextMenuTrackingForContentSelector();
 

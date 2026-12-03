@@ -23,8 +23,13 @@
     textbox: 1, searchbox: 1, slider: 1, spinbutton: 1, treeitem: 1
   };
 
+  // Refs from 1000000 up belong to the iframe copies of the page tools (background/frameRules.js),
+  // one block of a million per frame, and are routed before this range is checked.
+  var FRAME_COPY_REF_BASE_FOR_CROSS_FRAME_AX = 1000000;
+
   function isCrossFrameRefForCrossFrameAx(refForCheck) {
-    return typeof refForCheck === 'number' && isFinite(refForCheck) && refForCheck >= CROSS_FRAME_REF_BASE_FOR_CROSS_FRAME_AX;
+    return typeof refForCheck === 'number' && isFinite(refForCheck) && refForCheck >= CROSS_FRAME_REF_BASE_FOR_CROSS_FRAME_AX
+      && refForCheck < FRAME_COPY_REF_BASE_FOR_CROSS_FRAME_AX;
   }
 
   function axFieldValueForCrossFrameAx(fieldForValue) {

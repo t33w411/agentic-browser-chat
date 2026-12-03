@@ -1,0 +1,32 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Embedded billing app</title>
+<style>
+  body { font-family: -apple-system, sans-serif; margin: 12px; }
+  table { border-collapse: collapse; margin: 8px 0; }
+  td { border: 1px solid #e2e8f0; padding: 6px 10px; }
+  section { margin: 12px 0; padding: 10px; border: 1px solid #e2e8f0; border-radius: 8px; }
+</style>
+</head>
+<body>
+<h2>Transactions</h2>
+<table id="tx">
+  <tr><td>Invoice 4471</td><td>$120.00</td></tr>
+  <tr><td>Invoice 4472</td><td>$80.50</td></tr>
+</table>
+<section id="detail">
+  <h3>Plan details</h3>
+  <p>Plan: Business Starter, billed monthly on the 3rd.</p>
+</section>
+<label>Search <input id="q" type="text" placeholder="Search transactions"></label>
+<button id="show-more" type="button">Show more</button>
+<p id="status">Nothing yet</p>
+<script>
+  document.getElementById('show-more').addEventListener('click', function () {
+    document.getElementById('status').textContent = 'More shown: Invoice 4473';
+  });
+</script>
+</body>
+</html>

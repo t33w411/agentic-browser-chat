@@ -25,6 +25,9 @@ importScripts(
   "./commands.js",
   "./dbHandler.js",
   "./crossFrameAx.js",
+  "../agent/embeddedRegions.js",
+  "./frameRules.js",
+  "./frameCopies.js",
   "./cdpAutomation.js",
   "./documentPrinter.js",
   "./fetchBody.js"
@@ -44,6 +47,9 @@ const commandsForServiceWorker = backgroundNamespaceForServiceWorker.commands;
 const dbHandlerForServiceWorker = backgroundNamespaceForServiceWorker.dbHandler;
 const cdpAutomationForServiceWorker = backgroundNamespaceForServiceWorker.cdpAutomation || {};
 const crossFrameAxForServiceWorker = backgroundNamespaceForServiceWorker.crossFrameAx || {};
+// Page tools inside a page's iframes: the routing and merge rules, and the frames' copies.
+const frameRulesForServiceWorker = backgroundNamespaceForServiceWorker.frameRules || {};
+const frameCopiesForServiceWorker = backgroundNamespaceForServiceWorker.frameCopies || {};
 const fetchBodyForServiceWorker = backgroundNamespaceForServiceWorker.fetchBody || {};
 // Files arrive from the panel in pieces (shared/byteTransfer.js). The listener is registered here,
 // at the top level, so a piece that wakes the worker is still heard.
@@ -134,7 +140,7 @@ function pushActiveTabStatusForServiceWorker(tabIdForActiveTabPush, isActiveForA
       {
         action: actionsForServiceWorker.activeTabChanged || "activeTabChanged",
         isActive: Boolean(isActiveForActiveTabPush)
-      },
+      }, { frameId: 0 },
       function () { void chrome.runtime.lastError; }
     );
   } catch (errorForActiveTabPush) {}
@@ -294,7 +300,7 @@ function sendPanelVisibilityCommandForServiceWorker(tabIdForPanelVisibility, isO
       {
         action: actionsForServiceWorker.panelVisibilityCommand || "panelVisibilityCommand",
         isOpen: Boolean(isOpenForPanelVisibility)
-      },
+      }, { frameId: 0 },
       function () {
         void chrome.runtime.lastError;
       }
@@ -525,7 +531,7 @@ function sendRunDelegatedPageToolForServiceWorker(tabIdForSend, toolForSend, arg
         { action: "runDelegatedPageTool", tool: toolForSend, args: argsForSend || {}, chatId: chatIdForSend },
         extraForSend || {}
       );
-      chrome.tabs.sendMessage(tabIdForSend, msgForSend, function (respForSend) {
+      chrome.tabs.sendMessage(tabIdForSend, msgForSend, { frameId: 0 }, function (respForSend) {
         if (chrome.runtime.lastError) {
           resolveForSend({ ok: false, error: chrome.runtime.lastError.message || "The target tab could not be reached." });
           return;
@@ -593,11 +599,35 @@ function runMergedObserveForServiceWorker(tabIdForMerged, chatIdForMerged, argsF
   return (async function () {
     const baseForMerged = await sendRunDelegatedPageToolForServiceWorker(tabIdForMerged, "page_observe", argsForMerged, chatIdForMerged, extraForMerged);
     if (!baseForMerged.ok) return baseForMerged;
-    const resultForMerged = baseForMerged.result;
+    let resultForMerged = baseForMerged.result;
     if (!resultForMerged || resultForMerged.ok === false) return { ok: true, result: resultForMerged };
 
-    const regionNoteForMerged = typeof resultForMerged.embedded_region_note === "string" ? resultForMerged.embedded_region_note : "";
+    let regionNoteForMerged = typeof resultForMerged.embedded_region_note === "string" ? resultForMerged.embedded_region_note : "";
     delete resultForMerged.embedded_region_note;
+
+    // The page's frames, each listed by its own copy of the page tools, unless the call is scoped
+    // to one part of the top page. A region a frame copy read is no longer an unreadable one, so
+    // it loses the hand-off note and the CDP fallback below.
+    const scopedForMerged = !!argsForMerged && (argsForMerged.within != null || argsForMerged.after != null);
+    if (!scopedForMerged) {
+      let frameEntriesForMerged = [];
+      try {
+        frameEntriesForMerged = await runToolInReadableFramesForServiceWorker(tabIdForMerged, "page_observe", argsForMerged || {}, chatIdForMerged, extraForMerged);
+      } catch (eFramesForMerged) { frameEntriesForMerged = []; }
+      if (frameEntriesForMerged.length) {
+        const unreadForMerged = unreadEmbeddedRegionsForServiceWorker(resultForMerged, frameEntriesForMerged);
+        resultForMerged = frameRulesForServiceWorker.mergeObserve(resultForMerged, frameEntriesForMerged).result;
+        if (unreadForMerged.length) {
+          resultForMerged.embedded_cross_origin_regions = unreadForMerged;
+          const rulesForMerged = embeddedRegionRulesForServiceWorker();
+          regionNoteForMerged = rulesForMerged && typeof rulesForMerged.describeObserveNote === "function"
+            ? rulesForMerged.describeObserveNote(unreadForMerged) : regionNoteForMerged;
+        } else {
+          delete resultForMerged.embedded_cross_origin_regions;
+          regionNoteForMerged = "";
+        }
+      }
+    }
 
     let mergedRowCountForMerged = 0;
     try {
@@ -750,6 +780,390 @@ function runCrossFramePageActForServiceWorker(tabIdForAct, chatIdForAct, argsFor
 
     return { ok: true, result: { ok: false, error: 'Inside embedded apps, page_act supports click, type, select, and fill. "' + actionForAct + '" is not available there; for anything else, tell the user what to do and ask them to do it.' } };
   })();
+}
+
+// ---- Page tools inside iframes ----
+//
+// The manifest runs the content scripts in the top frame only. A page's large iframes get their
+// own copy of the page tools on demand (background/frameCopies.js), and what each copy returns is
+// merged into the top frame's result (background/frameRules.js): page_read and page_observe
+// include the frames' text and controls, and a page_act, or a page_observe with within or after,
+// that names a frame's ref runs in that frame. The CDP path above stays for frames no copy can
+// enter.
+
+const FRAME_ACT_TIMEOUT_MS_FOR_SERVICE_WORKER = 300000;
+const FRAME_READ_TIMEOUT_MS_FOR_SERVICE_WORKER = 30000;
+
+function frameToolsAvailableForServiceWorker() {
+  return typeof frameRulesForServiceWorker.routeOfCall === "function"
+    && typeof frameCopiesForServiceWorker.collectReadableFrames === "function";
+}
+
+function embeddedRegionRulesForServiceWorker() {
+  return (globalThis.ABChatAgent || {}).embeddedRegions || null;
+}
+
+function runIdentityForServiceWorker(extraForIdentity) {
+  const safeExtraForIdentity = extraForIdentity || {};
+  return {
+    runId: safeExtraForIdentity.runId != null ? safeExtraForIdentity.runId : null,
+    toolCallId: safeExtraForIdentity.toolCallId != null ? safeExtraForIdentity.toolCallId : null,
+    iteration: safeExtraForIdentity.iteration != null ? safeExtraForIdentity.iteration : null
+  };
+}
+
+// Runs one page tool in every readable frame of the tab, at once. Resolves [{ frame, result }] for
+// the frames that answered with a result, frame being the collectReadableFrames entry. A frame that
+// fails is left out, and the notes about unreadable regions still cover it.
+async function runToolInReadableFramesForServiceWorker(tabIdForFrames, toolForFrames, argsForFrames, chatIdForFrames, extraForFrames) {
+  if (!frameToolsAvailableForServiceWorker()) return [];
+  let framesForRun = [];
+  try { framesForRun = await frameCopiesForServiceWorker.collectReadableFrames(tabIdForFrames); } catch (eCollectForFrames) { framesForRun = []; }
+  if (!framesForRun.length) return [];
+  const messageForFrames = Object.assign(runIdentityForServiceWorker(extraForFrames), {
+    action: "runDelegatedPageTool",
+    tool: toolForFrames,
+    args: argsForFrames || {},
+    chatId: chatIdForFrames,
+    carryEmbeddedNote: true
+  });
+  const answersForFrames = await Promise.all(framesForRun.map(function (frameForRun) {
+    return frameCopiesForServiceWorker.callFrame(tabIdForFrames, frameForRun, messageForFrames, FRAME_READ_TIMEOUT_MS_FOR_SERVICE_WORKER);
+  }));
+  const entriesForFrames = [];
+  answersForFrames.forEach(function (answerForFrame, indexForFrame) {
+    if (answerForFrame && answerForFrame.ok && answerForFrame.result && answerForFrame.result.ok !== false) {
+      entriesForFrames.push({ frame: framesForRun[indexForFrame], result: answerForFrame.result });
+    }
+  });
+  return entriesForFrames;
+}
+
+// The cross-origin regions the top page or a frame flagged as unreadable, one per origin, less the
+// ones a frame copy read. Only these keep the hand-off note.
+function unreadEmbeddedRegionsForServiceWorker(topForRegions, entriesForRegions) {
+  const allForRegions = [];
+  const seenForRegions = {};
+  const addForRegions = function (listForAdd) {
+    (Array.isArray(listForAdd) ? listForAdd : []).forEach(function (regionForAdd) {
+      if (!regionForAdd || !regionForAdd.origin || seenForRegions[regionForAdd.origin]) return;
+      seenForRegions[regionForAdd.origin] = true;
+      allForRegions.push(regionForAdd);
+    });
+  };
+  addForRegions(topForRegions && topForRegions.embedded_cross_origin_regions);
+  (entriesForRegions || []).forEach(function (entryForRegions) {
+    addForRegions(entryForRegions && entryForRegions.result && entryForRegions.result.embedded_cross_origin_regions);
+  });
+  return frameRulesForServiceWorker.regionsNotRead(allForRegions, (entriesForRegions || []).map(function (entryForRead) { return entryForRead.frame; }));
+}
+
+// page_read with the page's frames merged in. The top frame carries its embedded-region note in a
+// field; this writes it, once, for the regions no frame copy read.
+function runMergedReadForServiceWorker(tabIdForRead, chatIdForRead, argsForRead, extraForRead) {
+  return (async function () {
+    const safeArgsForRead = argsForRead || {};
+    const modeForRead = String(safeArgsForRead.mode || "").trim();
+    const mergeableForRead = frameToolsAvailableForServiceWorker()
+      && (modeForRead === "content" || modeForRead === "find_text" || modeForRead === "selection" || modeForRead === "context");
+    const baseForRead = await sendRunDelegatedPageToolForServiceWorker(tabIdForRead, "page_read", safeArgsForRead, chatIdForRead,
+      Object.assign({}, extraForRead || {}, mergeableForRead ? { carryEmbeddedNote: true } : {}));
+    if (!baseForRead.ok) return baseForRead;
+    const topForRead = baseForRead.result;
+    const putNoteBackForRead = function (resultForNote) {
+      if (resultForNote && typeof resultForNote.embedded_region_note === "string") {
+        if (resultForNote.embedded_region_note) resultForNote.text = String(resultForNote.text || "") + "\n\n" + resultForNote.embedded_region_note;
+        delete resultForNote.embedded_region_note;
+      }
+      return { ok: true, result: resultForNote };
+    };
+    if (!mergeableForRead || !topForRead || typeof topForRead !== "object" || topForRead.ok === false) return putNoteBackForRead(topForRead);
+    if (modeForRead === "selection" && topForRead.selected) return putNoteBackForRead(topForRead);
+    const runIdForRead = (extraForRead && extraForRead.runId != null) ? extraForRead.runId : null;
+    if (runIdForRead != null && stoppedPageToolRunsForServiceWorker.has(runIdForRead)) return putNoteBackForRead(topForRead);
+
+    let entriesForRead = [];
+    try {
+      entriesForRead = await runToolInReadableFramesForServiceWorker(tabIdForRead, "page_read", safeArgsForRead, chatIdForRead, extraForRead);
+    } catch (eFramesForRead) { entriesForRead = []; }
+    if (!entriesForRead.length) return putNoteBackForRead(topForRead);
+
+    let mergedForRead;
+    if (modeForRead === "content") mergedForRead = frameRulesForServiceWorker.mergeReadContent(topForRead, entriesForRead);
+    else if (modeForRead === "find_text") mergedForRead = frameRulesForServiceWorker.mergeFindText(topForRead, entriesForRead, safeArgsForRead.limit);
+    else if (modeForRead === "selection") mergedForRead = frameRulesForServiceWorker.mergeSelection(topForRead, entriesForRead);
+    else mergedForRead = frameRulesForServiceWorker.mergeContext(topForRead, entriesForRead);
+    const resultForRead = mergedForRead.result;
+    delete resultForRead.embedded_region_note;
+    if (modeForRead === "content") {
+      const unreadForRead = unreadEmbeddedRegionsForServiceWorker(topForRead, entriesForRead);
+      if (unreadForRead.length) {
+        resultForRead.embedded_cross_origin_regions = unreadForRead;
+        const rulesForRead = embeddedRegionRulesForServiceWorker();
+        const noteForRead = rulesForRead && typeof rulesForRead.describeReadNote === "function" ? rulesForRead.describeReadNote(unreadForRead) : "";
+        if (noteForRead) resultForRead.text = String(resultForRead.text || "") + "\n\n" + noteForRead;
+      } else {
+        delete resultForRead.embedded_cross_origin_regions;
+      }
+    }
+    return { ok: true, result: resultForRead };
+  })();
+}
+
+// A page_act, or a page_observe with within or after, whose refs belong to one frame's copy: runs
+// it in that frame. A click there can still load a new top page, which is reported the way any
+// navigation is; when only the frame loads a new document, the result says so and lists the page
+// as it is now.
+function runInFrameForServiceWorker(tabIdForFrame, chatIdForFrame, slotForFrame, messageForFrame) {
+  return (async function () {
+    const toolForFrame = messageForFrame.tool;
+    const argsForFrame = messageForFrame.args || {};
+    const identityForFrame = runIdentityForServiceWorker(messageForFrame);
+    const entryForFrame = await frameCopiesForServiceWorker.entryForSlot(tabIdForFrame, slotForFrame);
+    if (!entryForFrame) {
+      return { ok: true, result: { ok: false, error: "This ref belongs to an embedded frame that has since reloaded or closed, so it points at nothing now. Call page_observe for the current refs." } };
+    }
+    if (toolForFrame === "page_act") {
+      const placementForFrame = await frameCopiesForServiceWorker.placementOfFrame(tabIdForFrame, entryForFrame.frameId);
+      if (!placementForFrame) {
+        return { ok: true, result: { ok: false, error: "The embedded frame this ref belongs to is no longer shown on the page. Call page_observe for the current refs." } };
+      }
+      if (placementForFrame.payment) {
+        const refusalForFrame = frameRulesForServiceWorker.paymentFrameRefusal(argsForFrame);
+        if (refusalForFrame) {
+          return { ok: true, result: { ok: false, action: String(argsForFrame.action || ""), refused: "payment_frame", error: refusalForFrame } };
+        }
+      }
+    }
+    if (identityForFrame.runId != null && stoppedPageToolRunsForServiceWorker.has(identityForFrame.runId)) {
+      return { ok: true, result: { ok: false, cancelled: true, error: "Cancelled" } };
+    }
+    const isActForFrame = toolForFrame === "page_act";
+    const tabBeforeForFrame = isActForFrame ? await getTabByIdForServiceWorker(tabIdForFrame) : null;
+    const urlBeforeForFrame = (tabBeforeForFrame && tabBeforeForFrame.url) || "";
+    let topLoadUrlForFrame = null;
+    const loadWatcherForFrame = isActForFrame ? function (updatedTabIdForFrame, changeInfoForFrame) {
+      if (updatedTabIdForFrame === tabIdForFrame && changeInfoForFrame && changeInfoForFrame.status === "loading") {
+        topLoadUrlForFrame = changeInfoForFrame.url || topLoadUrlForFrame || "";
+      }
+    } : null;
+    if (loadWatcherForFrame) chrome.tabs.onUpdated.addListener(loadWatcherForFrame);
+    const openedWatchForFrame = isActForFrame ? watchTabsOpenedByActionForServiceWorker(tabIdForFrame) : null;
+    let answerForFrame;
+    try {
+      answerForFrame = await frameCopiesForServiceWorker.callFrame(tabIdForFrame, entryForFrame, Object.assign({}, identityForFrame, {
+        action: "runDelegatedPageTool",
+        tool: toolForFrame,
+        args: argsForFrame,
+        chatId: chatIdForFrame
+      }), isActForFrame ? FRAME_ACT_TIMEOUT_MS_FOR_SERVICE_WORKER : FRAME_READ_TIMEOUT_MS_FOR_SERVICE_WORKER);
+    } finally {
+      if (loadWatcherForFrame) {
+        try { chrome.tabs.onUpdated.removeListener(loadWatcherForFrame); } catch (eRemoveWatchForFrame) { /* ignore */ }
+      }
+    }
+    const extraForFrame = Object.assign({}, identityForFrame);
+    if (isActForFrame) {
+      let tabAfterForFrame = null;
+      if (topLoadUrlForFrame === null && !answerForFrame.ok && answerForFrame.gone) tabAfterForFrame = await getTabByIdForServiceWorker(tabIdForFrame);
+      const topMovedForFrame = topLoadUrlForFrame !== null
+        || (tabAfterForFrame && (tabAfterForFrame.status === "loading" || (tabAfterForFrame.url && tabAfterForFrame.url !== urlBeforeForFrame)));
+      if (topMovedForFrame) {
+        const landedForFrame = await settleAndObserveLandedPageForServiceWorker(
+          tabIdForFrame, chatIdForFrame, String(argsForFrame.action || "action"),
+          topLoadUrlForFrame || (tabAfterForFrame && tabAfterForFrame.url) || "",
+          { resp: answerForFrame.ok ? answerForFrame.result : null, replyImpossible: !answerForFrame.ok }
+        );
+        return attachOpenedTabsForServiceWorker(openedWatchForFrame, { ok: true, result: landedForFrame });
+      }
+      if (!answerForFrame.ok && answerForFrame.gone) {
+        const freshForFrame = await runMergedObserveForServiceWorker(tabIdForFrame, chatIdForFrame, {}, extraForFrame);
+        const tabNowForFrame = await getTabByIdForServiceWorker(tabIdForFrame);
+        return attachOpenedTabsForServiceWorker(openedWatchForFrame, {
+          ok: true,
+          result: {
+            ok: true,
+            action: String(argsForFrame.action || ""),
+            navigated: true,
+            frame_navigated: true,
+            url: (tabNowForFrame && tabNowForFrame.url) || urlBeforeForFrame,
+            note: "The embedded frame loaded a new page after this action, so the refs it had are gone. landed_page lists the page as it is now.",
+            landed_page: freshForFrame && freshForFrame.ok ? freshForFrame.result : null
+          }
+        });
+      }
+    }
+    if (!answerForFrame.ok) {
+      if (openedWatchForFrame) openedWatchForFrame.stop();
+      return { ok: true, result: { ok: false, error: answerForFrame.error || "The embedded frame could not be reached." } };
+    }
+    return attachOpenedTabsForServiceWorker(openedWatchForFrame, { ok: true, result: answerForFrame.result });
+  })();
+}
+
+// A look whose listed refs include a frame's: the top frame captures the screen and boxes its own
+// refs, and each frame boxes its own, which are moved into the top window and kept only where
+// they show. A frame's controls are not measured as obstacles, so a tag may sit closer to one.
+function runMergedLookForServiceWorker(tabIdForLook, chatIdForLook, argsForLook, extraForLook) {
+  return (async function () {
+    const safeArgsForLook = argsForLook || {};
+    const refsForLook = Array.isArray(safeArgsForLook.refs) ? safeArgsForLook.refs : [];
+    const topRefsForLook = [];
+    const refsBySlotForLook = new Map();
+    refsForLook.forEach(function (refForLook) {
+      const slotForLook = frameRulesForServiceWorker.slotForRef(refForLook);
+      if (!slotForLook) { topRefsForLook.push(refForLook); return; }
+      if (!refsBySlotForLook.has(slotForLook)) refsBySlotForLook.set(slotForLook, []);
+      refsBySlotForLook.get(slotForLook).push(refForLook);
+    });
+    const focusRefForLook = Number(safeArgsForLook.focusRef);
+    const focusSlotForLook = Number.isInteger(focusRefForLook) && focusRefForLook > 0 ? frameRulesForServiceWorker.slotForRef(focusRefForLook) : 0;
+    if (focusSlotForLook && !refsBySlotForLook.has(focusSlotForLook)) refsBySlotForLook.set(focusSlotForLook, []);
+    const topArgsForLook = Object.assign({}, safeArgsForLook, { refs: topRefsForLook });
+    if (focusSlotForLook) delete topArgsForLook.focusRef;
+    const baseForLook = await sendRunDelegatedPageToolForServiceWorker(tabIdForLook, "__page_look__", topArgsForLook, chatIdForLook, extraForLook);
+    if (!baseForLook.ok || !baseForLook.result || baseForLook.result.ok === false) return baseForLook;
+    const lookForLook = Object.assign({}, baseForLook.result);
+    const labelsForLook = Array.isArray(lookForLook.labels) ? lookForLook.labels.slice() : [];
+    for (const [slotForBoxes, slotRefsForBoxes] of refsBySlotForLook) {
+      try {
+        const entryForBoxes = await frameCopiesForServiceWorker.entryForSlot(tabIdForLook, slotForBoxes);
+        if (!entryForBoxes) continue;
+        const placementForBoxes = await frameCopiesForServiceWorker.placementOfFrame(tabIdForLook, entryForBoxes.frameId);
+        if (!placementForBoxes || !placementForBoxes.placed) continue;
+        const answerForBoxes = await frameCopiesForServiceWorker.callFrame(tabIdForLook, entryForBoxes, {
+          action: "runDelegatedPageTool",
+          tool: "__page_look_boxes__",
+          args: { refs: slotRefsForBoxes, focusRef: focusSlotForLook === slotForBoxes ? focusRefForLook : undefined }
+        }, FRAME_READ_TIMEOUT_MS_FOR_SERVICE_WORKER);
+        if (!answerForBoxes.ok || !answerForBoxes.result || answerForBoxes.result.ok === false) continue;
+        const viewportForBoxes = lookForLook.viewport || placementForBoxes.viewport;
+        (answerForBoxes.result.labels || []).forEach(function (boxForPlace) {
+          const placedForBox = frameRulesForServiceWorker.placeFrameBox(boxForPlace, placementForBoxes.offset, placementForBoxes.clip, viewportForBoxes);
+          if (placedForBox) labelsForLook.push(placedForBox);
+        });
+        if (answerForBoxes.result.focus) {
+          const placedFocusForBox = frameRulesForServiceWorker.placeFrameBox(answerForBoxes.result.focus, placementForBoxes.offset, placementForBoxes.clip, viewportForBoxes);
+          if (placedFocusForBox) lookForLook.focus = { x: placedFocusForBox.x, y: placedFocusForBox.y, width: placedFocusForBox.width, height: placedFocusForBox.height };
+        }
+      } catch (eBoxesForLook) { /* that frame's controls are left unboxed */ }
+    }
+    lookForLook.labels = labelsForLook;
+    return { ok: true, result: lookForLook };
+  })();
+}
+
+// Trusted input from a frame's copy carries points in that frame's window. CDP dispatches in the
+// top window, so each point is moved by the frame's offset, and refused when it lands outside the
+// part of the frame that shows, where it would hit something else.
+async function placeFrameInputForServiceWorker(tabIdForInput, frameIdForInput, paramsForInput) {
+  const placementForInput = await frameCopiesForServiceWorker.placementOfFrame(tabIdForInput, frameIdForInput);
+  if (!placementForInput) {
+    return { ok: false, error: { code: "frame-not-found", message: "The embedded frame is no longer shown on the page, so trusted input cannot be aimed into it." } };
+  }
+  // Typing is refused in a payment frame before the call reaches it; this holds that line for
+  // trusted input too, whatever asked for it.
+  const inputActionForPayment = String(paramsForInput.action || "").toLowerCase();
+  if (placementForInput.payment && (inputActionForPayment === "type"
+      || (inputActionForPayment === "key" && frameRulesForServiceWorker.isTypingKeyCombo(paramsForInput.keys)))) {
+    return { ok: false, error: { code: "payment-frame", message: frameRulesForServiceWorker.paymentFrameRefusal({ action: "type" }) } };
+  }
+  const placedParamsForInput = Object.assign({}, paramsForInput);
+  const needsPointForInput = [["x", "y"], ["toX", "toY"]].some(function (pairForNeed) {
+    return typeof paramsForInput[pairForNeed[0]] === "number" && typeof paramsForInput[pairForNeed[1]] === "number";
+  });
+  if (needsPointForInput && !placementForInput.placed) {
+    return { ok: false, error: { code: "frame-not-placed", message: "The embedded frame's place on screen could not be told apart from another frame of the same size, so trusted input cannot be aimed into it." } };
+  }
+  const pairsForInput = [["x", "y"], ["toX", "toY"]];
+  for (let pairIndexForInput = 0; pairIndexForInput < pairsForInput.length; pairIndexForInput++) {
+    const xKeyForInput = pairsForInput[pairIndexForInput][0];
+    const yKeyForInput = pairsForInput[pairIndexForInput][1];
+    if (typeof paramsForInput[xKeyForInput] !== "number" || typeof paramsForInput[yKeyForInput] !== "number") continue;
+    const pointForInput = frameRulesForServiceWorker.placeFramePoint(
+      paramsForInput[xKeyForInput], paramsForInput[yKeyForInput], placementForInput.offset, placementForInput.clip, placementForInput.viewport
+    );
+    if (!pointForInput) {
+      return { ok: false, error: { code: "frame-point-offscreen", message: "The control is outside the part of the embedded frame shown on screen, so a trusted click there would land on something else. Scroll it into view first." } };
+    }
+    placedParamsForInput[xKeyForInput] = pointForInput.x;
+    placedParamsForInput[yKeyForInput] = pointForInput.y;
+  }
+  return { ok: true, params: placedParamsForInput, offset: placementForInput.offset || { x: 0, y: 0 } };
+}
+
+// The points in a trusted action's reply are moved back into the frame's window, which is what the
+// frame's copy compares them with.
+function unplaceFrameInputReplyForServiceWorker(replyForUnplace, offsetForUnplace) {
+  if (!replyForUnplace || !offsetForUnplace || typeof replyForUnplace !== "object") return replyForUnplace;
+  const outForUnplace = Object.assign({}, replyForUnplace);
+  [["x", "y"], ["toX", "toY"]].forEach(function (pairForUnplace) {
+    if (typeof outForUnplace[pairForUnplace[0]] === "number") outForUnplace[pairForUnplace[0]] -= offsetForUnplace.x;
+    if (typeof outForUnplace[pairForUnplace[1]] === "number") outForUnplace[pairForUnplace[1]] -= offsetForUnplace.y;
+  });
+  if (outForUnplace.result && typeof outForUnplace.result === "object") {
+    outForUnplace.result = unplaceFrameInputReplyForServiceWorker(outForUnplace.result, offsetForUnplace);
+  }
+  return outForUnplace;
+}
+
+// The delegate path's part for embedded frames. Returns a promise of the delegate response when
+// the call is handled here: a page_act or page_observe naming a frame copy's refs runs in that frame
+// (refs from two parts of the page are refused), a page_read merges the page's frames, and a look
+// over a frame's refs boxes them from that frame. Returns null for everything else, which the
+// usual path takes; page_observe merges frames in runMergedObserveForServiceWorker.
+function runFrameAwarePageToolForServiceWorker(tabIdForAware, chatIdForAware, messageForAware) {
+  if (!frameToolsAvailableForServiceWorker() || !messageForAware) return null;
+  const toolForAware = messageForAware.tool;
+  const argsForAware = messageForAware.args || {};
+  const identityForAware = runIdentityForServiceWorker(messageForAware);
+  if (toolForAware === "page_act" || toolForAware === "page_observe") {
+    const routeForAware = frameRulesForServiceWorker.routeOfCall(toolForAware, argsForAware);
+    if (routeForAware.error) return Promise.resolve({ ok: true, result: { ok: false, error: routeForAware.error } });
+    if (routeForAware.slot > 0) return runInFrameForServiceWorker(tabIdForAware, chatIdForAware, routeForAware.slot, messageForAware);
+    return null;
+  }
+  if (toolForAware === "page_read") {
+    return runMergedReadForServiceWorker(tabIdForAware, chatIdForAware, argsForAware, identityForAware);
+  }
+  if (toolForAware === "__page_look__" && Array.isArray(argsForAware.refs) && (
+    argsForAware.refs.some(function (refForLookRoute) { return frameRulesForServiceWorker.slotForRef(refForLookRoute) > 0; })
+    || frameRulesForServiceWorker.slotForRef(argsForAware.focusRef) > 0
+  )) {
+    return runMergedLookForServiceWorker(tabIdForAware, chatIdForAware, argsForAware, identityForAware);
+  }
+  return null;
+}
+
+// Loads the content selector's helper into a tab's frames again, for a frame that appeared after
+// selection mode turned on. Asks the top frame first, and does nothing once the mode is off there.
+// Several frames reached at once make one load.
+const selectorRefreshesForServiceWorker = new Map();
+function refreshSelectorFramesForServiceWorker(tabIdForRefresh) {
+  const pendingForRefresh = selectorRefreshesForServiceWorker.get(tabIdForRefresh);
+  if (pendingForRefresh) return pendingForRefresh;
+  const promiseForRefresh = (async function () {
+    const stateForRefresh = await new Promise(function (resolveForState) {
+      try {
+        chrome.scripting.executeScript({
+          target: { tabId: tabIdForRefresh, frameIds: [0] },
+          func: function () {
+            const nsForState = globalThis.ABChatContent;
+            return !!(nsForState && nsForState.state && nsForState.state.isContentSelectorEnabled);
+          }
+        }, function (resultsForState) {
+          if (chrome.runtime.lastError || !Array.isArray(resultsForState) || !resultsForState[0]) { resolveForState(false); return; }
+          resolveForState(resultsForState[0].result === true);
+        });
+      } catch (eStateForRefresh) { resolveForState(false); }
+    });
+    if (!stateForRefresh) return { ok: false };
+    return frameCopiesForServiceWorker.setSelectorInFrames(tabIdForRefresh, true);
+  })();
+  selectorRefreshesForServiceWorker.set(tabIdForRefresh, promiseForRefresh);
+  const clearForRefresh = function () { selectorRefreshesForServiceWorker.delete(tabIdForRefresh); };
+  promiseForRefresh.then(clearForRefresh, clearForRefresh);
+  return promiseForRefresh;
 }
 
 // chatId -> initiatorTabId: the tab whose panel started the run. Unlike the target map above,
@@ -1331,7 +1745,7 @@ function followRunInTabForServiceWorker(tabIdForFollow, chatIdForFollow) {
       try {
         chrome.tabs.sendMessage(
           tabIdForFollow,
-          { action: "abchatFollowRunInPanel", chatId: Number(chatIdForFollow), forceOpen: true },
+          { action: "abchatFollowRunInPanel", chatId: Number(chatIdForFollow), forceOpen: true }, { frameId: 0 },
           function (respForFollow) {
             void chrome.runtime.lastError;
             if (settledFollow) return;
@@ -1460,7 +1874,7 @@ function settleAndObserveLandedPageForServiceWorker(tabIdForSettle, chatIdForSet
           return new Promise(function (resolveObserveForSettle) {
             chrome.tabs.sendMessage(
               tabIdForSettle,
-              { action: "runDelegatedPageTool", tool: "page_observe", args: {}, chatId: chatIdForSettle },
+              { action: "runDelegatedPageTool", tool: "page_observe", args: {}, chatId: chatIdForSettle }, { frameId: 0 },
               function (observeRespForSettle) {
                 resolveObserveForSettle((!chrome.runtime.lastError && observeRespForSettle && observeRespForSettle.ok === true)
                   ? observeRespForSettle
@@ -1605,7 +2019,7 @@ async function broadcastDbChangeForServiceWorker(storeForBroadcast, excludeTabId
     if (!tabMessagingForServiceWorker.isSupportedUrl(tabForBroadcast.url || '')) continue;
     if (typeof excludeTabIdForBroadcast === 'number' && tabForBroadcast.id === excludeTabIdForBroadcast) continue;
     try {
-      chrome.tabs.sendMessage(tabForBroadcast.id, { action: 'dbDataChanged', store: storeForBroadcast }, function () {
+      chrome.tabs.sendMessage(tabForBroadcast.id, { action: 'dbDataChanged', store: storeForBroadcast }, { frameId: 0 }, function () {
         if (chrome.runtime.lastError) { /* tab not ready, ignore */ }
       });
     } catch (errForBroadcast) {
@@ -3267,7 +3681,7 @@ function deliverAgentRunStartForServiceWorker(paramsForDeliver, attemptForDelive
             chatId: chatIdForGiveUp,
             originatorTabId: null,
             payload: { orphaned: true }
-          }, function () { void chrome.runtime.lastError; });
+          }, { frameId: 0 }, function () { void chrome.runtime.lastError; });
         } catch (errForGiveUp) {}
       }
     });
@@ -3666,7 +4080,7 @@ function handlePdfOcrJobEventForServiceWorker(messageForJobEvent) {
     try {
       chrome.tabs.sendMessage(
         tabIdForJobEvent,
-        { action: deliverActionForJobEvent, jobId: jobIdForJobEvent, event: 'progress', payload: payloadForJobEvent },
+        { action: deliverActionForJobEvent, jobId: jobIdForJobEvent, event: 'progress', payload: payloadForJobEvent }, { frameId: 0 },
         function () { void chrome.runtime.lastError; }
       );
     } catch (errForJobEvent) { /* the tab may be gone; the completion delivery reports that */ }
@@ -3693,7 +4107,7 @@ function handlePdfOcrJobEventForServiceWorker(messageForJobEvent) {
           jobId: jobIdForJobEvent,
           event: 'done',
           payload: { ok: false, error: payloadForJobEvent.error || 'File parsing failed.' }
-        },
+        }, { frameId: 0 },
         function () { void chrome.runtime.lastError; }
       );
     } catch (errForJobEvent) {}
@@ -3718,7 +4132,7 @@ function handlePdfOcrJobEventForServiceWorker(messageForJobEvent) {
         jobId: jobIdForJobEvent,
         event: 'done',
         payload: deliveredPayloadForJobEvent
-      },
+      }, { frameId: 0 },
       function () { void chrome.runtime.lastError; }
     );
   } catch (errForJobEvent) { /* the tab is gone; the parse result has nowhere to go */ }
@@ -3886,7 +4300,7 @@ async function checkDueRemindersForServiceWorker() {
         if (!tab.id) return;
         chrome.tabs.sendMessage(
           tab.id,
-          { action: 'playReminderSound', taskTitle: taskTitleForReminder },
+          { action: 'playReminderSound', taskTitle: taskTitleForReminder }, { frameId: 0 },
           function () { if (chrome.runtime.lastError) { /* tab not ready */ } }
         );
       });
@@ -3970,6 +4384,8 @@ chrome.tabs.onUpdated.addListener((tabIdForServiceWorker, changeInfoForServiceWo
     // A document load invalidates every backend node id from the old document, so drop this tab's
     // embedded-app ref registry rather than resolve a stale id against the new page.
     resetCrossFrameRegistryForServiceWorker(tabIdForServiceWorker);
+    // The page's iframe copies went with its document.
+    if (typeof frameCopiesForServiceWorker.resetTab === "function") frameCopiesForServiceWorker.resetTab(tabIdForServiceWorker);
   }
   if (changeInfoForServiceWorker.status === "complete") {
     enforceStoredPanelVisibilityForServiceWorker();
@@ -3978,6 +4394,7 @@ chrome.tabs.onUpdated.addListener((tabIdForServiceWorker, changeInfoForServiceWo
 
 chrome.tabs.onRemoved.addListener(function (tabIdForStreamCleanup /*, removeInfo */) {
   crossFrameRegistriesForServiceWorker.delete(tabIdForStreamCleanup);
+  if (typeof frameCopiesForServiceWorker.resetTab === "function") frameCopiesForServiceWorker.resetTab(tabIdForStreamCleanup);
   pruneAgentCreatedTabOnRemovedForServiceWorker(tabIdForStreamCleanup);
   enforceStoredPanelVisibilityForServiceWorker();
   if (tabIdForStreamCleanup === currentActiveTabIdForServiceWorker) {
@@ -4164,12 +4581,21 @@ function forwardPageToolCancelForServiceWorker(chatIdForCancel, runIdForCancel, 
   if (!targetsForCancel.length && offscreenRunTargetTabsForServiceWorker.has(chatNumberForCancel)) {
     targetsForCancel = [offscreenRunTargetTabsForServiceWorker.get(chatNumberForCancel)];
   }
+  const cancelMessageForCancel = { action: "cancelDelegatedPageTools", chatId: chatNumberForCancel, runId: runIdForCancel != null ? runIdForCancel : null };
   targetsForCancel.forEach(function (tabIdForCancel) {
     try {
-      chrome.tabs.sendMessage(tabIdForCancel, { action: "cancelDelegatedPageTools", chatId: chatNumberForCancel, runId: runIdForCancel != null ? runIdForCancel : null }, function () {
+      chrome.tabs.sendMessage(tabIdForCancel, cancelMessageForCancel, { frameId: 0 }, function () {
         void chrome.runtime.lastError;
       });
     } catch (eForCancel) { /* the tab is gone */ }
+    // A page tool can be running in one of the tab's iframe copies too.
+    if (typeof frameCopiesForServiceWorker.framesWithCopies === "function") {
+      frameCopiesForServiceWorker.framesWithCopies(tabIdForCancel).then(function (framesForCancel) {
+        framesForCancel.forEach(function (frameForCancel) {
+          frameCopiesForServiceWorker.callFrame(tabIdForCancel, frameForCancel, cancelMessageForCancel, 3000);
+        });
+      }).catch(function () { /* no frame copies to stop */ });
+    }
   });
   return targetsForCancel;
 }
@@ -4413,7 +4839,7 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
               chatId: messageForServiceWorker.chatId,
               originatorTabId: originatorTabIdForOsb,
               payload: messageForServiceWorker.payload || null
-            },
+            }, { frameId: 0 },
             function () { void chrome.runtime.lastError; }
           );
         } catch (errorForOsb) {}
@@ -4458,6 +4884,72 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
     return false;
   }
 
+  // The content selector inside iframes (content/frameSelector.js, background/frameCopies.js).
+  // The top frame turns selection mode on or off; a frame asks for its selector when the pointer
+  // first enters it, and sends what it captured, its toasts and Escape to the top frame.
+  if (messageForServiceWorker.action === "frameSelectorSet" || messageForServiceWorker.action === "frameSelectorRefresh") {
+    const tabIdForSelectorSet = senderForServiceWorker && senderForServiceWorker.tab ? senderForServiceWorker.tab.id : null;
+    if (typeof tabIdForSelectorSet !== "number" || typeof frameCopiesForServiceWorker.setSelectorInFrames !== "function") {
+      sendResponseForServiceWorker({ ok: false });
+      return false;
+    }
+    if (messageForServiceWorker.action === "frameSelectorSet") {
+      if (senderForServiceWorker.frameId !== 0) {
+        sendResponseForServiceWorker({ ok: false });
+        return false;
+      }
+      frameCopiesForServiceWorker.setSelectorInFrames(tabIdForSelectorSet, !!messageForServiceWorker.enabled)
+        .then(function () { sendResponseForServiceWorker({ ok: true }); }, function () { sendResponseForServiceWorker({ ok: false }); });
+      return true;
+    }
+    // A frame appeared after selection mode turned on. Loads the helper into the frames that lack
+    // it, but only while the top frame still has the mode on, so a late request never turns it on.
+    refreshSelectorFramesForServiceWorker(tabIdForSelectorSet)
+      .then(function () { sendResponseForServiceWorker({ ok: true }); }, function () { sendResponseForServiceWorker({ ok: false }); });
+    return true;
+  }
+
+  if (messageForServiceWorker.action === "frameSelectorLoad") {
+    const tabIdForSelectorLoad = senderForServiceWorker && senderForServiceWorker.tab ? senderForServiceWorker.tab.id : null;
+    const frameIdForSelectorLoad = senderForServiceWorker ? senderForServiceWorker.frameId : 0;
+    if (typeof tabIdForSelectorLoad !== "number" || !frameIdForSelectorLoad || typeof frameCopiesForServiceWorker.loadSelectorCapture !== "function") {
+      sendResponseForServiceWorker({ ok: false });
+      return false;
+    }
+    frameCopiesForServiceWorker.loadSelectorCapture(tabIdForSelectorLoad, frameIdForSelectorLoad)
+      .then(function (loadedForSelector) { sendResponseForServiceWorker(loadedForSelector); }, function () { sendResponseForServiceWorker({ ok: false }); });
+    return true;
+  }
+
+  if (messageForServiceWorker.action === "frameSelectorRelay") {
+    const tabIdForSelectorRelay = senderForServiceWorker && senderForServiceWorker.tab ? senderForServiceWorker.tab.id : null;
+    if (typeof tabIdForSelectorRelay !== "number" || !senderForServiceWorker.frameId || !tabMessagingForServiceWorker) {
+      sendResponseForServiceWorker({ ok: false });
+      return false;
+    }
+    const kindForSelectorRelay = String(messageForServiceWorker.kind || "");
+    let sentForSelectorRelay;
+    if (kindForSelectorRelay === "escape") {
+      sentForSelectorRelay = tabMessagingForServiceWorker.sendActionToTab(
+        tabIdForSelectorRelay, actionsForServiceWorker.toggleContentSelector || "toggleContentSelector", "frame", { desiredEnabled: false }
+      );
+    } else if (kindForSelectorRelay === "chip" || kindForSelectorRelay === "clip" || kindForSelectorRelay === "toast") {
+      sentForSelectorRelay = tabMessagingForServiceWorker.sendActionToTab(tabIdForSelectorRelay, "frameSelectorRelay", "frame", {
+        kind: kindForSelectorRelay,
+        chip: kindForSelectorRelay === "chip" ? (messageForServiceWorker.chip || {}) : undefined,
+        clip: kindForSelectorRelay === "clip" ? (messageForServiceWorker.clip || {}) : undefined,
+        message: kindForSelectorRelay === "toast" ? String(messageForServiceWorker.message || "") : undefined
+      });
+    } else {
+      sendResponseForServiceWorker({ ok: false });
+      return false;
+    }
+    Promise.resolve(sentForSelectorRelay)
+      .then(function (resultForSelectorRelay) { sendResponseForServiceWorker({ ok: !!(resultForSelectorRelay && resultForSelectorRelay.ok) }); },
+        function () { sendResponseForServiceWorker({ ok: false }); });
+    return true;
+  }
+
   if (messageForServiceWorker.action === "delegatePageTool") {
     const chatIdForDelegate = Number(messageForServiceWorker.chatId);
     // The chatId -> targetTabId map is in-memory only, so an MV3 service-worker recycle
@@ -4478,6 +4970,15 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
     if (targetTabIdForDelegate == null) {
       sendResponseForServiceWorker({ ok: false, error: "No target tab is associated with this run." });
       return false;
+    }
+    // Embedded frames: a call naming a frame copy's refs, a page_read, or a look over a frame's
+    // refs. page_observe merges frames in runMergedObserveForServiceWorker below.
+    const frameAwareForDelegate = runFrameAwarePageToolForServiceWorker(targetTabIdForDelegate, chatIdForDelegate, messageForServiceWorker);
+    if (frameAwareForDelegate) {
+      frameAwareForDelegate.then(function (respForFrameAware) { sendResponseForServiceWorker(respForFrameAware); }, function (errForFrameAware) {
+        sendResponseForServiceWorker({ ok: false, error: (errForFrameAware && errForFrameAware.message) || "The page tool could not be run on the target tab." });
+      });
+      return true;
     }
     // B: page_act on an embedded-app ref (a single-ref action, or a fill whose fields include one)
     // never reaches the content script, which cannot resolve a ref it did not mint. Handle it here
@@ -4619,7 +5120,7 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
         }
         chrome.tabs.sendMessage(
           targetTabIdForDelegate,
-          { action: "runDelegatedPageTool", tool: messageForServiceWorker.tool, args: messageForServiceWorker.args || {}, chatId: chatIdForDelegate, runId: messageForServiceWorker.runId != null ? messageForServiceWorker.runId : null, toolCallId: messageForServiceWorker.toolCallId != null ? messageForServiceWorker.toolCallId : null, iteration: messageForServiceWorker.iteration != null ? messageForServiceWorker.iteration : null },
+          { action: "runDelegatedPageTool", tool: messageForServiceWorker.tool, args: messageForServiceWorker.args || {}, chatId: chatIdForDelegate, runId: messageForServiceWorker.runId != null ? messageForServiceWorker.runId : null, toolCallId: messageForServiceWorker.toolCallId != null ? messageForServiceWorker.toolCallId : null, iteration: messageForServiceWorker.iteration != null ? messageForServiceWorker.iteration : null }, { frameId: 0 },
           function (respForDelegate) {
             if (chrome.runtime.lastError) {
               // The port closed, so no in-page result is ever coming. Say so, otherwise the
@@ -5075,6 +5576,8 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
         ? senderForServiceWorker.tab.id
         : null);
     var cdpParamsForServiceWorker = messageForServiceWorker.params || {};
+    var cdpFromChildFrameForServiceWorker = !!(senderForServiceWorker && senderForServiceWorker.tab
+      && typeof senderForServiceWorker.frameId === "number" && senderForServiceWorker.frameId > 0);
     if (typeof cdpAutomationForServiceWorker.acquireLease !== "function") {
       sendResponseForServiceWorker({ ok: false, error: { code: "module-unavailable", message: "Automation module unavailable." } });
       return false;
@@ -5102,11 +5605,36 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
         sendResponseForServiceWorker({ ok: true, session: cdpAutomationForServiceWorker.getSessionState(cdpTabIdForServiceWorker) });
         return false;
       case "act":
+        // From an iframe's copy of the page tools, a point is in the frame's window and must be
+        // moved into the top window before CDP dispatches it. Resolving a backend node id belongs
+        // to the top document's tools.
+        if (cdpFromChildFrameForServiceWorker) {
+          if (String(cdpParamsForServiceWorker.action || "").toLowerCase() === "resolve_target") {
+            sendResponseForServiceWorker({ ok: false, error: { code: "frame-unsupported", message: "This trusted action is not available inside an embedded frame." } });
+            return false;
+          }
+          placeFrameInputForServiceWorker(cdpTabIdForServiceWorker, senderForServiceWorker.frameId, cdpParamsForServiceWorker).then(function (placedForCdpAct) {
+            if (!placedForCdpAct.ok) {
+              sendResponseForServiceWorker({ ok: false, error: placedForCdpAct.error });
+              return;
+            }
+            return cdpAutomationForServiceWorker.performAction(cdpTabIdForServiceWorker, placedForCdpAct.params).then(function (resForFrameCdpAct) {
+              sendResponseForServiceWorker(unplaceFrameInputReplyForServiceWorker(resForFrameCdpAct, placedForCdpAct.offset));
+            });
+          }).catch(function (errForFrameCdpAct) {
+            sendResponseForServiceWorker({ ok: false, error: { code: "frame-input-failed", message: (errForFrameCdpAct && errForFrameCdpAct.message) || "Trusted input into the embedded frame failed." } });
+          });
+          return true;
+        }
         cdpAutomationForServiceWorker.performAction(cdpTabIdForServiceWorker, cdpParamsForServiceWorker).then(function (resForCdpAct) {
           sendResponseForServiceWorker(resForCdpAct);
         });
         return true;
       case "command":
+        if (cdpFromChildFrameForServiceWorker) {
+          sendResponseForServiceWorker({ ok: false, error: { code: "frame-unsupported", message: "Raw debugger commands are not available from an embedded frame." } });
+          return false;
+        }
         cdpAutomationForServiceWorker.sendCommand(cdpTabIdForServiceWorker, cdpParamsForServiceWorker.method, cdpParamsForServiceWorker.params)
           .then(function (resForCdpCommand) {
             sendResponseForServiceWorker({ ok: true, result: resForCdpCommand });

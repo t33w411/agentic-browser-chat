@@ -96,6 +96,7 @@
     "tools/pageLayoutRules.js",
     "tools/pageLayout.js",
     "tools/pageView.js",
+    "content/pageToolRunner.js",
     "content/main.js"
   ];
 
@@ -173,7 +174,7 @@
       }
 
       try {
-        chrome.tabs.sendMessage(tabIdForTabMessaging, payloadForTabMessaging, (responseForTabMessaging) => {
+        chrome.tabs.sendMessage(tabIdForTabMessaging, payloadForTabMessaging, { frameId: 0 }, (responseForTabMessaging) => {
           finalizeForTabMessaging({
             response: responseForTabMessaging,
             runtimeError: chrome.runtime.lastError ? chrome.runtime.lastError.message : "",

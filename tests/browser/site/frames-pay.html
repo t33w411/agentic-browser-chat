@@ -1,0 +1,19 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Card form</title>
+<style>body { font-family: -apple-system, sans-serif; margin: 12px; }</style>
+</head>
+<body>
+<h2>Card details</h2>
+<label>Card number <input id="card" type="text" autocomplete="cc-number"></label>
+<button id="pay-btn" type="button">Review payment</button>
+<p id="paystatus">Not reviewed</p>
+<script>
+  document.getElementById('pay-btn').addEventListener('click', function () {
+    document.getElementById('paystatus').textContent = 'Review opened';
+  });
+</script>
+</body>
+</html>

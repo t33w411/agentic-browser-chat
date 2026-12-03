@@ -3597,9 +3597,17 @@
   // churn). A WeakMap keyed by the node plus a monotonic counter gives each node one stable number;
   // resolvability still requires the node to be in the CURRENT snapshot and shown (see fix A), so
   // stable numbers remove the "same number, different element" trap without making absent refs act.
+  // An iframe's copy of the page tools numbers its refs from its own block, set by the worker
+  // before this file loads (background/frameCopies.js), so a ref says which frame it belongs to and
+  // the worker routes page_act by it. The top frame's copy has no block and starts at 1.
+  function frameRefBaseForToolExec() {
+    var baseForFrame = Number(globalScopeForToolExec.__abchatFrameRefBase);
+    return Number.isFinite(baseForFrame) && baseForFrame > 0 ? Math.floor(baseForFrame) : 0;
+  }
+
   var stableRefRegistryForToolExec = {
     elementToRef: (typeof WeakMap !== 'undefined') ? new WeakMap() : null,
-    nextRef: 0
+    nextRef: frameRefBaseForToolExec()
   };
 
   function stableRefForElementToolExec(elForStableRef) {
@@ -8320,13 +8328,20 @@
         // rather than returning silence over it (which reads as "the page is empty/slow"). The
         // note sits OUTSIDE the [EXTERNAL CONTENT] wrapper because it is the extension speaking,
         // not page data. Debugger-free; it points the model at take_screenshot, never at automation.
+        // When the worker merges the page's frames into this read (carryEmbeddedNote), it writes
+        // the note itself for the regions no frame copy could read, so the note travels in a field
+        // and the worker removes it before the model sees the result.
         var regionsForRead = detectEmbeddedCrossOriginRegionsForToolExec();
         if (regionsForRead.length) {
           resultObjForRead.embedded_cross_origin_regions = regionsForRead;
           var readRulesForRegions = (globalThis.ABChatAgent || {}).embeddedRegions;
           var readNoteForRegions = (readRulesForRegions && typeof readRulesForRegions.describeReadNote === 'function')
             ? readRulesForRegions.describeReadNote(regionsForRead) : '';
-          if (readNoteForRegions) resultObjForRead.text = resultObjForRead.text + '\n\n' + readNoteForRegions;
+          if (readNoteForRegions && contextForRead && contextForRead.carryEmbeddedNote === true) {
+            resultObjForRead.embedded_region_note = readNoteForRegions;
+          } else if (readNoteForRegions) {
+            resultObjForRead.text = resultObjForRead.text + '\n\n' + readNoteForRegions;
+          }
         }
         if (expandedForRead) resultObjForRead.expanded = expandedForRead;
         var collapsedForContent = describeCollapsedThreadsForToolExec();
@@ -16930,6 +16945,21 @@ self.onmessage = function (e) {
   }
 
   ns.executeTool = executeToolForToolExec;
+  // An iframe copy's half of a look (content/frameMain.js): the boxes of its listed controls and of
+  // the acted one, in its own window. The worker moves them into the top window and adds them to the
+  // top frame's capture, which this frame cannot take.
+  ns.measureLookBoxes = function (argsForBoxes) {
+    var refsForBoxes = Array.isArray(argsForBoxes && argsForBoxes.refs) ? argsForBoxes.refs.slice(0, 200) : [];
+    var measuredForBoxes = measureLookRefsForToolExec(refsForBoxes);
+    var focusRefForBoxes = Number(argsForBoxes && argsForBoxes.focusRef);
+    var focusForBoxes = Number.isInteger(focusRefForBoxes) && focusRefForBoxes > 0
+      ? (measureLookRefsForToolExec([focusRefForBoxes]).boxes[focusRefForBoxes] || null) : null;
+    return {
+      ok: true,
+      labels: Object.keys(measuredForBoxes.boxes).map(function (keyForBoxes) { return measuredForBoxes.boxes[keyForBoxes]; }),
+      focus: focusForBoxes
+    };
+  };
   // The tab's half of a page_act or page_observe look, reached through content/main.js's
   // __page_look__ delegation: the capture and the box of each listed ref on screen.
   ns.capturePageLook = capturePageLookForToolExec;

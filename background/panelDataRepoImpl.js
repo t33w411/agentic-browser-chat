@@ -184,6 +184,7 @@
           pageTitle: String(chipForPanelDataRepo.pageTitle || ''),
           elementSelector: String(chipForPanelDataRepo.elementSelector || ''),
           htmlFormat: String(chipForPanelDataRepo.htmlFormat || ''),
+          frameUrl: String(chipForPanelDataRepo.frameUrl || ''),
           sourceHash: String(chipForPanelDataRepo.sourceHash || '')
         };
       })

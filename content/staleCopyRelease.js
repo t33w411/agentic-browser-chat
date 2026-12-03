@@ -162,6 +162,8 @@
     teardownModuleForStaleCopyRelease(uiForRelease.panelRuntime);
     teardownModuleForStaleCopyRelease(uiForRelease.panelStateSync);
     teardownModuleForStaleCopyRelease(namespaceForRelease.pageLayout);
+    // In an iframe's copy (content/frameSelector.js): turns selection mode off so no outline stays.
+    teardownModuleForStaleCopyRelease(namespaceForRelease.frameSelector);
 
     // Only the panel this copy built. A newer copy in the same tab has its own host under the
     // same id, so this goes by reference and never by id.

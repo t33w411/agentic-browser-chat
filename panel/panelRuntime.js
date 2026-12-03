@@ -548,6 +548,7 @@
                 pageTitle: String((chipForPanelRuntime && chipForPanelRuntime.pageTitle) || ''),
                 elementSelector: String((chipForPanelRuntime && chipForPanelRuntime.elementSelector) || ''),
                 htmlFormat: String((chipForPanelRuntime && chipForPanelRuntime.htmlFormat) || ''),
+                frameUrl: String((chipForPanelRuntime && chipForPanelRuntime.frameUrl) || ''),
                 sourceHash: String((chipForPanelRuntime && chipForPanelRuntime.sourceHash) || '')
               };
             }).filter(function (chipForPanelRuntime) {
@@ -7146,6 +7147,7 @@
       chipForPanelRuntime.dataset.attachPageTitle = pageTitleForChip;
       chipForPanelRuntime.dataset.attachElementSelector = String(chipDataForPanelRuntime.elementSelector || '');
       chipForPanelRuntime.dataset.attachHtmlFormat = String(chipDataForPanelRuntime.htmlFormat || '');
+      chipForPanelRuntime.dataset.attachFrameUrl = String(chipDataForPanelRuntime.frameUrl || '');
       chipForPanelRuntime.dataset.attachSourceHash = String(chipDataForPanelRuntime.sourceHash || '');
       const domainForChip = pageUrlForChip ? extractChipDomainForPanelRuntime(pageUrlForChip) : '';
       const domainSuffixForChip = domainForChip
@@ -17614,6 +17616,7 @@
           pageTitle: String(chipForPanelRuntime.dataset.attachPageTitle || ''),
           elementSelector: String(chipForPanelRuntime.dataset.attachElementSelector || ''),
           htmlFormat: String(chipForPanelRuntime.dataset.attachHtmlFormat || ''),
+          frameUrl: String(chipForPanelRuntime.dataset.attachFrameUrl || ''),
           sourceHash: String(chipForPanelRuntime.dataset.attachSourceHash || '')
         };
         // Draft-only fields. They are deliberately absent from the send path, so they never reach

@@ -125,6 +125,7 @@
         "tools/pageLayoutRules.js",
         "tools/pageLayout.js",
         "tools/pageView.js",
+        "content/pageToolRunner.js",
         "content/main.js"
       ],
       "css": [

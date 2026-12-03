@@ -116,6 +116,11 @@
           elForContentMain.classList.remove(
             "abchat-content-selector-highlight"
           );
+          // The old copy's record of which elements had no class attribute went with it. An
+          // attribute holding only the outline was almost always added by it.
+          if (elForContentMain.classList.length === 0) {
+            elForContentMain.removeAttribute("class");
+          }
         }
       });
     }
@@ -427,11 +432,13 @@
     return captureNsForCapture.captureWithoutPanelUi();
   }
 
-  // page_act and page_spreadsheet calls the agent loop has running in this tab, and page_read calls
-  // with expand, each with the switch that stops it. The loop's own abort never reaches this
-  // document, so a stopped run sends cancelDelegatedPageTools through the worker, and the tool checks
-  // the switch before each real click or keystroke. An entry leaves the list when its call returns.
-  var runningPageToolCallsForContentMain = [];
+  // Runs and stops the delegated DOM page tools (content/pageToolRunner.js, shared with the iframe
+  // copies of the page tools in content/frameMain.js). It keeps the list of running calls a stop
+  // aborts. Read per call, like every other module this file reaches.
+  function pageToolRunnerForContentMain() {
+    var runnerForContentMain = contentNamespaceForContentMain.pageToolRunner;
+    return runnerForContentMain && typeof runnerForContentMain.runDomTool === 'function' ? runnerForContentMain : null;
+  }
 
   chrome.runtime.onMessage.addListener((messageForContentMain, senderForContentMain, sendResponseForContentMain) => {
     // Stale-generation guard. Without this, every re-injection stacks a new onMessage
@@ -531,15 +538,8 @@
     // running here. Only the worker forwards this, and it matches on the run, so a stop never reaches
     // another run's call.
     if (messageForContentMain.action === (actionsForContentMain.cancelDelegatedPageTools || 'cancelDelegatedPageTools')) {
-      var cancelledCountForContentMain = 0;
-      runningPageToolCallsForContentMain.forEach(function (entryForCancel) {
-        var sameRunForCancel = messageForContentMain.runId != null
-          ? entryForCancel.runId === messageForContentMain.runId
-          : Number(entryForCancel.chatId) === Number(messageForContentMain.chatId);
-        if (!sameRunForCancel || entryForCancel.controller.signal.aborted) return;
-        entryForCancel.controller.abort();
-        cancelledCountForContentMain++;
-      });
+      var runnerForCancel = pageToolRunnerForContentMain();
+      var cancelledCountForContentMain = runnerForCancel ? runnerForCancel.cancel(messageForContentMain) : 0;
       sendResponseForContentMain({ ok: true, cancelled: cancelledCountForContentMain });
       return false;
     }
@@ -553,7 +553,6 @@
     if (messageForContentMain.action === (actionsForContentMain.runDelegatedPageTool || "runDelegatedPageTool")) {
       var delegatedToolForContentMain = messageForContentMain.tool;
       var delegatedArgsForContentMain = messageForContentMain.args || {};
-      var domToolsForDelegate = { page_observe: 1, page_act: 1, page_read: 1, page_spreadsheet: 1, page_layout: 1 };
       // page_view's collector (tools/pageView.js): finds and numbers the page's images and videos
       // and takes the screen capture they are cut from. The tool itself runs in the offscreen
       // document, which draws the pictures. It hides the panel for the capture on its own, so it
@@ -587,53 +586,14 @@
           });
         return true;
       }
-      if (domToolsForDelegate[delegatedToolForContentMain]) {
-        var agentNsForDelegate = (typeof globalThis !== 'undefined' ? globalThis : self).ABChatAgent || {};
-        if (typeof agentNsForDelegate.executeTool !== 'function') {
+      if (/^page_/.test(String(delegatedToolForContentMain || ''))) {
+        var runnerForDelegate = pageToolRunnerForContentMain();
+        if (!runnerForDelegate || !runnerForDelegate.isDomTool(delegatedToolForContentMain)) {
           sendResponseForContentMain({ ok: false, error: 'The page tool executor is not available in this tab yet. The page may still be loading.' });
           return true;
         }
-        // The page tools run here (not in the offscreen doc) so their document references are the
-        // live page. No tabId is passed, so the unbound CDP client lets the service worker resolve
-        // the target tab from sender.tab (this tab). The tools that change the page (page_act,
-        // page_spreadsheet, page_layout) get the run identity so their page-action log records join
-        // back to the LLM turn; the read-only tools (page_observe, page_read) write none.
-        var chatScopedDelegateTools = { page_act: 1, page_spreadsheet: 1, page_layout: 1 };
-        var delegateCtxForContentMain = chatScopedDelegateTools[delegatedToolForContentMain]
-          ? {
-              chatId: messageForContentMain.chatId,
-              runId: messageForContentMain.runId != null ? messageForContentMain.runId : null,
-              toolCallId: messageForContentMain.toolCallId != null ? messageForContentMain.toolCallId : null,
-              iteration: messageForContentMain.iteration != null ? messageForContentMain.iteration : null
-            }
-          : {};
-        var runningEntryForContentMain = null;
-        // A page_read with expand clicks the page's reply buttons for several seconds, so a stop
-        // reaches it too.
-        var stoppableForContentMain = delegatedToolForContentMain === 'page_act' || delegatedToolForContentMain === 'page_spreadsheet'
-          || (delegatedToolForContentMain === 'page_read' && delegatedArgsForContentMain.expand === true);
-        if (stoppableForContentMain && typeof AbortController === 'function') {
-          // The run id comes from the message: a page_read gets no run identity in its context,
-          // and an entry without one would never match the stop.
-          runningEntryForContentMain = {
-            chatId: messageForContentMain.chatId,
-            runId: messageForContentMain.runId != null ? messageForContentMain.runId : null,
-            controller: new AbortController()
-          };
-          runningPageToolCallsForContentMain.push(runningEntryForContentMain);
-          delegateCtxForContentMain.signal = runningEntryForContentMain.controller.signal;
-        }
-        var doneRunningForContentMain = function () {
-          if (!runningEntryForContentMain) return;
-          var indexForDone = runningPageToolCallsForContentMain.indexOf(runningEntryForContentMain);
-          if (indexForDone !== -1) runningPageToolCallsForContentMain.splice(indexForDone, 1);
-        };
-        Promise.resolve(agentNsForDelegate.executeTool(delegatedToolForContentMain, delegatedArgsForContentMain, delegateCtxForContentMain))
-          .then(function (resultForDelegate) { doneRunningForContentMain(); sendResponseForContentMain(resultForDelegate); })
-          .catch(function (errForDelegate) {
-            doneRunningForContentMain();
-            sendResponseForContentMain({ ok: false, error: (errForDelegate && errForDelegate.message) || 'Delegated page tool failed.' });
-          });
+        runnerForDelegate.runDomTool(messageForContentMain)
+          .then(function (resultForDelegate) { sendResponseForContentMain(resultForDelegate); });
         return true;
       }
       // __capture_screenshot__: prefer the panel runtime's capture (it has proper
