@@ -20,7 +20,7 @@ const onlyArg = argv.find((a) => a.startsWith('--only='));
 const only = onlyArg ? onlyArg.slice('--only='.length).split(',').filter(Boolean) : null;
 
 const PAGE_SUITES = ['scan-basics', 'field-variants', 'replay', 'dashboard', 'hidden-content', 'large-pages', 'flattener', 'perf'];
-const EXTENSION_SUITES = ['feed', 'reload', 'staleCopies', 'qa', 'panel', 'applyAll', 'apiLogs', 'models', 'priceFilter', 'panelSize', 'tabRow', 'narrowLayout', 'composer', 'sidebarSync', 'picker', 'generatedFiles', 'fileView', 'pageView', 'attachedPdf', 'largeFiles', 'observe', 'noteEditor', 'tabs', 'spreadsheet', 'pageFeedback', 'clippedControls', 'debugScreenshots', 'htmlPreview', 'compactCommand', 'selectorEscape'];
+const EXTENSION_SUITES = ['feed', 'reload', 'staleCopies', 'qa', 'panel', 'applyAll', 'apiLogs', 'models', 'priceFilter', 'panelSize', 'tabRow', 'narrowLayout', 'composer', 'sidebarSync', 'picker', 'generatedFiles', 'fileView', 'pageView', 'attachedPdf', 'largeFiles', 'observe', 'noteEditor', 'tabs', 'spreadsheet', 'pageFeedback', 'clippedControls', 'debugScreenshots', 'htmlPreview', 'compactCommand', 'selectorEscape', 'threadExpand', 'selectorThreads'];
 const wanted = (name) => !only || only.includes(name);
 
 const results = [];
@@ -109,6 +109,7 @@ async function runExtensionSuites() {
     feedback: 'http://127.0.0.1:' + server.port + '/feedback.html',
     clipped: 'http://127.0.0.1:' + server.port + '/clipped.html',
     htmlPreview: 'http://127.0.0.1:' + server.port + '/htmlPreview.html',
+    threads: 'http://127.0.0.1:' + server.port + '/threads.html',
     feedOtherOrigin: 'http://localhost:' + server.port + '/feed.html'
   };
   try {

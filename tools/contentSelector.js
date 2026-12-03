@@ -452,6 +452,31 @@
     }
   }
 
+  // --- Closed replies inside the picked element ---
+
+  // The finder and expansion page_read uses (agent/toolExec.js) and their label rules
+  // (agent/threadExpandRules.js), both loaded before this file, or null.
+  function threadExpandForContentSelector() {
+    var agentNsForThreads = globalScopeForContentSelector.ABChatAgent || {};
+    var apiForThreads = agentNsForThreads.threadExpand;
+    var rulesForThreads = agentNsForThreads.threadExpandRules;
+    if (!apiForThreads || typeof apiForThreads.find !== "function" || typeof apiForThreads.expand !== "function" || !rulesForThreads) {
+      return null;
+    }
+    return { api: apiForThreads, rules: rulesForThreads };
+  }
+
+  // Labels of the buttons inside the element that load more replies, comments or messages.
+  function closedThreadLabelsForContentSelector(elementForThreads) {
+    var threadsForLabels = threadExpandForContentSelector();
+    if (!threadsForLabels || !elementForThreads) return [];
+    try {
+      return threadsForLabels.api.find(elementForThreads).map(function (itemForLabel) { return itemForLabel.label; });
+    } catch (errForLabels) {
+      return [];
+    }
+  }
+
   // --- Custom context menu ---
 
   var menuShadowCssForContentSelector = "\n:host {\n  all: initial;\n  display: block;\n  position: fixed;\n  top: 0;\n  left: 0;\n  width: 0;\n  height: 0;\n  overflow: visible;\n  pointer-events: none;\n  z-index: 2147483647;\n}\n.cs-menu {\n  position: fixed;\n  z-index: 2147483647;\n  pointer-events: auto;\n  min-width: 160px;\n  background: #0f172a;\n  border: 1px solid rgba(255,255,255,0.16);\n  border-radius: 10px;\n  box-shadow: 0 14px 28px rgba(0,0,0,0.4);\n  padding: 8px;\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;\n  box-sizing: border-box;\n}\n.cs-menu-title {\n  font-size: 11px;\n  color: #cbd5e1;\n  padding: 4px 6px 6px 6px;\n  border-bottom: 1px solid rgba(255,255,255,0.12);\n  box-sizing: border-box;\n}\n.cs-menu-btn {\n  all: unset;\n  border: 1px solid rgba(255,255,255,0.14);\n  background: rgba(255,255,255,0.05);\n  color: #f8fafc;\n  border-radius: 8px;\n  padding: 7px 9px;\n  font-size: 12px;\n  text-align: left;\n  cursor: pointer;\n  box-sizing: border-box;\n  display: block;\n  width: 100%;\n}\n.cs-menu-btn:hover {\n  background: rgba(59,130,246,0.24);\n  border-color: rgba(59,130,246,0.6);\n}\n";
@@ -508,6 +533,16 @@
     addBtnForContentSelector.textContent = "Add simple HTML to chat";
     menuNodeForContentSelector.appendChild(addBtnForContentSelector);
 
+    // Offered only when the element holds buttons that load more of a discussion, with their count.
+    var closedCountForContentSelector = closedThreadLabelsForContentSelector(targetElementForContentSelector).length;
+    var openRepliesBtnForContentSelector = null;
+    if (closedCountForContentSelector > 0) {
+      openRepliesBtnForContentSelector = document.createElement("button");
+      openRepliesBtnForContentSelector.className = "cs-menu-btn";
+      openRepliesBtnForContentSelector.textContent = "Open closed replies (" + closedCountForContentSelector + "), then add to chat";
+      menuNodeForContentSelector.appendChild(openRepliesBtnForContentSelector);
+    }
+
     var addRawBtnForContentSelector = document.createElement("button");
     addRawBtnForContentSelector.className = "cs-menu-btn";
     addRawBtnForContentSelector.textContent = "Add raw HTML to chat";
@@ -554,6 +589,18 @@
       captureElementForContentSelector(targetElementForContentSelector, false, "chat");
       setContentSelectorEnabledForContentSelector(false, { showToast: false });
     });
+
+    if (openRepliesBtnForContentSelector) {
+      openRepliesBtnForContentSelector.addEventListener("click", function onOpenRepliesClickForContentSelector(evtForContentSelector) {
+        evtForContentSelector.stopPropagation();
+        evtForContentSelector.preventDefault();
+        removeContextMenuForContentSelector();
+        // Off before the clicks: while it is on, its own click listener stops every click on the
+        // page, the expansion's included.
+        setContentSelectorEnabledForContentSelector(false, { showToast: false });
+        captureWithRepliesOpenedForContentSelector(targetElementForContentSelector);
+      });
+    }
 
     addRawBtnForContentSelector.addEventListener("click", function onAddRawToChatClickForContentSelector(evtForContentSelector) {
       evtForContentSelector.stopPropagation();
@@ -645,10 +692,23 @@
     });
   }
 
+  // The largest element HTML a chip or clip takes.
+  function maxCaptureCharsForContentSelector() {
+    var threadsForMax = threadExpandForContentSelector();
+    return threadsForMax && threadsForMax.rules.LIMITS && threadsForMax.rules.LIMITS.selectionMaxChars
+      ? threadsForMax.rules.LIMITS.selectionMaxChars
+      : 200000;
+  }
+
   // targetForCapture is "chat" (attach as an input chip) or "clip" (keep for later). Extraction
-  // is identical either way; only the destination differs.
-  async function captureElementForContentSelector(targetElementForContentSelector, isRawForContentSelector, targetForCapture) {
-    if (!targetElementForContentSelector || !targetElementForContentSelector.isConnected) {
+  // is identical either way; only the destination differs. preparedForCapture, from
+  // captureWithRepliesOpenedForContentSelector, is a simple HTML capture already taken, with the
+  // labels of the buttons still closed when it was taken; the element may have been redrawn since.
+  // Simple HTML ends with a note naming those buttons, so the model knows the chip holds only part
+  // of the discussion. Raw HTML stays exactly as the page has it.
+  async function captureElementForContentSelector(targetElementForContentSelector, isRawForContentSelector, targetForCapture, preparedForCapture) {
+    var hasPreparedForCapture = !!(preparedForCapture && preparedForCapture.html);
+    if (!targetElementForContentSelector || (!hasPreparedForCapture && !targetElementForContentSelector.isConnected)) {
       if (toastForContentSelector) {
         toastForContentSelector.show("Element is no longer on the page.");
       }
@@ -661,7 +721,11 @@
     var flattenedContentToolForContentSelector =
       ns.tools && ns.tools.flattenedContent ? ns.tools.flattenedContent : null;
     var flatHtmlForContentSelector = "";
-    if (isRawForContentSelector) {
+    var closedLabelsForCapture = [];
+    if (hasPreparedForCapture) {
+      flatHtmlForContentSelector = preparedForCapture.html;
+      closedLabelsForCapture = Array.isArray(preparedForCapture.closedLabels) ? preparedForCapture.closedLabels : [];
+    } else if (isRawForContentSelector) {
       if (flattenedContentToolForContentSelector && typeof flattenedContentToolForContentSelector.buildRawHtml === "function") {
         flatHtmlForContentSelector = flattenedContentToolForContentSelector.buildRawHtml(targetElementForContentSelector) || "";
       }
@@ -669,6 +733,7 @@
       if (flattenedContentToolForContentSelector && typeof flattenedContentToolForContentSelector.buildCleanHtml === "function") {
         flatHtmlForContentSelector = flattenedContentToolForContentSelector.buildCleanHtml(targetElementForContentSelector, { skipTruncate: true, removeStructuralElements: false }) || "";
       }
+      closedLabelsForCapture = closedThreadLabelsForContentSelector(targetElementForContentSelector);
     }
     if (!flatHtmlForContentSelector) {
       if (toastForContentSelector) {
@@ -676,11 +741,18 @@
       }
       return;
     }
-    if (flatHtmlForContentSelector.length > 200000) {
+    if (flatHtmlForContentSelector.length > maxCaptureCharsForContentSelector()) {
       if (toastForContentSelector) {
         toastForContentSelector.show("Element content is too large. Select a smaller element.");
       }
       return;
+    }
+    if (!isRawForContentSelector && closedLabelsForCapture.length) {
+      var threadsForNote = threadExpandForContentSelector();
+      var noteForCapture = threadsForNote
+        ? threadsForNote.rules.selectionNote(threadsForNote.rules.summarize(closedLabelsForCapture))
+        : "";
+      if (noteForCapture) flatHtmlForContentSelector = flatHtmlForContentSelector + "\n" + noteForCapture;
     }
 
     var labelForContentSelector = generateSelectorForContentSelector(targetElementForContentSelector);
@@ -746,6 +818,87 @@
         pageTitle: document.title,
         elementSelector: uniqueSelectorForContentSelector
       });
+    }
+  }
+
+  // "Open closed replies, then add to chat". Opens the buttons inside the element that load more of
+  // a discussion, the way page_read's expand does, then adds the element as simple HTML. A chip over
+  // the size limit is refused, so each pass is sized by threadExpandRules.selectionPassClicks from
+  // what the passes before it added, the element is captured again after every pass, and the last
+  // capture that fit is the one added, with a note naming the buttons still closed at that point.
+  // Opening replies never turns an element that fit into "too large". The replies stay open.
+  async function captureWithRepliesOpenedForContentSelector(targetElementForReplies) {
+    var threadsForReplies = threadExpandForContentSelector();
+    var nsForReplies = globalThis.ABChatContent || {};
+    var flattenToolForReplies = nsForReplies.tools && nsForReplies.tools.flattenedContent ? nsForReplies.tools.flattenedContent : null;
+    if (!threadsForReplies || !flattenToolForReplies || typeof flattenToolForReplies.buildCleanHtml !== "function" ||
+        !targetElementForReplies || !targetElementForReplies.isConnected) {
+      return captureElementForContentSelector(targetElementForReplies, false, "chat");
+    }
+    var maxCharsForReplies = maxCaptureCharsForContentSelector();
+    var flattenForReplies = function () {
+      try {
+        return flattenToolForReplies.buildCleanHtml(targetElementForReplies, { skipTruncate: true, removeStructuralElements: false }) || "";
+      } catch (errFlattenForReplies) {
+        return "";
+      }
+    };
+    var startHtmlForReplies = flattenForReplies();
+    if (!startHtmlForReplies || startHtmlForReplies.length > maxCharsForReplies) {
+      // The usual capture says why it cannot be added.
+      return captureElementForContentSelector(targetElementForReplies, false, "chat");
+    }
+    var keptForReplies = { html: startHtmlForReplies, closedLabels: closedThreadLabelsForContentSelector(targetElementForReplies) };
+    var sizeNowForReplies = startHtmlForReplies.length;
+    var keepIfItFitsForReplies = function () {
+      if (!targetElementForReplies.isConnected) return;
+      var htmlForKeep = flattenForReplies();
+      if (!htmlForKeep) return;
+      sizeNowForReplies = htmlForKeep.length;
+      if (htmlForKeep.length <= maxCharsForReplies) {
+        keptForReplies = { html: htmlForKeep, closedLabels: closedThreadLabelsForContentSelector(targetElementForReplies) };
+      }
+    };
+
+    if (toastForContentSelector) {
+      toastForContentSelector.show("Opening closed replies...");
+    }
+    var expandedForReplies = null;
+    try {
+      expandedForReplies = await threadsForReplies.api.expand(targetElementForReplies, {
+        passes: threadsForReplies.rules.LIMITS.selectionPasses,
+        passClicks: function (progressForReplies) {
+          if (progressForReplies && progressForReplies.clicked > 0) keepIfItFitsForReplies();
+          return threadsForReplies.rules.selectionPassClicks({
+            maxChars: maxCharsForReplies,
+            sizeStart: startHtmlForReplies.length,
+            sizeNow: sizeNowForReplies,
+            clicked: progressForReplies ? progressForReplies.clicked : 0
+          });
+        }
+      });
+    } catch (errExpandForReplies) {
+      expandedForReplies = null;
+    }
+    // A size_limit stop came from passClicks, which had just measured the last pass.
+    if (expandedForReplies && expandedForReplies.clicked > 0 && expandedForReplies.stopped !== "size_limit") keepIfItFitsForReplies();
+
+    await captureElementForContentSelector(targetElementForReplies, false, "chat", keptForReplies);
+    var stillClosedForReplies = keptForReplies.closedLabels.length;
+    if (stillClosedForReplies && toastForContentSelector) {
+      // A reason only when one is known. The last pass can overshoot with no stop reason, and a
+      // button that ignores its click stays closed with no limit involved.
+      var stoppedForReplies = expandedForReplies ? expandedForReplies.stopped : "";
+      var reasonForReplies = ".";
+      if (stoppedForReplies === "size_limit" || sizeNowForReplies > maxCharsForReplies) {
+        reasonForReplies = ", since opening more would make it too large.";
+      } else if (stoppedForReplies === "click_limit" || stoppedForReplies === "time_limit") {
+        reasonForReplies = " after the click or time limit.";
+      } else if (stoppedForReplies === "navigated") {
+        reasonForReplies = ", since the page changed address.";
+      }
+      toastForContentSelector.show("Added. " + stillClosedForReplies +
+        (stillClosedForReplies === 1 ? " reply button stayed closed" : " reply buttons stayed closed") + reasonForReplies);
     }
   }
 

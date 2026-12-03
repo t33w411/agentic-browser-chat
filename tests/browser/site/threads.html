@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Threads</title>
+<style>
+  body { font: 14px/1.4 sans-serif; margin: 0; padding: 16px; }
+  .comment { border-left: 2px solid #ccc; padding: 6px 10px; margin: 8px 0; }
+  .hidden { display: none; }
+  .spacer { height: 1400px; background: #fafafa; }
+  .loading-row { height: 40px; color: #888; }
+  [role="button"] { display: inline-block; padding: 4px 8px; border: 1px solid #999; cursor: pointer; }
+</style>
+</head>
+<body>
+<!-- A copy of the shapes page_read's expand meets on the three sites it was built for. The new
+     Reddit button sits in a faceplate-partial and swaps itself for the replies. YouTube's threads
+     load replies only once their loading row is in view, and each has a hidden copy of its replies
+     button, a hidden "Hide replies" and a "Reply". Gmail's "Expand all" listens for mousedown only.
+     Every trap records a click in window.__traps; none of them may be clicked. -->
+<nav><button id="nav-replies" type="button">3 more replies</button></nav>
+<h1>Threads fixture</h1>
+
+<div id="normal">
+  <section id="reddit">
+    <h2>Reddit-like</h2>
+    <div class="comment">Top comment R1 text
+      <div class="comment hidden" id="collapsed-comment">collapsed-secret-phrase lives in a collapsed reply</div>
+      <faceplate-partial id="r1-more"><button type="button">3 more replies</button></faceplate-partial>
+    </div>
+    <div class="comment">Top comment R2 text <a href="/elsewhere.html" id="continue-link">Continue this thread</a></div>
+    <select id="sel" aria-label="Sort"><option>collapsed-secret-option</option><option>Other</option></select>
+  </section>
+
+  <section id="gmail">
+    <h2>Gmail-like</h2>
+    <div role="button" aria-label="Expand all" id="g-expand-all" tabindex="0">&#8661;</div>
+    <div id="g-messages"><div class="msg">Latest message body text</div></div>
+  </section>
+
+  <section id="traps">
+    <button id="trap-load-more" type="button">Load more</button>
+    <button id="trap-new-posts" type="button">Show 5 new posts</button>
+    <button id="trap-popup" type="button" aria-haspopup="menu">4 replies</button>
+    <button id="trap-open" type="button" aria-expanded="true">2 replies</button>
+    <button id="trap-reply" type="button">Reply</button>
+  </section>
+
+  <div class="spacer" id="spacer-1"></div>
+  <p id="anchor-para">Anchor paragraph the user is reading.</p>
+  <div class="spacer"></div>
+
+  <section id="youtube">
+    <h2>YouTube-like</h2>
+  </section>
+</div>
+
+<section id="many" class="hidden"></section>
+
+<script>
+  window.__traps = [];
+  window.__clicks = 0;
+  for (const id of ['nav-replies', 'continue-link', 'trap-load-more', 'trap-new-posts', 'trap-popup', 'trap-open', 'trap-reply']) {
+    document.getElementById(id).addEventListener('click', (e) => {
+      window.__traps.push(id);
+      if (id === 'continue-link') e.preventDefault();
+    });
+  }
+
+  // new Reddit: the button's partial fetches the replies and replaces itself with them.
+  document.querySelector('#r1-more button').addEventListener('click', () => {
+    window.__clicks++;
+    setTimeout(() => {
+      const partial = document.getElementById('r1-more');
+      partial.outerHTML = [1, 2, 3].map((i) => '<div class="comment reddit-reply">Reddit reply ' + i + ' text</div>').join('');
+    }, 300);
+  });
+
+  // Gmail: mousedown opens the older messages, and the button becomes "Collapse all".
+  const expandAll = document.getElementById('g-expand-all');
+  expandAll.addEventListener('mousedown', () => {
+    if (expandAll.getAttribute('aria-label') !== 'Expand all') return;
+    window.__clicks++;
+    expandAll.setAttribute('aria-label', 'Collapse all');
+    document.getElementById('g-messages').insertAdjacentHTML('afterbegin',
+      '<div class="msg">Older message one body</div><div class="msg">Older message two body</div>');
+  });
+
+  // YouTube: a loading row that fetches only once it has been in view.
+  function loadWhenSeen(container, thread, from, then) {
+    const row = document.createElement('div');
+    row.className = 'loading-row';
+    row.textContent = 'Loading...';
+    container.appendChild(row);
+    const io = new IntersectionObserver((entries) => {
+      if (!entries.some((en) => en.isIntersecting)) return;
+      io.disconnect();
+      setTimeout(() => {
+        row.remove();
+        for (let i = from; i < from + 2; i++) {
+          container.insertAdjacentHTML('beforeend', '<div class="comment yt-reply">YouTube reply ' + thread + '.' + i + ' text</div>');
+        }
+        if (then) then();
+      }, 150);
+    });
+    io.observe(row);
+  }
+  const yt = document.getElementById('youtube');
+  for (let t = 1; t <= 3; t++) {
+    yt.insertAdjacentHTML('beforeend',
+      '<div class="thread" id="yt-' + t + '"><div class="comment">Thread ' + t + ' top comment</div>' +
+      '<div class="replies"><button type="button" class="more" aria-label="4 replies">4 replies</button>' +
+      '<button type="button" class="hidden" aria-label="4 replies">4 replies</button>' +
+      '<button type="button" class="less hidden" aria-label="Hide replies">Hide replies</button>' +
+      '<div class="contents"></div></div><button type="button" class="reply">Reply</button></div>');
+    const thread = document.getElementById('yt-' + t);
+    const contents = thread.querySelector('.contents');
+    thread.querySelector('.reply').addEventListener('click', () => window.__traps.push('yt-reply-' + t));
+    thread.querySelector('.less').addEventListener('click', () => window.__traps.push('yt-hide-' + t));
+    const more = thread.querySelector('.more');
+    more.addEventListener('click', () => {
+      window.__clicks++;
+      more.classList.add('hidden');
+      thread.querySelector('.less').classList.remove('hidden');
+      loadWhenSeen(contents, t, 1, () => {
+        const next = document.createElement('button');
+        next.type = 'button';
+        next.textContent = 'Show more replies';
+        next.addEventListener('click', () => {
+          window.__clicks++;
+          next.remove();
+          loadWhenSeen(contents, t, 3, null);
+        });
+        contents.appendChild(next);
+      });
+    });
+  }
+
+  // ?big=N: only N comments whose one reply is 30,000 characters, for the content selector's size
+  // check: ten of them would make the section 300,000.
+  const big = Number(new URLSearchParams(location.search).get('big') || 0);
+  if (big) {
+    document.getElementById('normal').remove();
+    const section = document.getElementById('many');
+    section.classList.remove('hidden');
+    section.setAttribute('aria-label', 'Big thread');
+    for (let i = 1; i <= big; i++) {
+      section.insertAdjacentHTML('beforeend', '<div class="comment" id="b-' + i + '">Big comment ' + i + ' <button type="button">1 reply</button></div>');
+      const button = section.querySelector('#b-' + i + ' button');
+      button.addEventListener('click', () => {
+        window.__clicks++;
+        setTimeout(() => {
+          button.outerHTML = '<div class="comment big-reply">Big reply ' + i + ' ' + 'lorem ipsum dolor '.repeat(1667) + '</div>';
+        }, 100);
+      });
+    }
+  }
+
+  // ?many=N: only N one-reply buttons, for the click limit and the stop.
+  const many = Number(new URLSearchParams(location.search).get('many') || 0);
+  if (many) {
+    document.getElementById('normal').remove();
+    const section = document.getElementById('many');
+    section.classList.remove('hidden');
+    for (let i = 1; i <= many; i++) {
+      section.insertAdjacentHTML('beforeend', '<div class="comment" id="m-' + i + '">Many comment ' + i + ' <button type="button">1 reply</button></div>');
+      const button = section.querySelector('#m-' + i + ' button');
+      button.addEventListener('click', () => {
+        window.__clicks++;
+        button.outerHTML = '<div class="comment">Many reply ' + i + ' text</div>';
+      });
+    }
+  }
+</script>
+</body>
+</html>

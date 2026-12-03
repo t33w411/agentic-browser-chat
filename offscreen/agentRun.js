@@ -372,8 +372,11 @@
         // executes the tool so its record joins back to the LLM turn. Absent for the screenshot
         // capture delegation, which is not a logged page mutator.
         var idForDelegate = identityForDelegate || {};
-        // A stop is passed on only to tabs with a page_act or page_spreadsheet still running.
-        var tabsInFlightForDelegate = (toolForDelegate === 'page_act' || toolForDelegate === 'page_spreadsheet')
+        // A stop is passed on only to tabs with a page_act, a page_spreadsheet or a page_read with
+        // expand still running: those are the page tools that click.
+        var stoppableForDelegate = toolForDelegate === 'page_act' || toolForDelegate === 'page_spreadsheet'
+          || (toolForDelegate === 'page_read' && !!argsForDelegate && argsForDelegate.expand === true);
+        var tabsInFlightForDelegate = stoppableForDelegate
           && runForDelegate && runForDelegate.pageToolTabsInFlight instanceof Map && typeof targetTabIdForDelegate === 'number'
           ? runForDelegate.pageToolTabsInFlight
           : null;
@@ -1189,6 +1192,7 @@
       var sheetIntentForCut = String((toolArgsForCut && (toolArgsForCut.intent || toolArgsForCut.mode)) || '').trim().toLowerCase();
       if (toolNameForCut === 'page_spreadsheet' && sheetIntentForCut !== 'read_range') errorForCut += ' Some cells may already be written, so read the range before writing it again.';
       else if (toolNameForCut === 'page_act') errorForCut += ' It may already have acted on the page, so check the page before repeating it.';
+      else if (toolNameForCut === 'page_read' && toolArgsForCut && toolArgsForCut.expand === true) errorForCut += ' It may already have opened some replies on the page.';
       return { ok: false, cancelled: true, error: errorForCut };
     }
 

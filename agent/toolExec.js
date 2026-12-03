@@ -7700,6 +7700,241 @@
     });
   }
 
+  // ---- Collapsed replies, comments and messages (page_read's collapsed summary and expand) ----
+
+  var THREAD_EXPANDER_SELECTOR_FOR_TOOL_EXEC = 'button, a, [role="button"]';
+  // Menus, tab strips and site navigation hold buttons such as "Messages" that switch views rather
+  // than open hidden replies.
+  var THREAD_EXPANDER_SKIP_ANCESTORS_FOR_TOOL_EXEC = 'nav, [role="navigation"], [role="menu"], [role="menubar"], [role="tablist"], [role="listbox"]';
+  // A cheap test before a label is resolved, so a page with thousands of buttons pays for the label
+  // only on the few that might match.
+  var THREAD_EXPANDER_PREFILTER_FOR_TOOL_EXEC = /repl|comment|respons|answer|messag|expand/i;
+
+  function threadExpandRulesForToolExec() {
+    var rulesForThreadExpand = (globalScopeForToolExec.ABChatAgent || {}).threadExpandRules;
+    return rulesForThreadExpand && typeof rulesForThreadExpand.classify === 'function' ? rulesForThreadExpand : null;
+  }
+
+  // The visible buttons that load hidden replies, comments or messages, an "expand all" first, then
+  // in page order, each with the label it matched on. Light DOM only, like every page tool. Skips the
+  // elements in skipSetForFind, which the expansion has already clicked. rootForFind limits the
+  // search to one element, the one the user picked with the content selector; the whole page
+  // otherwise.
+  function findThreadExpandersForToolExec(skipSetForFind, rootForFind) {
+    var rulesForFind = threadExpandRulesForToolExec();
+    if (!rulesForFind || typeof document === 'undefined' || !document.body) return [];
+    var scopeForFind = rootForFind && rootForFind.querySelectorAll ? rootForFind : document.body;
+    var nodesForFind;
+    try { nodesForFind = scopeForFind.querySelectorAll(THREAD_EXPANDER_SELECTOR_FOR_TOOL_EXEC); } catch (eQueryForFind) { return []; }
+    var pageUrlForFind = String(window.location.href || '');
+    var foundForFind = [];
+    for (var nIdxForFind = 0; nIdxForFind < nodesForFind.length; nIdxForFind++) {
+      var elForFind = nodesForFind[nIdxForFind];
+      if (!elForFind || (skipSetForFind && skipSetForFind.has(elForFind))) continue;
+      var ariaForFind = elForFind.getAttribute('aria-label') || '';
+      var rawTextForFind = elForFind.textContent || '';
+      if (!ariaForFind && rawTextForFind.length > 200) continue;
+      if (!THREAD_EXPANDER_PREFILTER_FOR_TOOL_EXEC.test(ariaForFind) && !THREAD_EXPANDER_PREFILTER_FOR_TOOL_EXEC.test(rawTextForFind)) continue;
+      // Already open: a click would close it.
+      if (elForFind.getAttribute('aria-expanded') === 'true') continue;
+      // Opens a menu or a dialog, not more of the discussion.
+      var popupForFind = elForFind.getAttribute('aria-haspopup');
+      if (popupForFind && popupForFind !== 'false') continue;
+      if (elForFind.hasAttribute('href') && !rulesForFind.isSamePageHref(elForFind.getAttribute('href'), pageUrlForFind)) continue;
+      if (elForFind.hasAttribute('disabled') || elForFind.getAttribute('aria-disabled') === 'true') continue;
+      try { if (elForFind.closest(THREAD_EXPANDER_SKIP_ANCESTORS_FOR_TOOL_EXEC)) continue; } catch (eClosestForFind) { continue; }
+      var labelForFind = resolveClickableLabelForPageQuery(elForFind, 80) || '';
+      var kindForFind = rulesForFind.classify(labelForFind);
+      if (!kindForFind) continue;
+      if (!isElementVisibleForPageQuery(elForFind)) continue;
+      foundForFind.push({ el: elForFind, label: rulesForFind.normalizeLabel(labelForFind), kind: kindForFind });
+    }
+    return rulesForFind.order(foundForFind);
+  }
+
+  // The collapsed field of a content or find_text result: how many such buttons are still closed and
+  // a few of their labels, or null when there are none.
+  function describeCollapsedThreadsForToolExec() {
+    var rulesForDescribe = threadExpandRulesForToolExec();
+    if (!rulesForDescribe) return null;
+    try {
+      return rulesForDescribe.summarize(findThreadExpandersForToolExec(null).map(function (itemForDescribe) { return itemForDescribe.label; }));
+    } catch (eDescribe) {
+      return null;
+    }
+  }
+
+  // Whether an element sits in a fixed or sticky layer, which stays put while the page scrolls.
+  function isInFixedLayerForToolExec(elForLayer) {
+    var curForLayer = elForLayer;
+    while (curForLayer && curForLayer.nodeType === 1 && curForLayer !== document.documentElement) {
+      var styleForLayer = null;
+      try { styleForLayer = window.getComputedStyle(curForLayer); } catch (eStyleForLayer) { styleForLayer = null; }
+      if (styleForLayer && (styleForLayer.position === 'fixed' || styleForLayer.position === 'sticky')) return true;
+      curForLayer = layoutParentForPageQuery(curForLayer);
+    }
+    return false;
+  }
+
+  // Where the user was looking: the window's scroll, an element of the page a quarter of the way
+  // down the window, and, filled in as the expansion goes, each inner scroll container it scrolled.
+  // Replies that open above that element move it down, so the window is put back by the element, not
+  // only by its old offset. The element is the innermost one under the probe that scrolls with the
+  // page: YouTube's cookie notice is fixed over the middle of the window, and a view put back by the
+  // notice, which never moves, was left 165px off.
+  function captureScrollViewForToolExec() {
+    var viewForCapture = { x: window.scrollX || 0, y: window.scrollY || 0, anchor: null, anchorTop: 0, scrollers: new Map() };
+    try {
+      var probeYForCapture = Math.max(1, Math.min(window.innerHeight - 1, Math.round(window.innerHeight * 0.25)));
+      var probeXsForCapture = [0.5, 0.3, 0.7];
+      for (var pIdxForCapture = 0; pIdxForCapture < probeXsForCapture.length && !viewForCapture.anchor; pIdxForCapture++) {
+        var stackForCapture = document.elementsFromPoint(Math.round(window.innerWidth * probeXsForCapture[pIdxForCapture]), probeYForCapture) || [];
+        for (var sIdxForCapture = 0; sIdxForCapture < stackForCapture.length; sIdxForCapture++) {
+          var candForCapture = stackForCapture[sIdxForCapture];
+          if (!candForCapture || candForCapture === document.body || candForCapture === document.documentElement) continue;
+          if (String(candForCapture.id || '').indexOf('abchat-') === 0) continue;
+          if (isInFixedLayerForToolExec(candForCapture)) continue;
+          viewForCapture.anchor = candForCapture;
+          viewForCapture.anchorTop = candForCapture.getBoundingClientRect().top;
+          break;
+        }
+      }
+    } catch (eAnchorForCapture) { /* the window offset alone still restores most of it */ }
+    return viewForCapture;
+  }
+
+  function rememberScrollersForToolExec(viewForRemember, elForRemember) {
+    var curForRemember = elForRemember ? elForRemember.parentElement : null;
+    while (curForRemember && curForRemember !== document.body && curForRemember !== document.documentElement) {
+      if (!viewForRemember.scrollers.has(curForRemember) && curForRemember.scrollHeight > curForRemember.clientHeight + 1) {
+        var styleForRemember = null;
+        try { styleForRemember = window.getComputedStyle(curForRemember); } catch (eStyleForRemember) { styleForRemember = null; }
+        if (styleForRemember && /(auto|scroll|overlay)/.test(styleForRemember.overflowY)) {
+          viewForRemember.scrollers.set(curForRemember, curForRemember.scrollTop);
+        }
+      }
+      curForRemember = curForRemember.parentElement;
+    }
+  }
+
+  function restoreScrollViewForToolExec(viewForRestore) {
+    viewForRestore.scrollers.forEach(function (topForRestore, scrollerForRestore) {
+      try { scrollerForRestore.scrollTop = topForRestore; } catch (eScrollerForRestore) { /* ignore */ }
+    });
+    try {
+      window.scrollTo(viewForRestore.x, viewForRestore.y);
+      if (viewForRestore.anchor && viewForRestore.anchor.isConnected) {
+        var driftForRestore = viewForRestore.anchor.getBoundingClientRect().top - viewForRestore.anchorTop;
+        if (Math.abs(driftForRestore) > 1) window.scrollBy(0, driftForRestore);
+      }
+    } catch (eWindowForRestore) { /* ignore */ }
+  }
+
+  // Clicks the buttons findThreadExpandersForToolExec finds, in passes, so the replies they load are
+  // in the page before it is read. Each is scrolled to the middle of the window first, as page_act
+  // does, because YouTube fetches replies only once their loading row is in view. An element is
+  // clicked once at most, so a button that stays after its click is not pressed again and closed.
+  // Stops at the click, pass and time limits in threadExpandRules.LIMITS, on a stop from the agent
+  // loop, or when the address changes. Puts the user's scroll back. The opened replies stay open.
+  // optionsForExpand, for the content selector: root limits the clicks to one element, passes
+  // replaces the pass limit, and passClicks({ clicked }) is asked before each pass how many buttons
+  // it may click, after the pass before it has settled; 0 ends the expansion as size_limit.
+  async function expandThreadsForToolExec(signalForExpand, optionsForExpand) {
+    var rulesForExpand = threadExpandRulesForToolExec();
+    var outForExpand = { clicked: 0, passes: 0 };
+    if (!rulesForExpand || typeof document === 'undefined' || !document.body) return outForExpand;
+    var limitsForExpand = rulesForExpand.LIMITS;
+    var optsForExpand = optionsForExpand || {};
+    var rootForExpand = optsForExpand.root || null;
+    var passLimitForExpand = Number(optsForExpand.passes) > 0 ? Number(optsForExpand.passes) : limitsForExpand.passes;
+    var passClicksForExpand = typeof optsForExpand.passClicks === 'function' ? optsForExpand.passClicks : null;
+    var startUrlForExpand = String(window.location.href || '');
+    var startedAtForExpand = Date.now();
+    var clickedSetForExpand = new Set();
+    var viewForExpand = captureScrollViewForToolExec();
+    var prevScrollBehaviorForExpand = '';
+    try {
+      prevScrollBehaviorForExpand = document.documentElement.style.scrollBehavior || '';
+      document.documentElement.style.scrollBehavior = 'auto';
+    } catch (eBehaviorForExpand) { /* ignore */ }
+    var mutationCountForExpand = 0;
+    var observerForExpand = null;
+    try {
+      observerForExpand = new MutationObserver(function (recordsForExpand) { mutationCountForExpand += recordsForExpand ? recordsForExpand.length : 0; });
+      observerForExpand.observe(document.body, { childList: true, subtree: true, characterData: true });
+    } catch (eObserverForExpand) { observerForExpand = null; }
+    var stoppedForExpand = function () {
+      if (signalForExpand && signalForExpand.aborted) return 'cancelled';
+      if (String(window.location.href || '') !== startUrlForExpand) return 'navigated';
+      if (outForExpand.clicked >= limitsForExpand.clicksPerRead) return 'click_limit';
+      if (Date.now() - startedAtForExpand >= limitsForExpand.totalMs) return 'time_limit';
+      return '';
+    };
+    try {
+      while (outForExpand.passes < passLimitForExpand && !outForExpand.stopped) {
+        var expandersForExpand = findThreadExpandersForToolExec(clickedSetForExpand, rootForExpand);
+        if (!expandersForExpand.length) break;
+        // Checked after the search, so a read whose last click opened the last button does not
+        // report a limit it never had to stop at.
+        var reasonBeforePassForExpand = stoppedForExpand();
+        if (reasonBeforePassForExpand) { outForExpand.stopped = reasonBeforePassForExpand; break; }
+        var allowedThisPassForExpand = Infinity;
+        if (passClicksForExpand) {
+          allowedThisPassForExpand = Number(passClicksForExpand({ clicked: outForExpand.clicked })) || 0;
+          if (allowedThisPassForExpand <= 0) { outForExpand.stopped = 'size_limit'; break; }
+        }
+        outForExpand.passes++;
+        var clickedThisPassForExpand = 0;
+        for (var eIdxForExpand = 0; eIdxForExpand < expandersForExpand.length; eIdxForExpand++) {
+          if (clickedThisPassForExpand >= allowedThisPassForExpand) break;
+          var reasonForExpand = stoppedForExpand();
+          if (reasonForExpand) { outForExpand.stopped = reasonForExpand; break; }
+          var itemForExpand = expandersForExpand[eIdxForExpand];
+          var elForExpand = itemForExpand.el;
+          clickedSetForExpand.add(elForExpand);
+          if (!elForExpand.isConnected || checkClickableBlockerForPageQuery(elForExpand)) continue;
+          if (DESTRUCTIVE_LABEL_REGEX_FOR_TOOL_EXEC.test(itemForExpand.label)) continue;
+          rememberScrollersForToolExec(viewForExpand, elForExpand);
+          try { elForExpand.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (eScrollForExpand) { /* ignore */ }
+          try {
+            if (dispatchPressBeforeClickForToolExec(elForExpand)) elForExpand.click();
+            outForExpand.clicked++;
+            clickedThisPassForExpand++;
+          } catch (eClickForExpand) { /* a page handler that throws still had its click */ }
+          await delayForPageActRefToolExec(limitsForExpand.gapMs);
+        }
+        // Let what the clicks fetched render before the next pass looks for buttons, or before the
+        // read, when a limit ended this pass.
+        if (clickedThisPassForExpand > 0 && outForExpand.stopped !== 'navigated' && outForExpand.stopped !== 'cancelled') {
+          if (observerForExpand) {
+            await waitForDomQuietForToolExec(function () { return mutationCountForExpand; }, limitsForExpand.settleQuietMs, limitsForExpand.settleCapMs);
+          } else {
+            await delayForPageActRefToolExec(limitsForExpand.settleQuietMs);
+          }
+        }
+        if (!clickedThisPassForExpand) break;
+      }
+    } finally {
+      if (observerForExpand) { try { observerForExpand.disconnect(); } catch (eDisconnectForExpand) { /* ignore */ } }
+      if (outForExpand.stopped !== 'navigated') restoreScrollViewForToolExec(viewForExpand);
+      try { document.documentElement.style.scrollBehavior = prevScrollBehaviorForExpand; } catch (eRestoreBehaviorForExpand) { /* ignore */ }
+    }
+    return outForExpand;
+  }
+
+  // Hidden text find_text reports: a collapsed reply, a closed section, text a "show more" holds
+  // back. Not the options of a closed dropdown, a closed menu or a tooltip, which are controls
+  // rather than content and would answer a search for "Delete" with a menu the user cannot see.
+  var HIDDEN_MATCH_SKIP_ANCESTORS_FOR_TOOL_EXEC = 'select, datalist, [role="menu"], [role="menubar"], [role="listbox"], [role="tooltip"]';
+  var HIDDEN_MATCH_LIMIT_FOR_TOOL_EXEC = 10;
+
+  function isReportableHiddenTextForToolExec(parentForHidden) {
+    if (!parentForHidden || !parentForHidden.isConnected) return false;
+    if (/^(OPTION|OPTGROUP|TITLE)$/.test(parentForHidden.tagName)) return false;
+    try { if (parentForHidden.closest(HIDDEN_MATCH_SKIP_ANCESTORS_FOR_TOOL_EXEC)) return false; } catch (eClosestForHidden) { return false; }
+    return true;
+  }
+
   // ---- Tool: page_read (ref-based read surface: selection / context / content / find_text) ----
 
   // element -> ref, read from the live observe registry, so a find_text hit that lands on (or
@@ -7993,7 +8228,7 @@
     return outlineForHeadings;
   }
 
-  async function pageReadToolForToolExec(argsForRead) {
+  async function pageReadToolForToolExec(argsForRead, contextForRead) {
     argsForRead = argsForRead || {};
     var modeForRead = String(argsForRead.mode || '').trim();
     try {
@@ -8026,6 +8261,17 @@
           headings: outlineForRead,
           text: linesForContext.join('\n')
         };
+      }
+
+      // expand opens the page's collapsed replies, comments and messages before a content read or a
+      // find_text, so their text is in what is read. It clicks, so it waits for no other mode.
+      var expandedForRead = null;
+      if (argsForRead.expand === true && (modeForRead === 'content' || modeForRead === 'find_text')) {
+        expandedForRead = await expandThreadsForToolExec(contextForRead && contextForRead.signal);
+        // A stopped run reads nothing more, as a stopped page_act acts no more.
+        if (expandedForRead.stopped === 'cancelled') {
+          return { ok: false, cancelled: true, error: 'Cancelled', expanded: expandedForRead };
+        }
       }
 
       if (modeForRead === 'content') {
@@ -8082,6 +8328,9 @@
             ? readRulesForRegions.describeReadNote(regionsForRead) : '';
           if (readNoteForRegions) resultObjForRead.text = resultObjForRead.text + '\n\n' + readNoteForRegions;
         }
+        if (expandedForRead) resultObjForRead.expanded = expandedForRead;
+        var collapsedForContent = describeCollapsedThreadsForToolExec();
+        if (collapsedForContent) resultObjForRead.collapsed = collapsedForContent;
         return resultObjForRead;
       }
 
@@ -8189,7 +8438,20 @@
           }
         }, false);
 
+        var snippetAroundForRead = function (textForSnippet, indexForSnippet, lengthForSnippet) {
+          var radiusForSnippet = 60;
+          var startForSnippet = Math.max(0, indexForSnippet - radiusForSnippet);
+          var endForSnippet = Math.min(textForSnippet.length, indexForSnippet + lengthForSnippet + radiusForSnippet);
+          return (startForSnippet > 0 ? '…' : '') +
+            normalizeTextForPageQuery(textForSnippet.slice(startForSnippet, endForSnippet), 160) +
+            (endForSnippet < textForSnippet.length ? '…' : '');
+        };
         var seenForRead = new Map();
+        // Matches in text the page hides: a collapsed reply, a closed section. Listed after the
+        // visible ones, with no ref, so a search whose answer sits in a collapsed reply does not
+        // come back empty and read as "not on the page".
+        var hiddenMatchesForRead = [];
+        var hiddenSeenForRead = new Set();
         while (seenForRead.size < limitForRead) {
           var nodeForRead = walkerForRead.nextNode();
           if (!nodeForRead) break;
@@ -8199,15 +8461,17 @@
           if (!execForRead) continue;
           var parentForRead = nodeForRead.parentElement;
           if (!parentForRead || seenForRead.has(parentForRead)) continue;
-          if (!isElementVisibleForPageQuery(parentForRead)) continue;
+          if (!isElementVisibleForPageQuery(parentForRead)) {
+            if (hiddenMatchesForRead.length < HIDDEN_MATCH_LIMIT_FOR_TOOL_EXEC && !hiddenSeenForRead.has(parentForRead) &&
+                isReportableHiddenTextForToolExec(parentForRead)) {
+              hiddenSeenForRead.add(parentForRead);
+              hiddenMatchesForRead.push({ snippet: snippetAroundForRead(textNodeForRead, execForRead.index, execForRead[0].length), hidden: true });
+            }
+            continue;
+          }
           var idxForRead = execForRead.index;
           var matchStrForRead = execForRead[0];
-          var radiusForRead = 60;
-          var startForRead = Math.max(0, idxForRead - radiusForRead);
-          var endForRead = Math.min(textNodeForRead.length, idxForRead + matchStrForRead.length + radiusForRead);
-          var snippetForRead = (startForRead > 0 ? '…' : '') +
-            normalizeTextForPageQuery(textNodeForRead.slice(startForRead, endForRead), 160) +
-            (endForRead < textNodeForRead.length ? '…' : '');
+          var snippetForRead = snippetAroundForRead(textNodeForRead, idxForRead, matchStrForRead.length);
           var refForMatch = resolveOrPromoteRefForFindTextToolExec(parentForRead, refMapForRead, candidateCategoriesForRead);
           var entryForRead = { snippet: snippetForRead };
           if (refForMatch != null) {
@@ -8326,6 +8590,10 @@
         for (var aForRead = 0; aForRead < matchesForRead.length; aForRead++) {
           if (matchesForRead[aForRead].ref != null) actionableForRead++;
         }
+        // Hidden matches fill what the visible ones left of the limit, after them.
+        for (var hIdxForRead = 0; hIdxForRead < hiddenMatchesForRead.length && matchesForRead.length < limitForRead; hIdxForRead++) {
+          matchesForRead.push(hiddenMatchesForRead[hIdxForRead]);
+        }
 
         var resultForFindText = {
           ok: true,
@@ -8355,6 +8623,8 @@
                 }
                 linesForRead.push('    controls in this row: ' + ctrlBitsForRead.join(', '));
               }
+            } else if (itForRead.hidden) {
+              linesForRead.push('(hidden text) ' + itForRead.snippet);
             } else {
               linesForRead.push('(text) ' + itForRead.snippet + (itForRead.region
                 ? '  [region ' + itForRead.region.ref + ' ' + itForRead.region.kind + ' "' + itForRead.region.name + '": pass as within]'
@@ -8365,6 +8635,9 @@
         } else {
           resultForFindText.matches = matchesForRead;
         }
+        if (expandedForRead) resultForFindText.expanded = expandedForRead;
+        var collapsedForFindText = describeCollapsedThreadsForToolExec();
+        if (collapsedForFindText) resultForFindText.collapsed = collapsedForFindText;
         return resultForFindText;
       }
 
@@ -16625,7 +16898,7 @@ self.onmessage = function (e) {
       case 'ls':                    return lsToolForToolExec(args);
       case 'page_observe':          return pageObserveToolForToolExec(args);
       case 'page_act':              return pageActRefToolForToolExec(args, context);
-      case 'page_read':             return pageReadToolForToolExec(args);
+      case 'page_read':             return pageReadToolForToolExec(args, context);
       case 'page_spreadsheet':      return runLoggedPageMutatorForToolExec('page_spreadsheet', args, context, pageSpreadsheetToolForToolExec);
       case 'page_layout':
         // scan is a read; apply, undo and reset change the page and are logged like page_act.
@@ -16660,6 +16933,17 @@ self.onmessage = function (e) {
   // The tab's half of a page_act or page_observe look, reached through content/main.js's
   // __page_look__ delegation: the capture and the box of each listed ref on screen.
   ns.capturePageLook = capturePageLookForToolExec;
+  // The content selector's "Open closed replies" (tools/contentSelector.js): the buttons inside the
+  // element the user picked that load more of a discussion, and the expansion limited to them.
+  ns.threadExpand = {
+    find: function (rootForThreadFind) {
+      return findThreadExpandersForToolExec(null, rootForThreadFind || null);
+    },
+    expand: function (rootForThreadExpand, optionsForThreadExpand) {
+      var optsForThreadExpand = Object.assign({}, optionsForThreadExpand || {}, { root: rootForThreadExpand || null });
+      return expandThreadsForToolExec(optsForThreadExpand.signal || null, optsForThreadExpand);
+    }
+  };
   // The part of the window an element can be seen in, for page_view's collector (tools/pageView.js),
   // which loads after this file and must judge "on screen" the way page_observe and looks do.
   ns.visibleRegion = visibleRegionForPageQuery;

@@ -427,10 +427,10 @@
     return captureNsForCapture.captureWithoutPanelUi();
   }
 
-  // page_act and page_spreadsheet calls the agent loop has running in this tab, each with the switch
-  // that stops it. The loop's own abort never reaches this document, so a stopped run sends
-  // cancelDelegatedPageTools through the worker, and the tool checks the switch before each real
-  // click or keystroke. An entry leaves the list when its call returns.
+  // page_act and page_spreadsheet calls the agent loop has running in this tab, and page_read calls
+  // with expand, each with the switch that stops it. The loop's own abort never reaches this
+  // document, so a stopped run sends cancelDelegatedPageTools through the worker, and the tool checks
+  // the switch before each real click or keystroke. An entry leaves the list when its call returns.
   var runningPageToolCallsForContentMain = [];
 
   chrome.runtime.onMessage.addListener((messageForContentMain, senderForContentMain, sendResponseForContentMain) => {
@@ -527,8 +527,9 @@
       return false;
     }
 
-    // The agent loop stopped a run that has a page_act or page_spreadsheet running here. Only the
-    // worker forwards this, and it matches on the run, so a stop never reaches another run's call.
+    // The agent loop stopped a run that has a page_act, page_spreadsheet or expanding page_read
+    // running here. Only the worker forwards this, and it matches on the run, so a stop never reaches
+    // another run's call.
     if (messageForContentMain.action === (actionsForContentMain.cancelDelegatedPageTools || 'cancelDelegatedPageTools')) {
       var cancelledCountForContentMain = 0;
       runningPageToolCallsForContentMain.forEach(function (entryForCancel) {
@@ -607,8 +608,18 @@
             }
           : {};
         var runningEntryForContentMain = null;
-        if ((delegatedToolForContentMain === 'page_act' || delegatedToolForContentMain === 'page_spreadsheet') && typeof AbortController === 'function') {
-          runningEntryForContentMain = { chatId: messageForContentMain.chatId, runId: delegateCtxForContentMain.runId, controller: new AbortController() };
+        // A page_read with expand clicks the page's reply buttons for several seconds, so a stop
+        // reaches it too.
+        var stoppableForContentMain = delegatedToolForContentMain === 'page_act' || delegatedToolForContentMain === 'page_spreadsheet'
+          || (delegatedToolForContentMain === 'page_read' && delegatedArgsForContentMain.expand === true);
+        if (stoppableForContentMain && typeof AbortController === 'function') {
+          // The run id comes from the message: a page_read gets no run identity in its context,
+          // and an entry without one would never match the stop.
+          runningEntryForContentMain = {
+            chatId: messageForContentMain.chatId,
+            runId: messageForContentMain.runId != null ? messageForContentMain.runId : null,
+            controller: new AbortController()
+          };
           runningPageToolCallsForContentMain.push(runningEntryForContentMain);
           delegateCtxForContentMain.signal = runningEntryForContentMain.controller.signal;
         }

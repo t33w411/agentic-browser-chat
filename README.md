@@ -97,7 +97,7 @@ What you can do with it:
 - Right-click menu entries:
   - On a text selection: *Quick Question about selection*, *Add selection to chat*, *Save selection to clips*.
   - On an image: *Add image to chat*.
-- Content selector: a hover-highlight mode you can toggle on. Click any page element to add its content to the chat. Right-clicking the highlight opens a small menu to choose **Add simple HTML to chat** (cleaned, flattened representation) or **Add raw HTML to chat** (the literal markup). Esc turns the selector off; a second Esc, with focus in the panel, hides the panel.
+- Content selector: a hover-highlight mode you can toggle on. Click any page element to add its content to the chat. Right-clicking the highlight opens a small menu to choose **Add simple HTML to chat** (cleaned, flattened representation) or **Add raw HTML to chat** (the literal markup). When the element holds closed reply buttons ("4 replies", "Show more replies"), the menu also offers **Open closed replies (N), then add to chat**, which opens them inside that element, keeping it under the 200,000-character limit, and adds it as simple HTML. Esc turns the selector off; a second Esc, with focus in the panel, hides the panel.
 - Runs survive navigation: agent turns are hosted in an offscreen document, so an in-progress task keeps going across page reloads or navigations. The panel re-subscribes when it comes back.
 
 ### Attachments

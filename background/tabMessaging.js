@@ -76,6 +76,7 @@
     "agent/observeRegions.js",
     "agent/pageViewRules.js",
     "agent/pageMessageRules.js",
+    "agent/threadExpandRules.js",
     "agent/toolExec.js",
     "agent/contextBuilder.js",
     "agent/client.js",
