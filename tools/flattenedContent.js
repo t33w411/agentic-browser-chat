@@ -1494,7 +1494,9 @@
     });
   }
 
-  // Sync with: removeHiddenElementsForFetch in agent/toolExec.js
+  // Sync with: removeHiddenElementsForFetch in agent/toolExec.js. That copy keeps an aria-hidden
+  // element holding a sentence or more and shows React's streamed pieces, because a fetched page's
+  // scripts never ran; here they have, so aria-hidden and hidden mean what the user sees.
   function removeHiddenElementsForFlattenedContent(clonedRootForFlattenedContent) {
     if (!clonedRootForFlattenedContent || !clonedRootForFlattenedContent.querySelectorAll) {
       return;

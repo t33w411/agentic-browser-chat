@@ -1,0 +1,26 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Fetch tab fixture</title></head>
+<body>
+<div id="app"></div>
+<script>
+// A page its script fills in after it loads, as a single-page app does, so a fetch without scripts
+// sees an empty <div>. ?delay=ms waits that long before filling it, ?empty=1 never fills it, and
+// ?go=<url> sends the tab to another address, as a sign-in redirect would.
+const paramsForFixture = new URLSearchParams(location.search);
+if (paramsForFixture.get('go')) {
+  location.replace(paramsForFixture.get('go'));
+} else if (!paramsForFixture.get('empty')) {
+  setTimeout(function () {
+    const appForFixture = document.getElementById('app');
+    if (!appForFixture) return;
+    appForFixture.innerHTML = '<main><h1>Rendered by script</h1>'
+      + Array.from({ length: 8 }, function (_, i) {
+        return '<p>Paragraph ' + i + ' was written by the page script after the page loaded, so a fetch that runs no scripts never sees it.</p>';
+      }).join('')
+      + '</main>';
+  }, Number(paramsForFixture.get('delay') || 300));
+}
+</script>
+</body>
+</html>

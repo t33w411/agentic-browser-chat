@@ -1047,6 +1047,8 @@
     var agentNsForRun = getAgentNsForAgentRun();
     var costFromUsageForRun = typeof agentNsForRun.costFromUsage === 'function' ? agentNsForRun.costFromUsage : null;
     var clientForRun = agentNsForRun.client || {};
+    // OpenRouter's sticky routing key for this chat, sent with every request and recorded in the log.
+    var sessionIdForRun = 'abchat-' + chatId;
     var contextBuilderForRun = agentNsForRun.contextBuilder || {};
     var compactorForRun = agentNsForRun.compactor || null;
     var cdpClientForRun = agentNsForRun.cdpClient || null;
@@ -1659,9 +1661,14 @@
             parallel_tool_calls: toolDefsForRun.length > 0 ? researchModeForRun : undefined,
             research: researchModeForRun || undefined,
             reasoning: reasoningEffortForRun ? { effort: reasoningEffortForRun } : undefined,
-            provider: { sort: 'throughput' },
             tools: toolDefsForRun.map(function (t) { return t && t.function ? t.function.name : (t.type || t.name || ''); })
           };
+          // The routing the client sends for this model: a pinned provider (session_id) on Anthropic
+          // and Gemini, the throughput sort elsewhere. A fixed throughput sort here read as a
+          // provider switch when an Anthropic request missed the cache.
+          if (typeof clientForRun.routingFields === 'function') {
+            Object.assign(logApiParamsForRun, clientForRun.routingFields(model, sessionIdForRun));
+          }
         }
 
         // Keep tool-step chips visible for a minimum window before the next model call.
@@ -1693,7 +1700,7 @@
                 model: model,
                 apiKey: apiKey,
                 messages: apiMessages,
-                sessionId: 'abchat-' + chatId,
+                sessionId: sessionIdForRun,
                 systemCacheTtl: systemCacheTtlForRun,
                 tools: toolDefsForRun.length > 0 ? toolDefsForRun : undefined,
                 tool_choice: toolChoiceForIterForRun,

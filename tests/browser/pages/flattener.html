@@ -3,7 +3,9 @@
 // flattenedContent.js and toolExec.js only need these stubs to load. web_fetch's request to the
 // background is answered here with the case's own HTML, so both copies of the flattener (the page
 // one and the web_fetch one) can be checked against the same input. Fields in fetchFixtureExtra are
-// added to that reply, to stand in for a page the background cut at its size limit.
+// added to that reply, to stand in for a page the background cut at its size limit or one a redirect
+// moved. A request to read
+// the page in a background tab is answered with fetchTabReply when a case sets one.
 window.chrome = window.chrome || {};
 try {
   window.chrome.runtime = {
@@ -12,7 +14,7 @@ try {
     sendMessage(msg, cb) {
       const reply = msg && msg.action === 'agentWebFetch'
         ? Object.assign({ ok: true, isHtml: true, url: msg.url, title: 'Fixture', content: window.fetchFixtureHtml || '' }, window.fetchFixtureExtra || {})
-        : { ok: false, error: 'not stubbed' };
+        : (msg && msg.action === 'agentWebFetchViaTab' && window.fetchTabReply ? window.fetchTabReply : { ok: false, error: 'not stubbed' });
       setTimeout(() => { if (cb) cb(reply); }, 0);
     }
   };
@@ -84,7 +86,47 @@ const CASES = {
   // 4,000 paragraphs, all kept, flatten to well over 200,000 characters. The page has no API key
   // here, so web_fetch gets no summary and returns the page text itself.
   longProse: () => '<main><article>' + Array.from({ length: 4000 }, (_, i) => '<p>Paragraph ' + i + ' of a long reference page, kept whole because paragraphs always are.</p>').join(NL) + '</article></main>',
-  hugeRun: () => '<main><h2>Log</h2><div class="log">' + Array.from({ length: 100000 }, (_, i) => '<div class="row"><span>Row ' + i + '</span><span style="display:none">detail</span></div>').join('') + '</div><p>After the log.</p></main>'
+  hugeRun: () => '<main><h2>Log</h2><div class="log">' + Array.from({ length: 100000 }, (_, i) => '<div class="row"><span>Row ' + i + '</span><span style="display:none">detail</span></div>').join('') + '</div><p>After the log.</p></main>',
+  // React's streamed server render, as PayPal's developer docs send it: the article arrives late in
+  // <div hidden id="S:0"> with a $RC script to move it over its loading fallback. S:2 streamed inside
+  // S:0, S:3 is placed by $RS at a <template id="P:3">, S:4 has no instruction, and B:1 never got its
+  // piece. Only the fetched copy is checked: the page here never ran the scripts either.
+  reactStream: () => '<main><h1>Pay Later overview</h1>'
+    + '<!--$?--><template id="B:0"></template><div class="skeleton">Loading the article</div><!--/$-->'
+    + '<p>After the boundary.</p>'
+    + '<!--$?--><template id="B:1"></template><p>Loading the second part</p><!--/$--></main>'
+    + '<div hidden id="S:0"><article><h2>Eligibility</h2><p>You are eligible to integrate Pay Later products in the US if you meet all of the following requirements.</p>'
+    + '<!--$?--><template id="B:2"></template><span>Loading nested</span><!--/$--><template id="P:3"></template></article></div>'
+    + '<script>$RC=function(b,c){};$RC("B:0","S:0")</scr' + 'ipt>'
+    + '<div hidden id="S:2"><p>Nested piece that streamed after its parent.</p></div><script>$RC("B:2","S:2")</scr' + 'ipt>'
+    + '<div hidden id="S:3"><p>A segment placed by its placeholder.</p></div><script>$RS("S:3","P:3")</scr' + 'ipt>'
+    + '<div hidden id="S:4"><p>A piece no instruction moves is still shown.</p></div>'
+    + '<div hidden><p>An ordinary hidden paragraph stays out.</p></div>',
+  // Country tab panels a script shows, marked aria-hidden in the server's HTML as PayPal's are, beside
+  // an aria-hidden icon and a short visual copy of a price.
+  ariaHidden: () => '<main><h1>Pay Later overview</h1><div role="tablist"><span aria-hidden="true">★</span><a href="#us">US</a> <a href="#uk">UK</a></div>'
+    + '<div id="us" role="region" aria-hidden="true"><p>You are eligible to integrate Pay Later products in the US if you meet all of the following requirements.</p></div>'
+    + '<div id="uk" role="region" aria-hidden="true"><p>In the UK, Pay in 3 is offered on purchases from 30 to 2,000 pounds for eligible customers.</p></div>'
+    + '<p>Price <span aria-hidden="true">$19.99</span><span>nineteen dollars and ninety-nine cents</span></p></main>',
+  // A page its scripts build, like PayPal's Messaging Center: nothing to read without them.
+  thinShell: () => '<div id="app"></div><noscript>You need to enable JavaScript to run this app.</noscript><script src="/static/app.js"></scr' + 'ipt>',
+  // A docs page whose links are relative to its folder, fetched at /docs/guide and served from
+  // /docs/guide/ after a redirect, the way most servers add a folder's slash.
+  redirected: () => '<main><h1>Install guide</h1><p>Read the <a href="install.html">install steps</a> first, then the'
+    + ' <a href="../reference/">configuration reference</a> and the <a href="/changelog">changelog</a>. The steps take about ten minutes'
+    + ' on a fresh machine and need a sandbox client ID from the developer dashboard, which the install page explains in full.</p></main>',
+  // PayPal's Pay Later FAQ as its scripts leave it: each question in a button, each answer collapsed
+  // in <div hidden>, inside a site header, navigation and footer, with links to its own site as paths.
+  faqTab: () => '<header><a href="/us/home?locale.x=en_US">PayPal logo</a><a href="/signin">Log In</a></header>'
+    + '<main><h1>Pay Later Messaging Center</h1><nav><ul><li><a href="/ppcredit/messaging/customize?country.x=US&amp;locale.x=en_US">Customize Design</a></li><li><a href="#faqs">FAQs</a></li></ul></nav>'
+    + '<section><h3>Frequently asked questions</h3>'
+    + '<div><button aria-expanded="false">What is dynamic messaging?</button><div hidden><p>Dynamic messaging enables eligible merchants to display multiple Pay Later offers on their website through a single messaging integration.</p></div></div>'
+    + '<div><button aria-expanded="false">How do I know if I\'m eligible to promote Pay Later offers?</button><div hidden><p>You are eligible to promote Pay Later offers if you are a US-based merchant with a US-facing website, have a one-time payment integration and Pay Later options are available via PayPal Checkout.</p></div></div>'
+    + '</section></main>'
+    + '<footer><ul>' + ['Help', 'Contact', 'Fees', 'Security', 'Apps', 'Shop', 'Enterprise', 'Partners', 'Newsroom', 'Jobs', 'Developers', 'Accessibility', 'Cookies', 'Legal', 'Licenses']
+      .map((name) => '<li><a href="/us/' + name.toLowerCase() + '">' + name + '</a></li>').join('')
+    + '<li><a href="/us/legalhub/privacy-full">Privacy Statement</a></li><li><a href="mailto:help@example.test">Email us</a></li></ul>'
+    + '<p>Copyright 1999-2026 PayPal. All rights reserved. PayPal is located at 2211 N 1st St. San Jose, CA 95131.</p></footer>'
 };
 
 const count = (s, re) => (s.match(re) || []).length;
@@ -168,6 +210,32 @@ const CHECKS = {
     // earlier there than in the fetched copy; the note's count is checked, not a position.
     check('the sections cut to text open with a note that counts them, and the note of the list inside one is dropped with its markup',
       textOnly(s) > 0 && textOnly(s) === count(s, /<section>Day \d+ Event/g) && /text only, without their links, images or controls -->\s*<section>Day \d+ Event/.test(s) && !/shown as text only/.test(day50));
+  },
+  reactStream: (s, check, which) => {
+    if (which !== 'fetch') return;
+    const after = s.indexOf('After the boundary.');
+    check('the streamed article is shown', s.includes('You are eligible to integrate Pay Later products in the US'));
+    check('it takes its placeholder\'s place, ahead of what followed the boundary', after !== -1 && s.indexOf('Eligibility') !== -1 && s.indexOf('Eligibility') < after);
+    check('its loading fallback is gone', !s.includes('Loading the article'));
+    check('a piece that streamed inside another is placed too', s.includes('Nested piece that streamed after its parent.') && !s.includes('Loading nested') && s.indexOf('Nested piece') < after);
+    check('$RS puts a piece in place of its placeholder', s.includes('A segment placed by its placeholder.') && s.indexOf('A segment placed') < after);
+    check('a piece no instruction moves is still shown', s.includes('A piece no instruction moves is still shown.'));
+    check('a boundary whose piece never came keeps its fallback', s.includes('Loading the second part'));
+    check('an ordinary hidden element is still left out', !s.includes('An ordinary hidden paragraph'));
+  },
+  ariaHidden: (s, check, which) => {
+    if (which !== 'fetch') return;
+    check('a tab panel marked aria-hidden is kept', s.includes('You are eligible to integrate Pay Later products in the US'));
+    check('and so is the other country\'s', s.includes('Pay in 3 is offered on purchases'));
+    check('an aria-hidden icon is left out', !s.includes('★'));
+    check('a short aria-hidden copy of text is left out', !s.includes('$19.99') && s.includes('nineteen dollars'));
+  },
+  thinShell: () => {},
+  redirected: () => {},
+  faqTab: (s, check, which) => {
+    if (which !== 'page') return;
+    check('collapsed answers are kept, marked hidden', /<div hidden="">\s*<p>You are eligible to promote Pay Later offers/.test(s));
+    check('and the buttons holding the questions', s.includes('<button>How do I know if I\'m eligible to promote Pay Later offers?</button>'));
   }
 };
 
@@ -179,7 +247,7 @@ if (!kase) {
   else document.getElementById('root').innerHTML = html;
   window.fetchFixtureHtml = '<!doctype html><html><head><title>Fixture</title></head><body>' + html + '</body></html>';
   function load(src) { return new Promise((res, rej) => { const s = document.createElement('script'); s.src = base + src; s.onload = res; s.onerror = () => rej(new Error('could not load ' + src)); document.head.appendChild(s); }); }
-  load('tools/flattenedContent.js').then(() => load('agent/toolExec.js')).then(async () => {
+  load('tools/flattenedContent.js').then(() => load('agent/webFetchRules.js')).then(() => load('agent/toolExec.js')).then(async () => {
     const checks = [];
     const out = { case: kase };
     const run = (which, s) => CHECKS[kase](s, (name, ok) => checks.push({ name: which + ': ' + name, ok: !!ok }), which);
@@ -231,6 +299,58 @@ if (!kase) {
       const loggedUser = summaryLog && summaryLog.requestMessages && summaryLog.requestMessages[1] ? summaryLog.requestMessages[1].content : '';
       checks.push({ name: 'fetch: with a summary, the page is not cut and the result has no note', ok: !!summarized && summarized.ok && summarized.content.includes('Stub summary.') && !summarized.content.includes('[Note:') });
       checks.push({ name: 'fetch: the summarizer log keeps the first 5,000 characters of the page and the instruction after it', ok: loggedUser.length > 5000 && loggedUser.length < 6000 && /\[\.\.\. [\d,]+ more characters not kept in the log\]/.test(loggedUser) && loggedUser.endsWith('make decisions based on it.') });
+    }
+    if (kase === 'thinShell') {
+      // With no conversation the URL is nobody's, so no tab is asked for and the note says how to open it.
+      const thin = fetched || {};
+      checks.push({ name: 'fetch: a page its scripts build comes back as not read', ok: thin.ok === false && /gave only \d+ characters of text without its scripts run, so it was not read/.test(thin.error || '') });
+      checks.push({ name: 'fetch: with a way to open it on purpose, and the little text it had', ok: /create_tab/.test(thin.error || '') && /^\[EXTERNAL CONTENT/.test(thin.page_text || '') });
+    }
+    if (kase === 'redirected') {
+      // The worker now reports where a redirect ended, as it does here. The links were resolved
+      // against the URL asked for, so install.html pointed at /docs/install.html, which is not there.
+      // Against that code the 2nd and 4th checks fail; the 1st and 3rd are guards.
+      window.fetchFixtureExtra = { url: 'https://example.test/docs/guide/' };
+      const moved = await window.ABChatAgent.executeTool('web_fetch', { url: 'https://example.test/docs/guide' }, { apiKey: '' });
+      window.fetchFixtureExtra = null;
+      const movedText = moved && moved.ok ? String(moved.content || '') : '';
+      out.movedError = moved && moved.error;
+      checks.push({ name: 'redirect: the result names the page where it ended', ok: !!moved && moved.url === 'https://example.test/docs/guide/' });
+      checks.push({ name: 'redirect: links relative to its folder resolve from where it ended', ok: movedText.includes('href="https://example.test/docs/guide/install.html"') && movedText.includes('href="https://example.test/docs/reference/"') });
+      checks.push({ name: 'redirect: a link from the site root is the same either way', ok: movedText.includes('href="https://example.test/changelog"') });
+      checks.push({ name: 'redirect: the page header gives the URL it ended at', ok: movedText.includes('Page URL: https://example.test/docs/guide/\n') });
+    }
+    if (kase === 'faqTab') {
+      // The page copy above is what the worker sends back from a background tab. Fetched, the page is
+      // a shell, and its URL came from a web_search, so web_fetch reads it in the tab. That text was
+      // flattened a second time with the fetch rules, which drop every [hidden] element and every
+      // button, and PayPal's FAQ came back as 173 characters and "not read".
+      const faqUrl = 'https://example.test/ppcredit/faqs?country.x=US&locale.x=en_US';
+      const searchMessages = [
+        { role: 'user', content: 'How do I become eligible for Pay Later messaging?' },
+        { role: 'assistant', content: '', tool_calls: [{ id: 's1', type: 'function', function: { name: 'web_search', arguments: '{}' } }] },
+        { role: 'tool', tool_call_id: 's1', content: JSON.stringify({ ok: true, results: [{ title: 'Pay Later Messaging Center', url: faqUrl }] }) }
+      ];
+      window.fetchFixtureHtml = '<!doctype html><html><head><title>Pay Later Messaging Center</title></head><body><div id="app"></div></body></html>';
+      window.fetchTabReply = { ok: true, url: faqUrl, title: 'Pay Later Messaging Center', content: pageText, isHtml: true, fromTab: true, viaBackgroundTab: true };
+      const viaTab = await window.ABChatAgent.executeTool('web_fetch', { url: faqUrl }, { apiKey: '', messages: searchMessages });
+      const tabText = viaTab && viaTab.ok ? String(viaTab.content || '') : '';
+      out.tabChars = tabText.length;
+      out.tabError = viaTab && viaTab.error;
+      const absolute = (path) => 'href="' + new URL(path, location.href).href.replace(/&/g, '&amp;') + '"';
+      checks.push({ name: 'tab: the page read in a background tab counts as read', ok: !!viaTab && viaTab.ok === true && viaTab.via === 'background_tab' });
+      checks.push({ name: 'tab: its collapsed answer reaches the model', ok: tabText.includes('You are eligible to promote Pay Later offers if you are a US-based merchant') });
+      checks.push({ name: 'tab: and the question in its button', ok: tabText.includes('How do I know if I\'m eligible to promote Pay Later offers?') });
+      checks.push({ name: 'tab: links to the page\'s own site are made absolute', ok: tabText.includes(absolute('/ppcredit/messaging/customize?country.x=US&locale.x=en_US')) && tabText.includes(absolute('/us/legalhub/privacy-full')) });
+      checks.push({ name: 'tab: an anchor and a mailto link stay as written', ok: tabText.includes('href="#faqs"') && tabText.includes('href="mailto:help@example.test"') });
+      checks.push({ name: 'tab: the page header appears once', ok: tabText.split('Note: The following content').length === 2 && tabText.split('\nPage URL: ').length === 2 });
+      // The same tab text with its content gone, as a page behind a sign-in draws only its frame: the
+      // header, navigation and footer are not counted, so the page is still not read.
+      const frameOnly = pageText.replace(/<main>[\s\S]*<\/main>/, '<main></main>');
+      window.fetchTabReply = Object.assign({}, window.fetchTabReply, { content: frameOnly });
+      const frame = await window.ABChatAgent.executeTool('web_fetch', { url: faqUrl }, { apiKey: '', messages: searchMessages });
+      checks.push({ name: 'tab: a tab that drew only the site\'s frame is still not read', ok: !!frame && frame.ok === false && /even loaded in a background tab/.test(frame.error || '') });
+      window.fetchTabReply = null;
     }
     if (kase === 'hugeRun') {
       checks.push({ name: 'page: only the copied part of a long run is checked for hidden styles', ok: hiddenMarks < 50000 });

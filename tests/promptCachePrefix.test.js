@@ -107,7 +107,8 @@ function runOnceForTest(store, respond, startParams) {
     streamCompletion: async function (params) {
       requests.push(copyForTest(params.messages));
       return respond(requests.length - 1);
-    }
+    },
+    routingFields: realClientForTest.routingFields
   };
   return new Promise(function (resolve) {
     runtimeStubForTest.handler = function (messageForRun) {
@@ -278,4 +279,35 @@ test('the database keeps the tab id a later request builds the note from, and no
   assert.strictEqual(messages[plainId].sentFromTabId, 790);
   const junk = await realRepoForTest.createMessage(1, { role: 'user', content: 'junk', sentFromTabId: 1.5 });
   assert.strictEqual(messages[junk.id].sentFromTabId, 0);
+});
+
+// The API log records how the client routed the request. It used to record the throughput sort for
+// every model, so an Anthropic request that missed the cache read as one OpenRouter had moved to
+// another provider, when the client had pinned the provider with session_id. Against that code the
+// three Anthropic checks fail; the two OpenAI checks are guards and pass on both.
+test('the API log records the routing the client sends for the model', async function () {
+  const contentNsForTest = globalThis.ABChatContent = globalThis.ABChatContent || {};
+  const previousLoggerForTest = contentNsForTest.apiLogger;
+  const loggedForTest = [];
+  contentNsForTest.apiLogger = { writeLog: function (record) { loggedForTest.push(copyForTest(record)); return Promise.resolve(); } };
+  try {
+    for (const modelForTest of ['anthropic/claude-haiku-5.5', 'openai/gpt-6-luna']) {
+      const store = createStoreForTest();
+      store.addUserMessage({ content: 'hello', md: 'hello' });
+      await runOnceForTest(store, function () {
+        return { message: { role: 'assistant', content: 'Hi.' }, usage: null };
+      }, { model: modelForTest, targetTabId: 812, initiatorTabId: 812 });
+    }
+  } finally {
+    contentNsForTest.apiLogger = previousLoggerForTest;
+  }
+  const chatLogsForTest = loggedForTest.filter(function (r) { return r.requestType === 'chat'; });
+  assert.strictEqual(chatLogsForTest.length, 2);
+  const anthropicParams = chatLogsForTest[0].apiParams;
+  const openaiParams = chatLogsForTest[1].apiParams;
+  assert.strictEqual(anthropicParams.session_id, 'abchat-1');
+  assert.deepStrictEqual(anthropicParams.cache_control, { type: 'ephemeral' });
+  assert.strictEqual(anthropicParams.provider, undefined);
+  assert.deepStrictEqual(openaiParams.provider, { sort: 'throughput' });
+  assert.strictEqual(openaiParams.session_id, undefined);
 });

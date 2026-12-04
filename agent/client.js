@@ -69,6 +69,26 @@
     return markedForMark;
   }
 
+  // The fields that route a request on OpenRouter, from the model alone. Anthropic and Gemini only
+  // cache when cache_control is sent, and that cache lives on the specific provider endpoint that
+  // wrote it. Route these stickily so the cache survives across turns: send a stable session_id
+  // (OpenRouter uses it directly as the sticky key and pins one provider from the first request)
+  // and drop the throughput sort, which re-ranks providers per request and would scatter the cache.
+  // Other providers (OpenAI, DeepSeek) cache automatically and keep throughput-based routing. The
+  // agent loop's API log records these same fields, so the log shows what was sent: it used to
+  // record the throughput sort for every model, which read as a provider switch on Anthropic.
+  function routingFieldsForClient(modelForRouting, sessionIdForRouting) {
+    var modelIdForRouting = String(modelForRouting || "").toLowerCase();
+    if (modelIdForRouting.indexOf("anthropic/") !== 0 && modelIdForRouting.indexOf("google/") !== 0) {
+      return { provider: { sort: "throughput" } };
+    }
+    var stickyForRouting = { cache_control: { type: "ephemeral" } };
+    if (typeof sessionIdForRouting === "string" && sessionIdForRouting) {
+      stickyForRouting.session_id = sessionIdForRouting.slice(0, 256);
+    }
+    return stickyForRouting;
+  }
+
   async function streamCompletionForClient(paramsForClient) {
     const {
       model,
@@ -88,16 +108,7 @@
     if (!model) throw new Error("No model specified.");
     if (!Array.isArray(messages) || messages.length === 0) throw new Error("No messages.");
 
-    // Anthropic and Gemini only cache when cache_control is sent, and that cache lives on the
-    // specific provider endpoint that wrote it. Route these stickily so the cache survives across
-    // turns: send a stable session_id (OpenRouter uses it directly as the sticky key and pins one
-    // provider from the first request) and drop the throughput sort, which re-ranks providers per
-    // request and would scatter the cache. Other providers (OpenAI, DeepSeek) cache automatically
-    // and keep throughput-based routing.
     const modelIdForClient = String(model).toLowerCase();
-    const useStickyCacheRoutingForClient =
-      modelIdForClient.indexOf("anthropic/") === 0 ||
-      modelIdForClient.indexOf("google/") === 0;
 
     // The top-level cache_control below caches the request up to its last message, so a new chat
     // read nothing another chat had written unless its whole first request matched: two chats 47 s
@@ -121,14 +132,7 @@
       stream: true
     };
 
-    if (useStickyCacheRoutingForClient) {
-      bodyForClient.cache_control = { type: "ephemeral" };
-      if (typeof sessionId === "string" && sessionId) {
-        bodyForClient.session_id = sessionId.slice(0, 256);
-      }
-    } else {
-      bodyForClient.provider = { sort: "throughput" };
-    }
+    Object.assign(bodyForClient, routingFieldsForClient(model, sessionId));
 
     // A level from the model's own list in OpenRouter's model list, chosen per chat in the composer.
     // Nothing is sent for the model's default. The pattern only keeps junk out of the request.
@@ -555,6 +559,7 @@
   nsForClient.costFromUsage = costFromUsageForClient;
   nsForClient.client = {
     streamCompletion: streamCompletionForClient,
+    routingFields: routingFieldsForClient,
     fetchRawModels: fetchRawModelsForClient,
     fetchRawTtsModels: fetchRawTtsModelsForClient,
     fetchGenerationCost: fetchGenerationCostForClient,

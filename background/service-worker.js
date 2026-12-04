@@ -3300,12 +3300,14 @@ async function handleAgentWebFetchForServiceWorker(msgForFetch, sendResponseForF
       if (matchingTabForFetch && typeof matchingTabForFetch.id === 'number') {
         var tabContentResultForFetch = await getTabPageContentForServiceWorker(matchingTabForFetch.id);
         if (tabContentResultForFetch && tabContentResultForFetch.ok) {
+          // fromTab: the content is the live page's flattened text, not the page's HTML.
           sendResponseForFetch({
             ok: true,
             url: urlForFetch,
             title: typeof matchingTabForFetch.title === 'string' ? matchingTabForFetch.title : '',
             content: tabContentResultForFetch.content,
-            isHtml: true
+            isHtml: true,
+            fromTab: true
           });
         } else {
           sendResponseForFetch({
@@ -3359,7 +3361,8 @@ async function handleAgentWebFetchForServiceWorker(msgForFetch, sendResponseForF
     }
 
     if (!responseForFetch.ok) {
-      sendResponseForFetch({ ok: false, error: 'HTTP error: ' + responseForFetch.status + ' ' + responseForFetch.statusText });
+      // The status lets the tool load a page a browser may get past (401, 403, 429, 503) in a tab.
+      sendResponseForFetch({ ok: false, status: responseForFetch.status, error: 'HTTP error: ' + responseForFetch.status + ' ' + responseForFetch.statusText });
       return;
     }
     if (requestRecordForFetch && requestRecordForFetch.signal.aborted) {
@@ -3548,10 +3551,12 @@ async function handleAgentWebFetchForServiceWorker(msgForFetch, sendResponseForF
     var isHtmlForFetch = contentTypeForFetch.includes('text/html') || rawTextForFetch.trimStart().startsWith('<');
 
     // mimeType lets the tool tell a JSON answer, which it returns raw when no prompt was given,
-    // from a text page, which it summarizes.
+    // from a text page, which it summarizes. The url is where a redirect on the same host ended:
+    // the page's relative links resolve against it, and the run matches the page to its search hit
+    // by both it and the URL asked for.
     var successResponseForFetch = {
       ok: true,
-      url: urlForFetch,
+      url: finalUrlForFetch || urlForFetch,
       title: titleForFetch,
       content: rawTextForFetch,
       isHtml: isHtmlForFetch,
@@ -3576,6 +3581,309 @@ async function handleAgentWebFetchForServiceWorker(msgForFetch, sendResponseForF
   } catch (errForFetch) {
     sendResponseForFetch({ ok: false, error: (errForFetch && errForFetch.message) || 'Unexpected fetch error' });
   }
+}
+
+// ---- web_fetch's background tab ----
+// web_fetch loads a page here, once, when fetching it gave almost no text (a page its scripts build)
+// or a 401, 403, 429 or 503 that a real browser may get past. agent/webFetchRules.js decides when, and
+// allows it only for a URL the user gave or a web_search returned. The tab opens in the background
+// next to the run's tab, muted, is read once its text stops growing, and is closed before the reply
+// goes out, on a stop and on an error too. Only the offscreen loop may ask: a page's content script
+// could otherwise have pages opened in the user's signed-in browser.
+//
+// At most two such tabs are open at once, and a third request waits its turn within the time limit.
+// Each open tab's id is kept in chrome.storage.session until it is closed, and the worker closes any
+// left there when it starts, in case the worker stopped while one was open.
+const FETCH_TAB_MAX_OPEN_FOR_SERVICE_WORKER = 2;
+// Waiting for a turn, loading, settling and reading together. The tool asks for a tab only within
+// 35 seconds of its start and the round of tools has 90, so the summarizer still has time after.
+const FETCH_TAB_TOTAL_MS_FOR_SERVICE_WORKER = 25000;
+// Held back from waiting for a turn and for the load, so settling and reading still fit.
+const FETCH_TAB_READ_RESERVE_MS_FOR_SERVICE_WORKER = 4000;
+const FETCH_TAB_SETTLE_MAX_MS_FOR_SERVICE_WORKER = 6000;
+const FETCH_TAB_SETTLE_POLL_MS_FOR_SERVICE_WORKER = 400;
+const FETCH_TABS_SESSION_KEY_FOR_SERVICE_WORKER = 'abchatWebFetchTabs';
+let openFetchTabCountForServiceWorker = 0;
+const fetchTabWaitersForServiceWorker = [];
+let fetchTabsStoreQueueForServiceWorker = Promise.resolve();
+
+// Resolves true with a turn to open a tab, or false when the wait ran out or was stopped.
+function acquireFetchTabSlotForServiceWorker(signalForSlot, msForSlot) {
+  if (openFetchTabCountForServiceWorker < FETCH_TAB_MAX_OPEN_FOR_SERVICE_WORKER) {
+    openFetchTabCountForServiceWorker += 1;
+    return Promise.resolve(true);
+  }
+  return new Promise(function (resolveForSlot) {
+    var waiterForSlot = { done: false, grant: null };
+    var timerForSlot = null;
+    var onAbortForSlot = function () { finishForSlot(false); };
+    var finishForSlot = function (grantedForSlot) {
+      if (waiterForSlot.done) return;
+      waiterForSlot.done = true;
+      clearTimeout(timerForSlot);
+      if (signalForSlot) signalForSlot.removeEventListener('abort', onAbortForSlot);
+      var atForSlot = fetchTabWaitersForServiceWorker.indexOf(waiterForSlot);
+      if (atForSlot !== -1) fetchTabWaitersForServiceWorker.splice(atForSlot, 1);
+      resolveForSlot(grantedForSlot);
+    };
+    // The releasing request hands its turn over, so the count does not change.
+    waiterForSlot.grant = function () { finishForSlot(true); };
+    if (signalForSlot) {
+      if (signalForSlot.aborted) { resolveForSlot(false); return; }
+      signalForSlot.addEventListener('abort', onAbortForSlot, { once: true });
+    }
+    timerForSlot = setTimeout(function () { finishForSlot(false); }, Math.max(0, msForSlot));
+    fetchTabWaitersForServiceWorker.push(waiterForSlot);
+  });
+}
+
+function releaseFetchTabSlotForServiceWorker() {
+  var nextForRelease = fetchTabWaitersForServiceWorker.shift();
+  if (nextForRelease) {
+    nextForRelease.grant();
+    return;
+  }
+  openFetchTabCountForServiceWorker = Math.max(0, openFetchTabCountForServiceWorker - 1);
+}
+
+// One read-modify-write of the stored tab ids at a time, so the start-up sweep and a new tab never
+// overwrite each other. A failed read changes nothing and closes nothing.
+function updateFetchTabsStoreForServiceWorker(changeForStore) {
+  fetchTabsStoreQueueForServiceWorker = fetchTabsStoreQueueForServiceWorker.then(function () {
+    return new Promise(function (resolveForStore) {
+      try {
+        chrome.storage.session.get(FETCH_TABS_SESSION_KEY_FOR_SERVICE_WORKER, function (storedForStore) {
+          if (chrome.runtime.lastError) { resolveForStore(); return; }
+          var listForStore = storedForStore && Array.isArray(storedForStore[FETCH_TABS_SESSION_KEY_FOR_SERVICE_WORKER])
+            ? storedForStore[FETCH_TABS_SESSION_KEY_FOR_SERVICE_WORKER].filter(function (idForStore) { return typeof idForStore === 'number'; })
+            : [];
+          var payloadForStore = {};
+          payloadForStore[FETCH_TABS_SESSION_KEY_FOR_SERVICE_WORKER] = changeForStore(listForStore);
+          chrome.storage.session.set(payloadForStore, function () { void chrome.runtime.lastError; resolveForStore(); });
+        });
+      } catch (errForStore) {
+        resolveForStore();
+      }
+    });
+  });
+  return fetchTabsStoreQueueForServiceWorker;
+}
+
+function closeLeftoverFetchTabsForServiceWorker() {
+  return updateFetchTabsStoreForServiceWorker(function (idsForSweep) {
+    idsForSweep.forEach(function (idForSweep) {
+      try { chrome.tabs.remove(idForSweep, function () { void chrome.runtime.lastError; }); } catch (errForSweep) {}
+    });
+    return [];
+  });
+}
+
+function closeFetchTabForServiceWorker(tabIdForClose) {
+  return new Promise(function (resolveForClose) {
+    try {
+      chrome.tabs.remove(tabIdForClose, function () { void chrome.runtime.lastError; resolveForClose(); });
+    } catch (errForClose) {
+      resolveForClose();
+    }
+  }).then(function () {
+    return updateFetchTabsStoreForServiceWorker(function (idsForClose) {
+      return idsForClose.filter(function (idForClose) { return idForClose !== tabIdForClose; });
+    });
+  });
+}
+
+function createTabForFetchForServiceWorker(optionsForCreate) {
+  return new Promise(function (resolveForCreate) {
+    try {
+      chrome.tabs.create(optionsForCreate, function (tabForCreate) {
+        var errForCreate = chrome.runtime.lastError;
+        resolveForCreate(errForCreate || !tabForCreate || typeof tabForCreate.id !== 'number'
+          ? { error: (errForCreate && errForCreate.message) || 'unknown error' }
+          : { tab: tabForCreate });
+      });
+    } catch (errForCreate) {
+      resolveForCreate({ error: (errForCreate && errForCreate.message) || 'unknown error' });
+    }
+  });
+}
+
+// Opens the page in a muted background tab next to the run's tab, and records the tab's id at once.
+async function openFetchTabForServiceWorker(urlForOpen, nearTabIdForOpen) {
+  var optionsForOpen = { url: urlForOpen, active: false };
+  var nearTabForOpen = typeof nearTabIdForOpen === 'number' ? await getTabByIdForServiceWorker(nearTabIdForOpen) : null;
+  if (nearTabForOpen && typeof nearTabForOpen.windowId === 'number' && typeof nearTabForOpen.index === 'number') {
+    optionsForOpen.windowId = nearTabForOpen.windowId;
+    optionsForOpen.index = nearTabForOpen.index + 1;
+  }
+  var openedForOpen = await createTabForFetchForServiceWorker(optionsForOpen);
+  if (!openedForOpen.tab && optionsForOpen.windowId !== undefined) {
+    // A popup or app window takes no new tabs, so the page opens in the last normal window instead.
+    openedForOpen = await createTabForFetchForServiceWorker({ url: urlForOpen, active: false });
+  }
+  if (openedForOpen.tab) {
+    var idForOpen = openedForOpen.tab.id;
+    await updateFetchTabsStoreForServiceWorker(function (idsForOpen) {
+      return idsForOpen.indexOf(idForOpen) === -1 ? idsForOpen.concat([idForOpen]) : idsForOpen;
+    });
+    try { chrome.tabs.update(idForOpen, { muted: true }, function () { void chrome.runtime.lastError; }); } catch (errForMute) {}
+  }
+  return openedForOpen;
+}
+
+// Resolves 'complete', 'timeout', 'gone' (the tab was closed) or 'aborted'.
+function waitForFetchTabLoadForServiceWorker(tabIdForLoad, msForLoad, signalForLoad) {
+  return new Promise(function (resolveForLoad) {
+    var doneForLoad = false;
+    var timerForLoad = null;
+    var onUpdatedForLoad = function (idForUpdated, changeForUpdated) {
+      if (idForUpdated === tabIdForLoad && changeForUpdated && changeForUpdated.status === 'complete') finishForLoad('complete');
+    };
+    var onRemovedForLoad = function (idForRemoved) {
+      if (idForRemoved === tabIdForLoad) finishForLoad('gone');
+    };
+    var onAbortForLoad = function () { finishForLoad('aborted'); };
+    var finishForLoad = function (outcomeForLoad) {
+      if (doneForLoad) return;
+      doneForLoad = true;
+      clearTimeout(timerForLoad);
+      chrome.tabs.onUpdated.removeListener(onUpdatedForLoad);
+      chrome.tabs.onRemoved.removeListener(onRemovedForLoad);
+      if (signalForLoad) signalForLoad.removeEventListener('abort', onAbortForLoad);
+      resolveForLoad(outcomeForLoad);
+    };
+    chrome.tabs.onUpdated.addListener(onUpdatedForLoad);
+    chrome.tabs.onRemoved.addListener(onRemovedForLoad);
+    if (signalForLoad) {
+      if (signalForLoad.aborted) { finishForLoad('aborted'); return; }
+      signalForLoad.addEventListener('abort', onAbortForLoad, { once: true });
+    }
+    timerForLoad = setTimeout(function () { finishForLoad('timeout'); }, Math.max(0, msForLoad));
+    // The load may have finished before the listener was added.
+    chrome.tabs.get(tabIdForLoad, function (tabForLoad) {
+      if (chrome.runtime.lastError || !tabForLoad) { void chrome.runtime.lastError; finishForLoad('gone'); return; }
+      if (tabForLoad.status === 'complete' && !tabForLoad.pendingUrl) finishForLoad('complete');
+    });
+  });
+}
+
+// The length of the page's visible text, or -1 when it cannot be read.
+function textLengthInFetchTabForServiceWorker(tabIdForLength) {
+  return new Promise(function (resolveForLength) {
+    try {
+      chrome.scripting.executeScript({
+        target: { tabId: tabIdForLength },
+        func: function () { return document.body ? String(document.body.innerText || '').length : 0; }
+      }, function (resultsForLength) {
+        if (chrome.runtime.lastError || !Array.isArray(resultsForLength) || !resultsForLength[0]) {
+          void chrome.runtime.lastError;
+          resolveForLength(-1);
+          return;
+        }
+        resolveForLength(Number(resultsForLength[0].result) || 0);
+      });
+    } catch (errForLength) {
+      resolveForLength(-1);
+    }
+  });
+}
+
+// A page's scripts often fill it in after the load event. Waits until the text has stopped growing
+// for two reads and is at least enoughChars long. A page still under that keeps being read to the
+// limit, since its data may not have arrived yet.
+async function waitForFetchTabTextForServiceWorker(tabIdForSettle, msForSettle, enoughCharsForSettle, signalForSettle) {
+  var deadlineForSettle = Date.now() + Math.max(0, msForSettle);
+  var lastLengthForSettle = -2;
+  var sameReadsForSettle = 0;
+  while (Date.now() < deadlineForSettle) {
+    if (signalForSettle && signalForSettle.aborted) return;
+    var lengthForSettle = await textLengthInFetchTabForServiceWorker(tabIdForSettle);
+    sameReadsForSettle = lengthForSettle === lastLengthForSettle ? sameReadsForSettle + 1 : 0;
+    lastLengthForSettle = lengthForSettle;
+    if (sameReadsForSettle >= 2 && lengthForSettle >= enoughCharsForSettle) return;
+    await delayForServiceWorker(Math.min(FETCH_TAB_SETTLE_POLL_MS_FOR_SERVICE_WORKER, Math.max(0, deadlineForSettle - Date.now())), signalForSettle);
+  }
+}
+
+// A host with or without "www." is the same site; anything else is a different one.
+function siteHostForFetchTabForServiceWorker(urlForHost) {
+  try { return new URL(urlForHost).hostname.toLowerCase().replace(/^www\./, ''); } catch (errForHost) { return ''; }
+}
+
+async function handleAgentWebFetchViaTabForServiceWorker(msgForTab, sendResponseForTab) {
+  var urlForTab = typeof msgForTab.url === 'string' ? msgForTab.url.trim() : '';
+  if (!/^https?:\/\/\S+$/i.test(urlForTab)) {
+    sendResponseForTab({ ok: false, error: 'Invalid URL: must begin with http:// or https://' });
+    return;
+  }
+  var enoughCharsForTab = Number(msgForTab.enoughTextChars) > 0 ? Number(msgForTab.enoughTextChars) : 200;
+  var recordForTab = registerCancellableAgentToolRequestForServiceWorker(msgForTab.agentToolRequestId);
+  sendResponseForTab = wrapCancellableSendResponseForServiceWorker(sendResponseForTab, recordForTab);
+  var signalForTab = recordForTab ? recordForTab.signal : null;
+  var isStoppedForTab = function () { return Boolean(signalForTab && signalForTab.aborted); };
+  var deadlineForTab = Date.now() + FETCH_TAB_TOTAL_MS_FOR_SERVICE_WORKER;
+  var msLeftForTab = function (reserveForLeft) { return deadlineForTab - Date.now() - (reserveForLeft || 0); };
+
+  var hasTurnForTab = await acquireFetchTabSlotForServiceWorker(signalForTab, msLeftForTab(FETCH_TAB_READ_RESERVE_MS_FOR_SERVICE_WORKER));
+  if (!hasTurnForTab) {
+    sendResponseForTab(isStoppedForTab()
+      ? { ok: false, cancelled: true, error: 'Cancelled' }
+      : { ok: false, error: 'Two other pages were being loaded in background tabs, and neither finished in time.' });
+    return;
+  }
+  var replyForTab = null;
+  var tabIdForTab = null;
+  try {
+    if (isStoppedForTab()) {
+      replyForTab = { ok: false, cancelled: true, error: 'Cancelled' };
+    } else {
+      var openedForTab = await openFetchTabForServiceWorker(urlForTab, msgForTab.nearTabId);
+      if (openedForTab.tab) tabIdForTab = openedForTab.tab.id;
+      replyForTab = tabIdForTab === null
+        ? { ok: false, error: 'Could not open a background tab: ' + openedForTab.error }
+        : await readFetchTabForServiceWorker(tabIdForTab, urlForTab, enoughCharsForTab, signalForTab, msLeftForTab);
+    }
+  } catch (errForTab) {
+    replyForTab = { ok: false, error: 'Loading the page in a background tab failed: ' + ((errForTab && errForTab.message) || String(errForTab)) };
+  } finally {
+    // Closed before the reply goes out, so the tool never hands back while the tab is still open.
+    if (tabIdForTab !== null) await closeFetchTabForServiceWorker(tabIdForTab);
+    releaseFetchTabSlotForServiceWorker();
+  }
+  if (isStoppedForTab()) replyForTab = { ok: false, cancelled: true, error: 'Cancelled' };
+  if (replyForTab && replyForTab.ok) await setWebFetchCacheEntryForServiceWorker(urlForTab, replyForTab);
+  sendResponseForTab(replyForTab);
+}
+
+async function readFetchTabForServiceWorker(tabIdForRead, urlForRead, enoughCharsForRead, signalForRead, msLeftForRead) {
+  var cancelledForRead = { ok: false, cancelled: true, error: 'Cancelled' };
+  var loadedForRead = await waitForFetchTabLoadForServiceWorker(tabIdForRead, msLeftForRead(FETCH_TAB_READ_RESERVE_MS_FOR_SERVICE_WORKER), signalForRead);
+  if (loadedForRead === 'aborted' || (signalForRead && signalForRead.aborted)) return cancelledForRead;
+  if (loadedForRead === 'gone') return { ok: false, error: 'The background tab was closed before the page loaded.' };
+  // A page still loading at the limit is read as far as it got.
+  var tabNowForRead = await getTabByIdForServiceWorker(tabIdForRead);
+  var landedUrlForRead = tabNowForRead ? String(tabNowForRead.url || tabNowForRead.pendingUrl || '') : '';
+  if (/^https?:/i.test(landedUrlForRead) && siteHostForFetchTabForServiceWorker(landedUrlForRead) !== siteHostForFetchTabForServiceWorker(urlForRead)) {
+    return { ok: false, error: 'In the tab the page went to ' + siteHostForFetchTabForServiceWorker(landedUrlForRead) + ' instead, often a sign-in page, so it was not read.' };
+  }
+  await waitForFetchTabTextForServiceWorker(tabIdForRead, Math.min(FETCH_TAB_SETTLE_MAX_MS_FOR_SERVICE_WORKER, msLeftForRead(2000)), enoughCharsForRead, signalForRead);
+  if (signalForRead && signalForRead.aborted) return cancelledForRead;
+  var contentForRead = await getTabPageContentForServiceWorker(tabIdForRead);
+  if (signalForRead && signalForRead.aborted) return cancelledForRead;
+  if (!contentForRead || !contentForRead.ok) {
+    return { ok: false, error: 'The page loaded in a background tab but could not be read' + (contentForRead && contentForRead.error ? ': ' + contentForRead.error : '.') };
+  }
+  var tabAfterForRead = await getTabByIdForServiceWorker(tabIdForRead);
+  // Where the tab ended up on the same site, after any redirect, as a network fetch reports it.
+  var endedAtForRead = tabAfterForRead ? String(tabAfterForRead.url || '') : '';
+  return {
+    ok: true,
+    url: /^https?:\/\//i.test(endedAtForRead) ? endedAtForRead : urlForRead,
+    title: tabAfterForRead ? String(tabAfterForRead.title || '') : '',
+    content: String(contentForRead.content || ''),
+    isHtml: true,
+    fromTab: true,
+    viaBackgroundTab: true
+  };
 }
 
 // --- Offscreen document (shared host: audio playback + agent run loop) ---
@@ -4348,6 +4656,8 @@ chrome.runtime.onStartup.addListener(async () => {
 // Run a one-time automatic recovery when this service-worker session boots, so stale
 // highlights are cleared right after extension reload even before popup is opened.
 runStartupRecoveryOncePerSessionForServiceWorker();
+// A worker that stopped while web_fetch had a page open in a background tab left it open.
+closeLeftoverFetchTabsForServiceWorker();
 ensureReminderAlarmForServiceWorker();
 initActiveTabTrackingForServiceWorker();
 
@@ -5209,6 +5519,16 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
 
   if (messageForServiceWorker.action === (actionsForServiceWorker.agentWebFetch || "agentWebFetch")) {
     handleAgentWebFetchForServiceWorker(messageForServiceWorker, sendResponseForServiceWorker);
+    return true;
+  }
+
+  if (messageForServiceWorker.action === "agentWebFetchViaTab") {
+    // Only the offscreen agent loop opens these tabs; a page's content script never may.
+    if (senderForServiceWorker && senderForServiceWorker.tab) {
+      sendResponseForServiceWorker({ ok: false, error: "Only the agent loop can load a page in a background tab." });
+      return false;
+    }
+    handleAgentWebFetchViaTabForServiceWorker(messageForServiceWorker, sendResponseForServiceWorker);
     return true;
   }
 

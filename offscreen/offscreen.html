@@ -59,6 +59,9 @@
   <script src="../agent/docxPdfRules.js"></script>
   <script src="../agent/docxToPdf.js"></script>
   <script src="../agent/cdpClient.js"></script>
+  <!-- web_fetch's thin-page and background-tab rules. Read by toolExec.js at call time; without it
+       web_fetch never loads a page in a tab and reports an empty page as read, with no error. -->
+  <script src="../agent/webFetchRules.js"></script>
   <script src="../agent/toolExec.js"></script>
   <script src="../agent/contextBuilder.js"></script>
   <script src="../agent/client.js"></script>
