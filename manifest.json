@@ -55,6 +55,19 @@
         "<all_urls>"
       ],
       "js": [
+        "shared/panelShortcutRules.js",
+        "content/panelShortcut.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_about_blank": true,
+      "match_origin_as_fallback": true
+    },
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
         "content/preInit.js",
         "content/staleCopyRelease.js",
         "shared/messages.js",

@@ -53,8 +53,21 @@
       // whatever was on the page. Sent to the agent loop as agentRunStart's keepScreenshots, and
       // read again by the store at each write.
       keepDebugScreenshots: false,
-      ttsEngine: "browser"
+      ttsEngine: "browser",
+      // The keyboard shortcut that opens and closes the panel, one value per platform.
+      panelShortcut: mergePanelShortcutForStorage(null, null)
     };
+  }
+
+  // shared/panelShortcutRules.js decides what a shortcut value may be, and every script list that
+  // loads this file loads that one first. Without it a merge keeps what was stored, so a save from
+  // such a context cannot wipe the user's shortcut.
+  function mergePanelShortcutForStorage(baseValueForMerge, patchValueForMerge) {
+    const rulesForMerge = globalScopeForStorage.ABChatPanelShortcutRules;
+    if (!rulesForMerge) {
+      return baseValueForMerge && typeof baseValueForMerge === "object" ? baseValueForMerge : {};
+    }
+    return rulesForMerge.mergeStored(baseValueForMerge, patchValueForMerge);
   }
 
   function getSyncStoreForStorage() {
@@ -235,7 +248,11 @@
         safePatchSettingsForStorage.ttsEngine === "browser" ||
         safePatchSettingsForStorage.ttsEngine === "openrouter"
           ? safePatchSettingsForStorage.ttsEngine
-          : safeBaseSettingsForStorage.ttsEngine
+          : safeBaseSettingsForStorage.ttsEngine,
+      panelShortcut: mergePanelShortcutForStorage(
+        safeBaseSettingsForStorage.panelShortcut,
+        safePatchSettingsForStorage.panelShortcut
+      )
     };
   }
 

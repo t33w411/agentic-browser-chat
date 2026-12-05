@@ -1,0 +1,33 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Panel shortcut fixture</title>
+<style>
+  body { font-family: -apple-system, sans-serif; margin: 0; padding: 16px; }
+  iframe { display: block; width: 560px; height: 120px; border: 1px solid #cbd5e1; margin: 12px 0; }
+  input { width: 300px; padding: 6px; }
+</style>
+</head>
+<body>
+<h1>Panel shortcut fixture</h1>
+<input id="top-input" type="text" placeholder="Top input">
+<iframe id="cross" title="Cross-origin frame"></iframe>
+<iframe id="blank" title="Typing frame"></iframe>
+<script>
+  // Counts the keydowns with a modifier and J or K that reach the page's own capture listener on
+  // window, which a page adds after the extension's document_start listener.
+  window.__pageSawShortcutKeys = 0;
+  window.addEventListener('keydown', function (e) {
+    if ((e.code === 'KeyJ' || e.code === 'KeyK') && (e.metaKey || e.altKey || e.ctrlKey)) window.__pageSawShortcutKeys++;
+  }, true);
+  // The same server under its other name, so the frame is cross-origin to this page.
+  document.getElementById('cross').src = 'http://localhost:' + location.port + '/shortcut-frame.html';
+  // Like Google Docs' typing surface: an about:blank frame the page writes an editable body into.
+  var blankDoc = document.getElementById('blank').contentDocument;
+  blankDoc.open();
+  blankDoc.write('<!doctype html><body id="blank-body" contenteditable="true" style="font: 14px sans-serif">Type here</body>');
+  blankDoc.close();
+</script>
+</body>
+</html>

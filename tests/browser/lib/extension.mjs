@@ -32,16 +32,26 @@ export async function startWithExtension(extPath, { windowSize } = {}) {
     })()`);
   }
 
-  // Every content-script world of this extension still alive in the page, oldest first. An
-  // extension reload adds one and leaves the earlier ones in place until the page reloads.
-  function isolatedContextIds(pageSession) {
+  // A page target's id is its top frame's id.
+  function topFrameIdOf(pageSession) {
+    const attached = chrome.events.find((e) => e.method === 'Target.attachedToTarget' && e.params && e.params.sessionId === pageSession);
+    return attached && attached.params.targetInfo ? attached.params.targetInfo.targetId : null;
+  }
+
+  // Every content-script world of this extension still alive in the page's top frame, oldest
+  // first. An extension reload adds one and leaves the earlier ones in place until the page
+  // reloads. Iframes have worlds too (content/panelShortcut.js runs in every frame), and
+  // { allFrames: true } includes them, in the order they were made.
+  function isolatedContextIds(pageSession, { allFrames = false } = {}) {
     const destroyed = new Set(chrome.events
       .filter((e) => e.sessionId === pageSession && e.method === 'Runtime.executionContextDestroyed')
       .map((e) => e.params.executionContextId));
+    const topFrameId = allFrames ? null : topFrameIdOf(pageSession);
     return chrome.events
       .filter((e) => e.sessionId === pageSession && e.method === 'Runtime.executionContextCreated')
       .map((e) => e.params.context)
       .filter((c) => c.origin && c.origin.indexOf(extId) !== -1 && !destroyed.has(c.id))
+      .filter((c) => !topFrameId || !c.auxData || !c.auxData.frameId || c.auxData.frameId === topFrameId)
       .map((c) => c.id);
   }
 
@@ -51,7 +61,20 @@ export async function startWithExtension(extPath, { windowSize } = {}) {
     return ids.length ? ids[ids.length - 1] : null;
   }
 
-  return { chrome, extId, serviceWorker, callTool, isolatedContextId, isolatedContextIds };
+  // The extension's newest world in the frame `frameId` of the page.
+  function frameContextId(pageSession, frameId) {
+    const destroyed = new Set(chrome.events
+      .filter((e) => e.sessionId === pageSession && e.method === 'Runtime.executionContextDestroyed')
+      .map((e) => e.params.executionContextId));
+    const ids = chrome.events
+      .filter((e) => e.sessionId === pageSession && e.method === 'Runtime.executionContextCreated')
+      .map((e) => e.params.context)
+      .filter((c) => c.origin && c.origin.indexOf(extId) !== -1 && !destroyed.has(c.id) && c.auxData && c.auxData.frameId === frameId)
+      .map((c) => c.id);
+    return ids.length ? ids[ids.length - 1] : null;
+  }
+
+  return { chrome, extId, serviceWorker, callTool, isolatedContextId, isolatedContextIds, frameContextId };
 }
 
 // check records a result now. checkSoon is for state that settles after an action: it reads until

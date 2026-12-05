@@ -14,6 +14,7 @@ importScripts(
   "../agent/fileParsing.js",
   "../shared/toolRegistry.js",
   "../shared/domainConfig.js",
+  "../shared/panelShortcutRules.js",
   "../shared/storage.js",
   "../shared/secondaryModels.js",
   "../agent/siteNotesRules.js",
@@ -42,6 +43,7 @@ const communicationForServiceWorker = sharedNamespaceForServiceWorker.communicat
 const errorCodesForServiceWorker = communicationForServiceWorker.errorCodes || {};
 const toolRegistryForServiceWorker = sharedNamespaceForServiceWorker.toolRegistry;
 const storageManagerForServiceWorker = sharedNamespaceForServiceWorker.storageManager;
+const panelShortcutRulesForServiceWorker = globalThis.ABChatPanelShortcutRules || null;
 const tabMessagingForServiceWorker = backgroundNamespaceForServiceWorker.tabMessaging;
 const contextMenusForServiceWorker = backgroundNamespaceForServiceWorker.contextMenus;
 const commandsForServiceWorker = backgroundNamespaceForServiceWorker.commands;
@@ -1526,7 +1528,10 @@ async function runActionOnActiveTabForServiceWorker(actionForServiceWorker, sour
   return runActionOnTabForServiceWorker(activeTabForServiceWorker, actionForServiceWorker, sourceForServiceWorker);
 }
 
-async function toggleFloatingPanelFromActionButtonForServiceWorker(tabForServiceWorker) {
+// The toolbar button and the keyboard shortcut (content/panelShortcut.js) both open and close the
+// panel here. The shortcut passes { fromShortcut: true }, and ui/floatingPanel.js then moves the
+// cursor into the chat box on open and back to the page on close.
+async function toggleFloatingPanelFromActionButtonForServiceWorker(tabForServiceWorker, togglePayloadForServiceWorker) {
   if (!tabForServiceWorker || typeof tabForServiceWorker.id !== "number") {
     return;
   }
@@ -1547,10 +1552,12 @@ async function toggleFloatingPanelFromActionButtonForServiceWorker(tabForService
     return;
   }
 
+  const fromShortcutForServiceWorker = Boolean(togglePayloadForServiceWorker && togglePayloadForServiceWorker.fromShortcut);
   await tabMessagingForServiceWorker.sendActionToTab(
     tabForServiceWorker.id,
     actionsForServiceWorker.toggleFloatingPanel || "toggleFloatingPanel",
-    "actionButton"
+    fromShortcutForServiceWorker ? "shortcut" : "actionButton",
+    { fromShortcut: fromShortcutForServiceWorker }
   );
 }
 
@@ -5078,6 +5085,19 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
 
   if (messageForServiceWorker.action === (actionsForServiceWorker.ping || "ping")) {
     // Content script is pinging to wake service worker
+    return false;
+  }
+
+  if (
+    panelShortcutRulesForServiceWorker &&
+    messageForServiceWorker.action === panelShortcutRulesForServiceWorker.TOGGLE_PANEL_ACTION
+  ) {
+    // The panel shortcut was pressed in this tab, in its top frame or in any iframe. The panel
+    // lives in the top frame, so the toggle goes there, the same way as the toolbar button.
+    var senderTabForShortcut = senderForServiceWorker && senderForServiceWorker.tab ? senderForServiceWorker.tab : null;
+    if (senderTabForShortcut && senderForServiceWorker.id === chrome.runtime.id) {
+      toggleFloatingPanelFromActionButtonForServiceWorker(senderTabForShortcut, { fromShortcut: true });
+    }
     return false;
   }
 

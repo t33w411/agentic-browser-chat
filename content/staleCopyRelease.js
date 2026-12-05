@@ -166,6 +166,9 @@
     teardownModuleForStaleCopyRelease(namespaceForRelease.pageGuide);
     // In an iframe's copy (content/frameSelector.js): turns selection mode off so no outline stays.
     teardownModuleForStaleCopyRelease(namespaceForRelease.frameSelector);
+    // The panel shortcut listener (content/panelShortcut.js) loads ahead of this file, so its
+    // window listeners are not in the record below, and it is on a global of its own.
+    teardownModuleForStaleCopyRelease(globalScopeForStaleCopyRelease.ABChatPanelShortcut);
 
     // Only the panel this copy built. A newer copy in the same tab has its own host under the
     // same id, so this goes by reference and never by id.

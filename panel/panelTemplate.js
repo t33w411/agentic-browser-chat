@@ -586,6 +586,22 @@
           </div>
 
           <div class="stg-section">
+            <div class="stg-section-title">Keyboard</div>
+            <div class="stg-row stg-shortcut-row">
+              <div class="stg-label">
+                <strong>Open and close the panel</strong>
+                <span>Click the shortcut, then press new keys. If pressing it does nothing, another app or extension may be using it.</span>
+                <span class="stg-shortcut-msg" id="settings-panel-shortcut-msg" aria-live="polite"></span>
+              </div>
+              <div class="stg-shortcut-controls">
+                <button type="button" class="stg-shortcut-key" id="settings-panel-shortcut-recorder" data-action="record-panel-shortcut">&hellip;</button>
+                <button type="button" class="btn-ghost btn-sm" id="settings-panel-shortcut-reset" data-action="reset-panel-shortcut">Reset</button>
+                <button type="button" class="btn-ghost btn-sm" id="settings-panel-shortcut-off" data-action="turn-off-panel-shortcut">Turn off</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="stg-section">
             <div class="stg-section-title">API</div>
             <div class="stg-row">
               <div class="stg-label">

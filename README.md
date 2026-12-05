@@ -270,7 +270,7 @@ There is no build step. The extension loads source files directly. After pulling
 
 ## Quick start
 
-1. Click the extension's toolbar icon to open the side panel on any page.
+1. Click the extension's toolbar icon, or press **⌘J** on a Mac (**Alt+J** on Windows and Linux), to open the side panel on any page. The same keys close it.
 2. Walk through the onboarding carousel, or skip to **Settings** (gear icon).
 3. Paste your **[OpenRouter](https://openrouter.ai) API key** and pick a default model.
 4. Optional: in Settings → Agent, fill in **About you** (e.g. *"I'm a frontend developer based in Lagos."*) and a line or two of **custom instructions** (e.g. *"Be concise. Answer in British English."*).
@@ -289,6 +289,7 @@ All configuration lives in the panel's **Settings** tab. There is no separate op
 | Setting | What it does |
 |---|---|
 | **Theme** | Light, dark, or follow system. |
+| **Open and close the panel** (Keyboard) | The keyboard shortcut for the panel: ⌘J on a Mac, Alt+J on Windows and Linux, until you record another, turn it off, or reset it. Each platform keeps its own, since settings sync across devices. It works with the cursor anywhere on the page, iframes included, but not in the address bar. Opening puts the cursor in the chat box and closing puts it back where it was. |
 | **OpenRouter API Key** | Your OpenRouter API key. Stored locally in `chrome.storage`. Never transmitted anywhere except in the `Authorization` header of OpenRouter API calls. |
 | **Default chat model** | Used for new conversations. Per-chat overrides are available from inside any chat. |
 | **Image generation model** | Used by the `generate_image` tool. |
@@ -387,6 +388,7 @@ agentic-browser-chat/
 │   ├── preInit.js             # First in the load order; bumps the listener-generation counter
 │   ├── staleCopyRelease.js    # Frees a copy of the content scripts left behind by an extension reload
 │   ├── keyboardShield.js      # Shields panel keyboard and pointer events from page listeners
+│   ├── panelShortcut.js       # Hears the panel's keyboard shortcut in every frame
 │   └── main.js                # Last in the load order; runs re-init recovery
 ├── panel/                     # The injected overlay panel (shadow-DOM UI)
 │   ├── panel.js               # Boot controller; attaches the shadow root
@@ -417,6 +419,7 @@ agentic-browser-chat/
 │   ├── db.js                  # Dexie schema
 │   ├── messages.js            # Message-type constants
 │   ├── storage.js             # chrome.storage wrapper
+│   ├── panelShortcutRules.js  # The panel shortcut: defaults, what may be recorded, matching (pure, unit-tested)
 │   ├── search.js              # FlexSearch index helpers
 │   ├── runtimeRequest.js      # Promise-based chrome.runtime.sendMessage wrapper
 │   ├── panelDataRepo.js       # Proxy that forwards repo calls to the service worker

@@ -20545,6 +20545,7 @@
       if (siteNotesToggleForBehaviour) siteNotesToggleForBehaviour.checked = settingsForBehaviour.learnSiteNotes !== false;
       const keptShotsToggleForBehaviour = root.getElementById('settings-kept-shots-toggle');
       if (keptShotsToggleForBehaviour) keptShotsToggleForBehaviour.checked = settingsForBehaviour.keepDebugScreenshots === true;
+      paintPanelShortcutSettingForPanelRuntime(settingsForBehaviour.panelShortcut);
       ttsEngineForPanelRuntime = settingsForBehaviour.ttsEngine === 'openrouter' ? 'openrouter' : 'browser';
       const ttsEngineSelectForBehaviour = root.getElementById('settings-tts-engine-select');
       if (ttsEngineSelectForBehaviour) ttsEngineSelectForBehaviour.value = ttsEngineForPanelRuntime;
@@ -20572,6 +20573,197 @@
           void chrome.runtime.lastError;
         });
       } catch (ePdfPrintSave) {}
+    }
+
+    // ---- Panel keyboard shortcut (Settings > Keyboard) ----
+    // The shortcut itself is heard by content/panelShortcut.js in every frame; this is only the
+    // settings row. While the recorder listens, its button carries data-recording="1", and that
+    // listener then leaves every key to the recorder, so pressing the current shortcut records it
+    // rather than closing the panel. The button's id is ABChatPanelShortcutRules.RECORDER_ELEMENT_ID.
+    let panelShortcutStoredForPanelRuntime = null;
+    let panelShortcutRecordKeydownListenerForPanelRuntime = null;
+    let panelShortcutRecordPointerListenerForPanelRuntime = null;
+    let panelShortcutMessageTimerForPanelRuntime = null;
+    const PANEL_SHORTCUT_PROMPT_FOR_PANEL_RUNTIME = 'Press keys\u2026';
+    const PANEL_SHORTCUT_MESSAGE_MS_FOR_PANEL_RUNTIME = 4000;
+
+    function panelShortcutRulesForPanelRuntime() {
+      return globalThis.ABChatPanelShortcutRules || null;
+    }
+
+    function panelShortcutRecorderForPanelRuntime() {
+      const rulesForRecorder = panelShortcutRulesForPanelRuntime();
+      return rulesForRecorder ? root.getElementById(rulesForRecorder.RECORDER_ELEMENT_ID) : null;
+    }
+
+    function isPanelShortcutRecordingForPanelRuntime() {
+      const recorderForCheck = panelShortcutRecorderForPanelRuntime();
+      return Boolean(recorderForCheck && recorderForCheck.getAttribute('data-recording') === '1');
+    }
+
+    function showPanelShortcutMessageForPanelRuntime(textForMessage, isErrorForMessage, fadesForMessage) {
+      if (panelShortcutMessageTimerForPanelRuntime) {
+        clearTimeout(panelShortcutMessageTimerForPanelRuntime);
+        panelShortcutMessageTimerForPanelRuntime = null;
+      }
+      const msgElForShortcut = root.getElementById('settings-panel-shortcut-msg');
+      if (!msgElForShortcut) return;
+      msgElForShortcut.textContent = textForMessage || '';
+      msgElForShortcut.classList.toggle('is-error', Boolean(textForMessage && isErrorForMessage));
+      if (textForMessage && fadesForMessage) {
+        panelShortcutMessageTimerForPanelRuntime = setTimeout(function () {
+          panelShortcutMessageTimerForPanelRuntime = null;
+          if (msgElForShortcut.textContent === textForMessage) msgElForShortcut.textContent = '';
+        }, PANEL_SHORTCUT_MESSAGE_MS_FOR_PANEL_RUNTIME);
+      }
+    }
+
+    // Paints the row from the stored per-platform object. A repaint from another tab that lands
+    // while this tab's recorder is listening is kept and painted when the recording ends.
+    function paintPanelShortcutSettingForPanelRuntime(storedForPaint) {
+      panelShortcutStoredForPanelRuntime = storedForPaint && typeof storedForPaint === 'object' ? storedForPaint : null;
+      const rulesForPaint = panelShortcutRulesForPanelRuntime();
+      const recorderForPaint = panelShortcutRecorderForPanelRuntime();
+      if (!rulesForPaint || !recorderForPaint || isPanelShortcutRecordingForPanelRuntime()) return;
+      const platformKeyForPaint = rulesForPaint.platformKeyFor(navigator);
+      const valueForPaint = rulesForPaint.resolve(panelShortcutStoredForPanelRuntime, platformKeyForPaint);
+      const isOffForPaint = valueForPaint === rulesForPaint.OFF_VALUE;
+      const labelForPaint = isOffForPaint ? '' : rulesForPaint.label(rulesForPaint.parse(valueForPaint), platformKeyForPaint);
+      recorderForPaint.textContent = isOffForPaint ? 'Off' : labelForPaint;
+      recorderForPaint.setAttribute('data-off', isOffForPaint ? '1' : '0');
+      recorderForPaint.setAttribute(
+        'aria-label',
+        (isOffForPaint ? 'The panel shortcut is off' : 'Panel shortcut ' + labelForPaint) + '. Click to record a new one.'
+      );
+      const resetBtnForPaint = root.getElementById('settings-panel-shortcut-reset');
+      if (resetBtnForPaint) resetBtnForPaint.disabled = valueForPaint === rulesForPaint.DEFAULT_SHORTCUTS[platformKeyForPaint];
+      const offBtnForPaint = root.getElementById('settings-panel-shortcut-off');
+      if (offBtnForPaint) offBtnForPaint.disabled = isOffForPaint;
+    }
+
+    function removePanelShortcutRecordListenersForPanelRuntime() {
+      if (panelShortcutRecordKeydownListenerForPanelRuntime) {
+        window.removeEventListener('keydown', panelShortcutRecordKeydownListenerForPanelRuntime, true);
+        panelShortcutRecordKeydownListenerForPanelRuntime = null;
+      }
+      if (panelShortcutRecordPointerListenerForPanelRuntime) {
+        window.removeEventListener('pointerdown', panelShortcutRecordPointerListenerForPanelRuntime, true);
+        panelShortcutRecordPointerListenerForPanelRuntime = null;
+      }
+    }
+
+    function stopPanelShortcutRecordingForPanelRuntime() {
+      removePanelShortcutRecordListenersForPanelRuntime();
+      const recorderForStop = panelShortcutRecorderForPanelRuntime();
+      if (!recorderForStop || recorderForStop.getAttribute('data-recording') !== '1') return;
+      recorderForStop.removeAttribute('data-recording');
+      showPanelShortcutMessageForPanelRuntime('', false, false);
+      paintPanelShortcutSettingForPanelRuntime(panelShortcutStoredForPanelRuntime);
+    }
+
+    async function savePanelShortcutForPanelRuntime(valueForSave, doneTextForSave) {
+      const rulesForSave = panelShortcutRulesForPanelRuntime();
+      const storageManagerForShortcut = (globalThis.ABChatShared || {}).storageManager;
+      if (!rulesForSave || !storageManagerForShortcut) return;
+      const patchForSave = {};
+      patchForSave[rulesForSave.platformKeyFor(navigator)] = valueForSave;
+      const resultForSave = await storageManagerForShortcut.saveSettingsWithStatus({ panelShortcut: patchForSave });
+      paintPanelShortcutSettingForPanelRuntime(resultForSave.settings ? resultForSave.settings.panelShortcut : panelShortcutStoredForPanelRuntime);
+      if (!resultForSave.ok) {
+        showPanelShortcutMessageForPanelRuntime('The shortcut was not saved: ' + (resultForSave.error || 'storage is unavailable.'), true, false);
+        return;
+      }
+      showPanelShortcutMessageForPanelRuntime(doneTextForSave, false, true);
+    }
+
+    function handlePanelShortcutRecordKeydownForPanelRuntime(evtForRecord) {
+      const rulesForRecord = panelShortcutRulesForPanelRuntime();
+      const recorderForRecord = panelShortcutRecorderForPanelRuntime();
+      // The recorder only takes keys while it can be seen. A closed panel or another view gives
+      // them back to the page.
+      if (
+        !rulesForRecord || !recorderForRecord || !recorderForRecord.isConnected ||
+        recorderForRecord.getClientRects().length === 0 || !isPanelShortcutRecordingForPanelRuntime()
+      ) {
+        stopPanelShortcutRecordingForPanelRuntime();
+        return;
+      }
+      if (!evtForRecord.isTrusted) return;
+      evtForRecord.preventDefault();
+      evtForRecord.stopImmediatePropagation();
+      if (evtForRecord.repeat || evtForRecord.isComposing) return;
+      const platformKeyForRecord = rulesForRecord.platformKeyFor(navigator);
+      const bindingForRecord = rulesForRecord.fromEvent(evtForRecord);
+      const noModifiersForRecord = !bindingForRecord.ctrl && !bindingForRecord.alt && !bindingForRecord.meta && !bindingForRecord.shift;
+      if (evtForRecord.key === 'Escape' && noModifiersForRecord) {
+        stopPanelShortcutRecordingForPanelRuntime();
+        return;
+      }
+      // A modifier on its own: show what is held so far and wait for the key.
+      if (/^(Meta|Control|Alt|Shift|OS)(Left|Right)?$/.test(bindingForRecord.code) || /^(Meta|Control|Alt|Shift|OS)$/.test(String(evtForRecord.key || ''))) {
+        bindingForRecord.code = '';
+        recorderForRecord.textContent = rulesForRecord.label(bindingForRecord, platformKeyForRecord) + '\u2026';
+        return;
+      }
+      const verdictForRecord = rulesForRecord.validate(bindingForRecord, platformKeyForRecord);
+      if (!verdictForRecord.ok) {
+        recorderForRecord.textContent = PANEL_SHORTCUT_PROMPT_FOR_PANEL_RUNTIME;
+        showPanelShortcutMessageForPanelRuntime(verdictForRecord.reason, true, false);
+        return;
+      }
+      const labelForRecord = rulesForRecord.label(bindingForRecord, platformKeyForRecord);
+      stopPanelShortcutRecordingForPanelRuntime();
+      savePanelShortcutForPanelRuntime(rulesForRecord.serialize(bindingForRecord), 'Saved. Press ' + labelForRecord + ' on any page.');
+    }
+
+    // A second click on the recorder cancels, as do Esc and a click anywhere else.
+    function togglePanelShortcutRecordingForPanelRuntime() {
+      const recorderForStart = panelShortcutRecorderForPanelRuntime();
+      if (!recorderForStart) return;
+      if (isPanelShortcutRecordingForPanelRuntime()) {
+        stopPanelShortcutRecordingForPanelRuntime();
+        return;
+      }
+      removePanelShortcutRecordListenersForPanelRuntime();
+      recorderForStart.setAttribute('data-recording', '1');
+      recorderForStart.textContent = PANEL_SHORTCUT_PROMPT_FOR_PANEL_RUNTIME;
+      showPanelShortcutMessageForPanelRuntime('Press the new shortcut. Esc cancels.', false, false);
+      panelShortcutRecordKeydownListenerForPanelRuntime = function panelShortcutRecordKeydownForPanelRuntime(evtForKey) {
+        if (isStaleFocusGuardForPanelRuntime()) {
+          removePanelShortcutRecordListenersForPanelRuntime();
+          return;
+        }
+        handlePanelShortcutRecordKeydownForPanelRuntime(evtForKey);
+      };
+      panelShortcutRecordPointerListenerForPanelRuntime = function panelShortcutRecordPointerForPanelRuntime(evtForPointer) {
+        if (isStaleFocusGuardForPanelRuntime()) {
+          removePanelShortcutRecordListenersForPanelRuntime();
+          return;
+        }
+        const recorderForPointer = panelShortcutRecorderForPanelRuntime();
+        const pathForPointer = typeof evtForPointer.composedPath === 'function' ? evtForPointer.composedPath() : [];
+        if (recorderForPointer && pathForPointer.indexOf(recorderForPointer) !== -1) return;
+        stopPanelShortcutRecordingForPanelRuntime();
+      };
+      window.addEventListener('keydown', panelShortcutRecordKeydownListenerForPanelRuntime, true);
+      window.addEventListener('pointerdown', panelShortcutRecordPointerListenerForPanelRuntime, true);
+    }
+
+    function resetPanelShortcutForPanelRuntime() {
+      const rulesForReset = panelShortcutRulesForPanelRuntime();
+      if (!rulesForReset) return;
+      stopPanelShortcutRecordingForPanelRuntime();
+      const platformKeyForReset = rulesForReset.platformKeyFor(navigator);
+      const defaultValueForReset = rulesForReset.DEFAULT_SHORTCUTS[platformKeyForReset];
+      const labelForReset = rulesForReset.label(rulesForReset.parse(defaultValueForReset), platformKeyForReset);
+      savePanelShortcutForPanelRuntime(defaultValueForReset, 'Back to ' + labelForReset + '.');
+    }
+
+    function turnOffPanelShortcutForPanelRuntime() {
+      const rulesForOff = panelShortcutRulesForPanelRuntime();
+      if (!rulesForOff) return;
+      stopPanelShortcutRecordingForPanelRuntime();
+      savePanelShortcutForPanelRuntime(rulesForOff.OFF_VALUE, 'The shortcut is off. Click it to set a new one.');
     }
 
     function updateTtsModelRowVisibilityForPanelRuntime() {
@@ -23740,6 +23932,9 @@
             case 'save-about-user-btn': saveProfileFieldFromSettingsForPanelRuntime('aboutUser'); break;
             case 'save-agent-rules-btn': saveProfileFieldFromSettingsForPanelRuntime('agentRules'); break;
             case 'sync-all':             triggerFullSyncForPanelRuntime(tgtForRuntime.closest('.ctrl-btn') || tgtForRuntime); break;
+            case 'record-panel-shortcut':   togglePanelShortcutRecordingForPanelRuntime(); break;
+            case 'reset-panel-shortcut':    resetPanelShortcutForPanelRuntime(); break;
+            case 'turn-off-panel-shortcut': turnOffPanelShortcutForPanelRuntime(); break;
             case 'toggle-header-theme':  toggleHeaderThemeForPanelRuntime(); break;
             case 'set-mode':             setMode(tgtForRuntime.dataset.mode); break;
             case 'toggle-selector':      toggleSelector(tgtForRuntime); break;
@@ -25399,6 +25594,11 @@
       if (effortRowResizeObserverForPanelRuntime) {
         try { effortRowResizeObserverForPanelRuntime.disconnect(); } catch (e) {}
         effortRowResizeObserverForPanelRuntime = null;
+      }
+      removePanelShortcutRecordListenersForPanelRuntime();
+      if (panelShortcutMessageTimerForPanelRuntime) {
+        clearTimeout(panelShortcutMessageTimerForPanelRuntime);
+        panelShortcutMessageTimerForPanelRuntime = null;
       }
     };
 

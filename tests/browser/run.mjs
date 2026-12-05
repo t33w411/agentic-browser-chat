@@ -20,7 +20,7 @@ const onlyArg = argv.find((a) => a.startsWith('--only='));
 const only = onlyArg ? onlyArg.slice('--only='.length).split(',').filter(Boolean) : null;
 
 const PAGE_SUITES = ['scan-basics', 'field-variants', 'replay', 'dashboard', 'hidden-content', 'large-pages', 'flattener', 'perf'];
-const EXTENSION_SUITES = ['feed', 'reload', 'staleCopies', 'qa', 'panel', 'applyAll', 'apiLogs', 'models', 'priceFilter', 'panelSize', 'tabRow', 'narrowLayout', 'composer', 'sidebarSync', 'picker', 'generatedFiles', 'fileView', 'pageView', 'attachedPdf', 'largeFiles', 'observe', 'noteEditor', 'tabs', 'spreadsheet', 'pageFeedback', 'clippedControls', 'debugScreenshots', 'htmlPreview', 'compactCommand', 'selectorEscape', 'threadExpand', 'selectorThreads', 'frames', 'fetchTab', 'pageGuide', 'guideMe'];
+const EXTENSION_SUITES = ['feed', 'reload', 'staleCopies', 'qa', 'panel', 'applyAll', 'apiLogs', 'models', 'priceFilter', 'panelSize', 'tabRow', 'narrowLayout', 'composer', 'sidebarSync', 'picker', 'generatedFiles', 'fileView', 'pageView', 'attachedPdf', 'largeFiles', 'observe', 'noteEditor', 'tabs', 'spreadsheet', 'pageFeedback', 'clippedControls', 'debugScreenshots', 'htmlPreview', 'compactCommand', 'selectorEscape', 'threadExpand', 'selectorThreads', 'frames', 'fetchTab', 'pageGuide', 'guideMe', 'panelShortcut'];
 const wanted = (name) => !only || only.includes(name);
 
 const results = [];
@@ -116,7 +116,8 @@ async function runExtensionSuites() {
     feedOtherOrigin: 'http://localhost:' + server.port + '/feed.html',
     guide: 'http://127.0.0.1:' + server.port + '/guide.html',
     guideHome: 'http://127.0.0.1:' + server.port + '/guide-home.html',
-    guideMenu: 'http://127.0.0.1:' + server.port + '/guide-menu.html'
+    guideMenu: 'http://127.0.0.1:' + server.port + '/guide-menu.html',
+    shortcut: 'http://127.0.0.1:' + server.port + '/shortcut.html'
   };
   try {
     for (const suite of suites) {

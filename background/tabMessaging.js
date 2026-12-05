@@ -26,6 +26,8 @@
 
   const injectableJsFilesForTabMessaging = [
     "content/keyboardShield.js",
+    "shared/panelShortcutRules.js",
+    "content/panelShortcut.js",
     "content/preInit.js",
     "content/staleCopyRelease.js",
     "shared/messages.js",

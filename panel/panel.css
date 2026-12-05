@@ -2944,6 +2944,35 @@ pre code:not(.hljs) { border: 0 !important; border-color: transparent !important
 .stg-row-profile-disabled .stg-textarea { cursor: not-allowed; }
 .stg-field-footer .btn-primary:disabled { cursor: not-allowed; pointer-events: none; }
 
+/* Keyboard shortcut row: the recorder is drawn as a key cap. The label column takes the spare
+   width and may shrink, so the controls never push past the row on a narrow panel. */
+.stg-shortcut-row .stg-label { flex: 1 1 auto; min-width: 0; }
+.stg-shortcut-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; flex-shrink: 0; }
+.stg-shortcut-key {
+  min-width: 72px; padding: 5px 12px;
+  border: 1px solid var(--abchat-border-med); border-bottom-width: 2px;
+  border-radius: var(--abchat-r-sm);
+  background: var(--abchat-bg-input); color: var(--abchat-text-primary);
+  /* The panel font, not a monospace one: monospace fallbacks draw the Mac symbols (⌘, ⇧) at
+     half the height of the letter. */
+  font-family: var(--abchat-font); font-size: 13px; font-weight: 600;
+  letter-spacing: 0.03em; text-align: center; white-space: nowrap;
+  cursor: pointer; transition: background 0.1s, border-color 0.1s, box-shadow 0.1s;
+}
+.stg-shortcut-key:hover { background: var(--abchat-bg-hover); }
+.stg-shortcut-key:focus-visible { outline: none; border-color: var(--abchat-accent); }
+.stg-shortcut-key[data-off="1"] { color: var(--abchat-text-muted); font-weight: 500; letter-spacing: 0; }
+.stg-shortcut-key[data-recording="1"] {
+  border-color: var(--abchat-accent); color: var(--abchat-accent);
+  font-weight: 500; letter-spacing: 0;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--abchat-accent) 18%, transparent);
+}
+.stg-shortcut-controls .btn-ghost:disabled { opacity: 0.5; cursor: default; }
+.stg-shortcut-controls .btn-ghost:disabled:hover { background: transparent; color: var(--abchat-text-secondary); }
+.stg-label .stg-shortcut-msg { display: block; margin-top: 4px; }
+.stg-label .stg-shortcut-msg:empty { display: none; }
+.stg-label .stg-shortcut-msg.is-error { color: var(--abchat-danger, #c0392b); font-weight: 500; }
+
 /* Reduced mode: stack label + control vertically so neither squishes the other */
 .panel-host.mode-reduced .stg-row,
 .panel-host.layout-narrow .stg-row {
