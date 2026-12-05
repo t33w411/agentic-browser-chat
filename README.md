@@ -86,7 +86,7 @@ What you can do with it:
 - Persistent chat history: searchable, sortable, pinnable. Old chats can be auto-pruned on a threshold you set.
 - Suggested prompts on every new chat (*Summarise this for me*, *Explain this to me*, *Help me with this task/question*).
 - Per-chat model override: pick any OpenRouter model for an individual conversation without changing your default.
-- Per-chat reasoning effort: when the chat's model offers levels (Low, Medium, High, Extra high, Max, or Off), a button beside the model picker sets how hard it thinks for that chat. Each chat starts at the model's own default, and a level goes back to the default when you switch to a model that lacks it. Off turns thinking off when the model allows it.
+- Per-chat reasoning effort: when the chat's model offers levels (Low, Medium, High, Extra high, Max, or Off), a button beside the model picker sets how hard it thinks for that chat. Each chat starts at the model's own default, capped at High. A model that defaults to Extra high or Max starts at High (or the highest level below it), and its own default is a level you pick. A level goes back to the default when you switch to a model that lacks it. Off turns thinking off when the model allows it.
 - Favorites: pin the chats you keep coming back to, and switch to the Favs view to filter the list.
 - Quick Question: a lightweight modal triggered from right-clicking a selection. Each Quick Question becomes its own short chat in a separate **Quick Q** log so it doesn't clutter your main history.
 - Copy raw chat for export or sharing.

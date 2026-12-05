@@ -33,6 +33,12 @@
 // that did not restore the level after selecting the chat it creates, 3 of those 5 checks fail: the
 // run started with no level, the control fell back to Off, and the chat was saved with none.
 //
+// A model whose own default is Max (GLM 5.4's listing) starts at High. Against the module before
+// that cap, 7 of those 9 checks fail: the control showed Max as the default, the menu ticked Max,
+// the tooltip named only Max, and the run start carried no level to send. The two that pass check
+// the first model after switching back and that the chat is saved with no level, which the old
+// code also did.
+//
 // In a wide expanded panel a reply's paragraphs, lists and headings stop at 750px, while its table,
 // code block and image, the message list and the composer use the whole chat column. A streaming
 // reply's paragraph stops at 750px too. Against the earlier 80ch cap on the message list and the
@@ -108,7 +114,9 @@ export async function run({ extPath, urls }) {
     // Off by default, as OpenRouter lists it: not mandatory, no default_enabled, and a default_effort
     // that applies only once reasoning is turned on.
     const OFF_BY_DEFAULT_MODEL = { id: 'anthropic/claude-haiku-5.5', name: 'Anthropic: Claude Haiku 5.5', promptCostPerMillion: 0.1, completionCostPerMillion: 0.5, contextLength: 1000000, supportsVision: true, canReason: true, reasoningMandatory: false, reasoningDefaultOn: false, reasoningDefaultEffort: 'medium', supportedEfforts: ['max', 'xhigh', 'high', 'medium', 'low', 'none'] };
-    await chrome.evaluate(worker, `new Promise((r) => chrome.storage.local.get(${JSON.stringify(MODEL_CACHE_KEY)}, (o) => { const e = o[${JSON.stringify(MODEL_CACHE_KEY)}]; e.chatModels.push(${JSON.stringify(REASONING_MODEL)}, ${JSON.stringify(OFF_BY_DEFAULT_MODEL)}); chrome.storage.local.set({ ${JSON.stringify(MODEL_CACHE_KEY)}: e }, r); }))`);
+    // Listed with Max as its default, as GLM 5.4 is. A chat on it starts at High and sends High.
+    const CAPPED_MODEL = { id: 'z-ai/glm-5.4', name: 'Z.ai: GLM 5.4', promptCostPerMillion: 0.6, completionCostPerMillion: 2.2, contextLength: 200000, supportsVision: false, canReason: true, reasoningMandatory: false, reasoningDefaultOn: true, reasoningDefaultEffort: 'max', supportedEfforts: ['max', 'high', 'low'] };
+    await chrome.evaluate(worker, `new Promise((r) => chrome.storage.local.get(${JSON.stringify(MODEL_CACHE_KEY)}, (o) => { const e = o[${JSON.stringify(MODEL_CACHE_KEY)}]; e.chatModels.push(${JSON.stringify(REASONING_MODEL)}, ${JSON.stringify(OFF_BY_DEFAULT_MODEL)}, ${JSON.stringify(CAPPED_MODEL)}); chrome.storage.local.set({ ${JSON.stringify(MODEL_CACHE_KEY)}: e }, r); }))`);
     const effortChatId = await chrome.evaluate(worker, `(async () => {
       const repo = ABChatShared.panelDataRepo;
       const chat = await repo.createChat({ title: 'Effort test', type: 'chat', lastModel: ${JSON.stringify(REASONING_MODEL.id)} });
@@ -362,6 +370,25 @@ export async function run({ extPath, urls }) {
     await pickModel(REASONING_MODEL.id);
     await checkSoon('back on the first model, the control shows its default', effort, (x) => x.shown && !x.changed && x.label === 'High' && x.icon === 'brain');
 
+    // A model whose own default is Max starts at High, and Max is a pick.
+    await mouseClick('#model-picker-btn');
+    const cappedTooltip = await waitUntil(() => inPanel(`const b = root.querySelector('[data-action="select-model"][data-model-id="${CAPPED_MODEL.id}"]'); return b ? b.title : null;`), (x) => typeof x === 'string');
+    check('the model list names both levels for a model whose default is above High', /\nReasoning: on by default \(High in chats, model default Max\)$/.test(cappedTooltip), cappedTooltip);
+    await clickWhenPresent(`[data-action="select-model"][data-model-id="${CAPPED_MODEL.id}"]`, 'model ' + CAPPED_MODEL.id);
+    await checkSoon('a model whose default is Max shows High as the default, with Max in the tooltip', effort,
+      (x) => x.shown && x.model === CAPPED_MODEL.id && x.label === 'High' && !x.changed && x.title === 'Reasoning effort: High (default). The model default is Max.');
+    await mouseClick('#effort-btn');
+    await checkSoon('its menu ticks High as the default, and Max is a plain pick', effort,
+      (x) => x.menuOpen && JSON.stringify(x.rows) === JSON.stringify(['Max', '* High (default)', 'Low']));
+    await mouseClick('#effort-menu-items .effort-item[data-effort="max"]');
+    await checkSoon('picking Max on it shows Max as a change', effort,
+      (x) => !x.menuOpen && x.changed && x.label === 'Max' && x.title === 'Reasoning effort: Max. The default is High. The model default is Max.');
+    await mouseClick('#effort-btn');
+    await mouseClick('#effort-menu-items .effort-item[data-effort=""]');
+    await checkSoon('picking High goes back to the default', effort, (x) => !x.menuOpen && !x.changed && x.label === 'High');
+    await pickModel(REASONING_MODEL.id);
+    await checkSoon('back on the first model after the capped one, the control shows its default', effort, (x) => x.shown && !x.changed && x.label === 'High' && x.model === REASONING_MODEL.id);
+
     await setMode('expanded');
     await openChat();
     r = await row();
@@ -481,6 +508,22 @@ export async function run({ extPath, urls }) {
     const newChatIdForEffort = newChatRuns && newChatRuns[3] ? newChatRuns[3].chatId : 0;
     await checkSoon('the new chat is saved with the level', () => chrome.evaluate(worker, `(async () => { const c = await ABChatShared.panelDataRepo.getChat(${Number(newChatIdForEffort) || 0}); return c ? { model: c.lastModel, effort: c.lastReasoningEffort } : null; })()`),
       (x) => x && x.model === OFF_BY_DEFAULT_MODEL.id && x.effort === 'medium');
+
+    // A new chat on the model whose default is Max sends High and saves nothing as its level, so a
+    // later switch follows the next model's default. The runs above are ended first, as before.
+    await inPanel(`const relayForRunEnd = ((globalThis.ABChatContent || {}).ui || {}).panelRuntime;
+      (window.__runStartsForTest || []).forEach((p) => relayForRunEnd.handleRemoteStreamEvent('stream_end', p.chatId, {}));
+      return 1;`);
+    await clickWhenPresent('[data-action="new-chat"]', 'new chat button');
+    await pickModel(CAPPED_MODEL.id);
+    await checkSoon('a new chat on the capped model shows High as its default', effort, (x) => x.shown && !x.changed && x.label === 'High' && x.model === CAPPED_MODEL.id);
+    await inPanel(`const ta = root.querySelector('.chat-textarea'); ta.value = 'capped effort check'; ta.dispatchEvent(new Event('input', { bubbles: true })); return 1;`);
+    await mouseClick('.send-btn');
+    const cappedRuns = await checkSoon('its run start carries High to send and no level for the chat', () => inPanel(`return (window.__runStartsForTest || []).map((p) => ({ chatId: p.chatId, model: p.model, effort: p.reasoningEffort, toSend: p.reasoningEffortToSend }));`),
+      (x) => Array.isArray(x) && x.length === 5 && x[4].model === CAPPED_MODEL.id && x[4].effort === '' && x[4].toSend === 'high');
+    const cappedChatIdForEffort = cappedRuns && cappedRuns[4] ? cappedRuns[4].chatId : 0;
+    await checkSoon('the capped chat is saved with no level', () => chrome.evaluate(worker, `(async () => { const c = await ABChatShared.panelDataRepo.getChat(${Number(cappedChatIdForEffort) || 0}); return c ? { model: c.lastModel, effort: c.lastReasoningEffort } : null; })()`),
+      (x) => x && x.model === CAPPED_MODEL.id && x.effort === '');
     return checks;
   } finally {
     await chrome.close();

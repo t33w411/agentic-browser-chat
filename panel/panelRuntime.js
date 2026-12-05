@@ -6356,14 +6356,22 @@
       if (modelForHoverTooltip && modelForHoverTooltip.canReason) {
         // A listing that does not say reasoning is on is not taken to mean it is off: Claude Haiku
         // 5.5 is listed that way and thinks with nothing sent. So no default is claimed for it, and
-        // the default level is named only for a model listed as reasoning by default.
+        // the default level is named only for a model listed as reasoning by default. A default
+        // above High is capped for chats, so both levels are named.
         const reasoningStateForHoverTooltip = modelForHoverTooltip.reasoningMandatory
           ? 'always on'
           : (modelForHoverTooltip.reasoningDefaultOn ? 'on by default' : 'supported');
         const rulesForHoverTooltip = getReasoningEffortRulesForPanelRuntime();
-        const reasoningEffortForHoverTooltip = (modelForHoverTooltip.reasoningDefaultOn && modelForHoverTooltip.reasoningDefaultEffort)
-          ? ' (' + (rulesForHoverTooltip ? rulesForHoverTooltip.label(modelForHoverTooltip.reasoningDefaultEffort) : modelForHoverTooltip.reasoningDefaultEffort) + ')'
-          : '';
+        let reasoningEffortForHoverTooltip = '';
+        if (modelForHoverTooltip.reasoningDefaultOn && modelForHoverTooltip.reasoningDefaultEffort) {
+          const modelDefaultLabelForHoverTooltip = rulesForHoverTooltip
+            ? rulesForHoverTooltip.label(modelForHoverTooltip.reasoningDefaultEffort)
+            : modelForHoverTooltip.reasoningDefaultEffort;
+          const chatDefaultForHoverTooltip = rulesForHoverTooltip ? rulesForHoverTooltip.chatDefault(modelForHoverTooltip) : '';
+          reasoningEffortForHoverTooltip = (chatDefaultForHoverTooltip && chatDefaultForHoverTooltip !== rulesForHoverTooltip.modelDefault(modelForHoverTooltip))
+            ? ' (' + rulesForHoverTooltip.label(chatDefaultForHoverTooltip) + ' in chats, model default ' + modelDefaultLabelForHoverTooltip + ')'
+            : ' (' + modelDefaultLabelForHoverTooltip + ')';
+        }
         linesForHoverTooltip.push('Reasoning: ' + reasoningStateForHoverTooltip + reasoningEffortForHoverTooltip);
       }
       return linesForHoverTooltip.join('\n');
@@ -19845,11 +19853,18 @@
       // initiator included) renders the live turn from the broadcast stream events.
       if (offscreenInitiatedChatsForPanelRuntime.has(chatId)) return;
       const modelForOffscreen = (modelSelectForSend && modelSelectForSend.value) ? modelSelectForSend.value : DEFAULT_MODEL_FOR_PANEL_RUNTIME;
-      // The chat's level for this model, '' for the model's default. Saved and sent with the model.
+      // The chat's level for this model, '' for the chat's default, saved with the model. The level
+      // the requests carry can differ: a chat on its default is sent High when the model's own
+      // default is above it. Only the chat's level is saved, so a later switch to a model with a
+      // lower default does not keep High.
       const effortRulesForOffscreen = getReasoningEffortRulesForPanelRuntime();
+      const loadedModelForOffscreenEffort = findLoadedChatModelForPanelRuntime(modelForOffscreen);
       const reasoningEffortForOffscreen = effortRulesForOffscreen
-        ? effortRulesForOffscreen.resolve(findLoadedChatModelForPanelRuntime(modelForOffscreen), composerReasoningEffortForPanelRuntime)
+        ? effortRulesForOffscreen.resolve(loadedModelForOffscreenEffort, composerReasoningEffortForPanelRuntime)
         : '';
+      const reasoningEffortToSendForOffscreen = effortRulesForOffscreen
+        ? effortRulesForOffscreen.send(loadedModelForOffscreenEffort, composerReasoningEffortForPanelRuntime)
+        : reasoningEffortForOffscreen;
       if (Number(S.activeChatId) === Number(chatId)) {
         composerReasoningEffortForPanelRuntime = reasoningEffortForOffscreen;
         storedReasoningEffortSeenForPanelRuntime = reasoningEffortForOffscreen;
@@ -20011,6 +20026,7 @@
             learnSiteNotes: learnSiteNotesOffscreen,
             keepScreenshots: keepScreenshotsOffscreen,
             reasoningEffort: reasoningEffortForOffscreen,
+            reasoningEffortToSend: reasoningEffortToSendForOffscreen,
             aboutUser: getEffectiveProfileTextForPanelRuntime('aboutUser'),
             agentRules: getEffectiveProfileTextForPanelRuntime('agentRules'),
             userText: getOriginatingUserTextForMemoryGuardForPanelRuntime(chatId, text),

@@ -1043,11 +1043,18 @@
     // The settings toggle "Keep screenshots for debugging", off unless the panel says true. On, each
     // screenshot and look the run takes goes to the kept screenshot store, never into a message.
     var keepScreenshotsForRun = paramsForRun.keepScreenshots === true;
-    // The chat's reasoning effort from the composer, '' for the model's default. The panel sends
-    // only a level the model lists in OpenRouter's model list; the pattern keeps junk out.
-    var reasoningEffortForRun = (typeof paramsForRun.reasoningEffort === 'string' && /^[a-z][a-z0-9_-]{0,23}$/.test(paramsForRun.reasoningEffort))
+    // The chat's reasoning effort from the composer, '' for the chat's default. Saved on the chat
+    // at the end of the run. The panel sends only a level the model lists in OpenRouter's model
+    // list; the pattern keeps junk out.
+    var chatReasoningEffortForRun = (typeof paramsForRun.reasoningEffort === 'string' && /^[a-z][a-z0-9_-]{0,23}$/.test(paramsForRun.reasoningEffort))
       ? paramsForRun.reasoningEffort
       : '';
+    // The level the requests carry, '' for nothing. The chat's level, except that a chat on its
+    // default is sent High when the model's own default is above it. Never saved as the chat's
+    // level: a chat saved at High would keep High on a switch to a model whose default is lower.
+    var reasoningEffortForRun = (typeof paramsForRun.reasoningEffortToSend === 'string' && /^[a-z][a-z0-9_-]{0,23}$/.test(paramsForRun.reasoningEffortToSend))
+      ? paramsForRun.reasoningEffortToSend
+      : chatReasoningEffortForRun;
     // Set when the provider refuses the level. The run carries on at the model's default.
     var reasoningEffortRefusedForRun = false;
     var targetTabIdForRun = (typeof paramsForRun.targetTabId === 'number') ? paramsForRun.targetTabId : null;
@@ -2523,7 +2530,7 @@
             summary: chatSummaryFromMessagesForAgentRun(messagesForRun),
             updatedAt: new Date().toISOString(),
             lastModel: model,
-            lastReasoningEffort: reasoningEffortForRun
+            lastReasoningEffort: chatReasoningEffortForRun
           });
         } catch (chatSyncErrForRun) {}
       }

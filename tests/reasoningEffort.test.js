@@ -11,6 +11,12 @@
 // Medium pick on Haiku stored nothing, and Mistral's High pick stored nothing. Against the one that
 // took Off as their default, all three fail too: an Off pick stored nothing, so it was never sent,
 // and Haiku, which thinks with nothing sent (seen in the API log), was shown as Off.
+// The cases for a default above High were checked against the version before the cap, with `send`
+// standing in as `resolve` (what it sent) and `chatDefault` as the model's default: every capped
+// case fails there (GLM 5.4 showed and sent Max, and picking Max stored nothing), and the case for
+// models that are not capped passes, so it does not depend on the cap. The model switch case was
+// checked against a version that saved the capped level as the chat's level (`resolve` returning
+// what `send` returns), where it fails: the chat kept High on GPT, whose default is Medium.
 // Run with:
 //
 //   node --test tests/
@@ -32,6 +38,14 @@ const MISTRAL_FOR_TEST = { id: 'mistralai/mistral-medium-3-5', supportedEfforts:
 const OFF_NO_NONE_FOR_TEST = { id: 'example/off-no-none', supportedEfforts: ['high', 'low'], reasoningDefaultEffort: 'high', reasoningDefaultOn: false };
 const NO_DEFAULT_FOR_TEST = { id: 'example/no-default', supportedEfforts: ['high', 'low'], reasoningDefaultEffort: '' };
 const PLAIN_FOR_TEST = { id: 'example/plain', supportedEfforts: [], reasoningDefaultEffort: '' };
+// Listed with a default above High, which a chat does not start at.
+const GLM_MAX_FOR_TEST = { id: 'z-ai/glm-5.4', supportedEfforts: ['max', 'high', 'low'], reasoningDefaultEffort: 'max', reasoningDefaultOn: true };
+const KIMI_FOR_TEST = { id: 'moonshotai/kimi-k3', supportedEfforts: ['max', 'high', 'low', 'none'], reasoningDefaultEffort: 'max', reasoningDefaultOn: true };
+const FUGU_FOR_TEST = { id: 'sakana/fugu-ultra', supportedEfforts: ['max', 'xhigh', 'high'], reasoningDefaultEffort: 'xhigh', reasoningDefaultOn: true };
+// No High level, so the highest level below it.
+const QWEN_FOR_TEST = { id: 'qwen/qwen3.8-27b', supportedEfforts: ['xhigh', 'medium', 'low', 'none'], reasoningDefaultEffort: 'xhigh', reasoningDefaultOn: true };
+// No live model is listed this way: nothing between Off and its default.
+const MAX_OR_OFF_FOR_TEST = { id: 'example/max-or-off', supportedEfforts: ['max', 'xhigh', 'none'], reasoningDefaultEffort: 'max', reasoningDefaultOn: true };
 
 test('levels are listed highest first, once each, with junk dropped and new levels kept last', () => {
   assert.deepStrictEqual(
@@ -204,4 +218,81 @@ test('a model is marked as reasoning when it is listed on by default or lists a 
   assert.strictEqual(reasoningEffortForTest.reasons({ id: 'anthropic/claude-haiku-4.5', supportedEfforts: [], reasoningDefaultEffort: '', reasoningDefaultOn: false }), false);
   assert.strictEqual(reasoningEffortForTest.reasons(PLAIN_FOR_TEST), false);
   assert.strictEqual(reasoningEffortForTest.reasons(null), false);
+});
+
+test('a default above High starts the chat at High, sent as High, with nothing saved', () => {
+  assert.strictEqual(reasoningEffortForTest.modelDefault(GLM_MAX_FOR_TEST), 'max');
+  assert.strictEqual(reasoningEffortForTest.chatDefault(GLM_MAX_FOR_TEST), 'high');
+  // The chat saves '' and the request carries High.
+  assert.strictEqual(reasoningEffortForTest.resolve(GLM_MAX_FOR_TEST, ''), '');
+  assert.strictEqual(reasoningEffortForTest.send(GLM_MAX_FOR_TEST, ''), 'high');
+  assert.strictEqual(reasoningEffortForTest.send(KIMI_FOR_TEST, ''), 'high');
+  assert.strictEqual(reasoningEffortForTest.send(FUGU_FOR_TEST, ''), 'high');
+
+  const shown = reasoningEffortForTest.display(GLM_MAX_FOR_TEST, '');
+  assert.strictEqual(shown.effort, 'high');
+  assert.strictEqual(shown.label, 'High');
+  assert.strictEqual(shown.changed, false);
+  assert.strictEqual(shown.title, 'Reasoning effort: High (default). The model default is Max.');
+});
+
+test('a model with no High level starts at the highest level below High', () => {
+  assert.strictEqual(reasoningEffortForTest.chatDefault(QWEN_FOR_TEST), 'medium');
+  assert.strictEqual(reasoningEffortForTest.send(QWEN_FOR_TEST, ''), 'medium');
+  assert.strictEqual(reasoningEffortForTest.display(QWEN_FOR_TEST, '').effort, 'medium');
+  assert.strictEqual(reasoningEffortForTest.choose(QWEN_FOR_TEST, 'medium'), '');
+});
+
+test('the model\'s own default above High is a pick, stored and sent', () => {
+  assert.strictEqual(reasoningEffortForTest.choose(GLM_MAX_FOR_TEST, 'max'), 'max');
+  assert.strictEqual(reasoningEffortForTest.send(GLM_MAX_FOR_TEST, 'max'), 'max');
+  assert.strictEqual(reasoningEffortForTest.choose(GLM_MAX_FOR_TEST, 'high'), '');
+  assert.strictEqual(reasoningEffortForTest.choose(QWEN_FOR_TEST, 'xhigh'), 'xhigh');
+
+  assert.deepStrictEqual(reasoningEffortForTest.menuRows(GLM_MAX_FOR_TEST, ''), [
+    { value: 'max', label: 'Max', isDefault: false, checked: false },
+    { value: '', label: 'High', isDefault: true, checked: true },
+    { value: 'low', label: 'Low', isDefault: false, checked: false }
+  ]);
+  assert.deepStrictEqual(reasoningEffortForTest.menuRows(GLM_MAX_FOR_TEST, 'max').filter((r) => r.checked).map((r) => r.label), ['Max']);
+
+  const maxShown = reasoningEffortForTest.display(GLM_MAX_FOR_TEST, 'max');
+  assert.strictEqual(maxShown.changed, true);
+  assert.strictEqual(maxShown.effort, 'max');
+  assert.strictEqual(maxShown.title, 'Reasoning effort: Max. The default is High. The model default is Max.');
+});
+
+test('a capped chat with a level the model does not list is sent the capped default', () => {
+  // Medium carried over from another model; GLM 5.4 has no medium, so the chat is on its default.
+  assert.strictEqual(reasoningEffortForTest.send(GLM_MAX_FOR_TEST, 'medium'), 'high');
+  assert.strictEqual(reasoningEffortForTest.display(GLM_MAX_FOR_TEST, 'medium').effort, 'high');
+});
+
+test('a chat on a capped default follows the next model\'s default after a switch', () => {
+  // The chat saved '' on GLM 5.4, not High, so GPT runs at its own Medium with nothing sent.
+  const savedOnGlm = reasoningEffortForTest.resolve(GLM_MAX_FOR_TEST, '');
+  assert.strictEqual(savedOnGlm, '');
+  assert.strictEqual(reasoningEffortForTest.resolve(GPT_FOR_TEST, savedOnGlm), '');
+  assert.strictEqual(reasoningEffortForTest.send(GPT_FOR_TEST, savedOnGlm), '');
+  assert.strictEqual(reasoningEffortForTest.display(GPT_FOR_TEST, savedOnGlm).effort, 'medium');
+});
+
+test('a default at or below High, an unknown default, or one with nothing to cap to is not capped', () => {
+  [OPUS_FOR_TEST, GPT_FOR_TEST, GLM_FOR_TEST, GPT_PRO_FOR_TEST, HAIKU_FOR_TEST, MISTRAL_FOR_TEST, PLAIN_FOR_TEST, NO_DEFAULT_FOR_TEST].forEach((modelForTest) => {
+    assert.strictEqual(reasoningEffortForTest.send(modelForTest, ''), '', modelForTest.id);
+  });
+  assert.strictEqual(reasoningEffortForTest.send(null, ''), '');
+  // The list has not loaded: the chat's level is still sent.
+  assert.strictEqual(reasoningEffortForTest.send(null, 'xhigh'), 'xhigh');
+  assert.strictEqual(reasoningEffortForTest.send(OPUS_FOR_TEST, 'max'), 'max');
+
+  // Dropping to Off is not a lower level, so this model keeps Max.
+  assert.strictEqual(reasoningEffortForTest.chatDefault(MAX_OR_OFF_FOR_TEST), 'max');
+  assert.strictEqual(reasoningEffortForTest.send(MAX_OR_OFF_FOR_TEST, ''), '');
+  assert.strictEqual(reasoningEffortForTest.display(MAX_OR_OFF_FOR_TEST, '').title, 'Reasoning effort: Max (model default)');
+
+  // A listing that does not say reasoning is on: sending High could turn on thinking that was off.
+  const offByDefaultHigh = { id: 'example/off-xhigh', supportedEfforts: ['xhigh', 'high', 'none'], reasoningDefaultEffort: 'xhigh', reasoningDefaultOn: false };
+  assert.strictEqual(reasoningEffortForTest.send(offByDefaultHigh, ''), '');
+  assert.strictEqual(reasoningEffortForTest.display(offByDefaultHigh, '').label, 'Default');
 });
