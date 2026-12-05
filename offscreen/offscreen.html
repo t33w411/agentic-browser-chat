@@ -68,6 +68,7 @@
   <script src="../agent/compactor.js"></script>
   <script src="../agent/pageMutatorBatchGate.js"></script>
   <script src="../agent/researchMode.js"></script>
+  <script src="../agent/pageGuideRules.js"></script>
   <!-- Site notes: which page_act outcomes are recorded and how a note reads. The worker loads it too,
        for the store; the content scripts do not. -->
   <script src="../agent/siteNotesRules.js"></script>
@@ -76,6 +77,8 @@
   <script src="../agent/hooks/builtin/imageGenerationCap.js"></script>
   <script src="../agent/hooks/builtin/toolCallCap.js"></script>
   <script src="../agent/hooks/builtin/builtinGuideGate.js"></script>
+  <!-- Refuses page and tab actions while Guide me is on. Missing here, nothing refuses them. -->
+  <script src="../agent/hooks/builtin/guideMeGate.js"></script>
   <script src="agentRun.js"></script>
 </body>
 </html>

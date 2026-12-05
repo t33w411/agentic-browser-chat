@@ -24,7 +24,8 @@
     "abchat-toast-host": true,
     "abchat-layout-host": true,
     "abchat-quick-question-overlay": true,
-    "abchat-content-selector-menu-host": true
+    "abchat-content-selector-menu-host": true,
+    "abchat-guide-host": true
   };
   const extensionUiClassesForFlattenedContent = ["abchat-content-selector-tooltip", "abchat-toast"];
 

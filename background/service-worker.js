@@ -1,6 +1,7 @@
 importScripts(
   "../lib/dexie.min.js",
   "../shared/db.js",
+  "../agent/pageGuideRules.js",
   "./panelDataRepoImpl.js",
   "./apiLoggerImpl.js",
   "./pageActionLoggerImpl.js",
@@ -1596,6 +1597,10 @@ function runTabIdForServiceWorker(valueForRunTab, mapForRunTab, chatIdForRunTab)
 // told, or it reads that unchanged page as a click that did nothing and clicks again. This watches
 // for tabs the acting tab opens during one call. finish() stops watching and resolves the facts the
 // agent loop reads from a result's _openedTabs, or null when no tab opened.
+// How many of these watches are listening now. The guided-step move keeps its own onCreated
+// listener for good, so the tabs browser suite reads this count, not hasListeners(), to know each
+// watch stopped.
+var openedTabWatchesListeningForServiceWorker = 0;
 function watchTabsOpenedByActionForServiceWorker(openerTabIdForWatch) {
   const openedIdsForWatch = [];
   let watchingForWatch = false;
@@ -1607,10 +1612,12 @@ function watchTabsOpenedByActionForServiceWorker(openerTabIdForWatch) {
   try {
     chrome.tabs.onCreated.addListener(onCreatedForWatch);
     watchingForWatch = true;
+    openedTabWatchesListeningForServiceWorker += 1;
   } catch (eAddForWatch) { /* no tabs API: nothing to watch */ }
   const stopForWatch = function () {
     if (!watchingForWatch) return;
     watchingForWatch = false;
+    openedTabWatchesListeningForServiceWorker -= 1;
     try { chrome.tabs.onCreated.removeListener(onCreatedForWatch); } catch (eRemoveForWatch) { /* ignore */ }
   };
   return {
@@ -2315,6 +2322,155 @@ async function setSessionValueForServiceWorker(keyForServiceWorker, valueForServ
     );
   });
 }
+
+// ---- Guided steps across a page load ----
+// tools/pageGuide.js tells the worker when a step goes on a tab's page, when the user interacts with
+// the page while it shows, and when the user ends it. A page load ends the step in that document
+// without a word, so the next document in the tab asks here for the step it left, and gets it once.
+// Kept in chrome.storage.session, which outlives a worker recycle and is emptied by an extension
+// reload, so a reloaded copy never picks up a step the old one showed.
+const GUIDE_STEPS_SESSION_KEY_FOR_SERVICE_WORKER = "abchatGuideSteps";
+// A step nobody touched for this long is dropped, so a page opened in the tab much later does not
+// answer a chat the user walked away from.
+const GUIDE_STEP_TTL_MS_FOR_SERVICE_WORKER = 15 * 60 * 1000;
+// One step per tab; the cap only bounds tabs closed with a step showing.
+const GUIDE_STEPS_CAP_FOR_SERVICE_WORKER = 50;
+// A tab opened by the guided tab this soon after a click on the step's own control is where the
+// step goes on. A tab the page opens by itself, or after a click elsewhere, leaves the step alone.
+const GUIDE_STEP_NEW_TAB_WINDOW_MS_FOR_SERVICE_WORKER = 10000;
+let guideStepsQueueForServiceWorker = Promise.resolve();
+
+// Runs mutate(steps, now) on the stored map, one call at a time, so a touch that lands while a set
+// is still writing is not lost. Expired and surplus entries are dropped on every write.
+function updateGuideStepsForServiceWorker(mutateForGuideSteps) {
+  const runForGuideSteps = guideStepsQueueForServiceWorker.then(async function () {
+    const storedForGuideSteps = await getSessionValueForServiceWorker(GUIDE_STEPS_SESSION_KEY_FOR_SERVICE_WORKER);
+    const stepsForGuideSteps = storedForGuideSteps && typeof storedForGuideSteps === "object" ? storedForGuideSteps : {};
+    const nowForGuideSteps = Date.now();
+    Object.keys(stepsForGuideSteps).forEach(function (keyForExpiry) {
+      const recordForExpiry = stepsForGuideSteps[keyForExpiry];
+      const lastForExpiry = recordForExpiry
+        ? Math.max(Number(recordForExpiry.savedAt) || 0, Number(recordForExpiry.touchedAt) || 0)
+        : 0;
+      if (nowForGuideSteps - lastForExpiry > GUIDE_STEP_TTL_MS_FOR_SERVICE_WORKER) delete stepsForGuideSteps[keyForExpiry];
+    });
+    const resultForGuideSteps = mutateForGuideSteps(stepsForGuideSteps, nowForGuideSteps);
+    const keysForCap = Object.keys(stepsForGuideSteps);
+    if (keysForCap.length > GUIDE_STEPS_CAP_FOR_SERVICE_WORKER) {
+      keysForCap
+        .sort(function (aForCap, bForCap) { return (Number(stepsForGuideSteps[aForCap].savedAt) || 0) - (Number(stepsForGuideSteps[bForCap].savedAt) || 0); })
+        .slice(0, keysForCap.length - GUIDE_STEPS_CAP_FOR_SERVICE_WORKER)
+        .forEach(function (keyForCap) { delete stepsForGuideSteps[keyForCap]; });
+    }
+    await setSessionValueForServiceWorker(GUIDE_STEPS_SESSION_KEY_FOR_SERVICE_WORKER, stepsForGuideSteps);
+    return resultForGuideSteps;
+  });
+  guideStepsQueueForServiceWorker = runForGuideSteps.catch(function () {});
+  return runForGuideSteps;
+}
+
+function handleGuideStepMessageForServiceWorker(tabIdForGuide, messageForGuide) {
+  const keyForGuide = String(tabIdForGuide);
+  const actionForGuide = String(messageForGuide.action || "");
+  return updateGuideStepsForServiceWorker(function (stepsForGuide, nowForGuide) {
+    if (actionForGuide === "guideStepSet") {
+      const stepInForGuide = messageForGuide.step && typeof messageForGuide.step === "object" ? messageForGuide.step : {};
+      const chatIdForGuide = Number(stepInForGuide.chatId);
+      if (!Number.isFinite(chatIdForGuide) || chatIdForGuide <= 0) return { ok: false };
+      const rulesForGuide = (globalThis.ABChatAgent || {}).pageGuideRules || null;
+      const beforeForGuide = rulesForGuide ? rulesForGuide.normalizeVitals(stepInForGuide.before) : { url: "", title: "", dialogs: [] };
+      const startedAtForGuide = Number(stepInForGuide.startedAt);
+      stepsForGuide[keyForGuide] = {
+        chatId: chatIdForGuide,
+        instruction: String(stepInForGuide.instruction || "").slice(0, 300),
+        target: String(stepInForGuide.target || "").slice(0, 120),
+        before: beforeForGuide,
+        startedAt: Number.isFinite(startedAtForGuide) && startedAtForGuide > 0 ? startedAtForGuide : nowForGuide,
+        hidPanel: stepInForGuide.hidPanel === true,
+        // The chat's Guide me switch was on for the run that showed it: the next document shows the
+        // waiting card after it answers.
+        guideMe: stepInForGuide.guideMe === true,
+        // Controls clicked during a step with no control to point at, carried to the next document.
+        clicks: rulesForGuide ? rulesForGuide.normalizeClicks(stepInForGuide.clicks) : [],
+        savedAt: nowForGuide,
+        touchedAt: 0,
+        targetTouchedAt: 0
+      };
+      return { ok: true };
+    }
+    const recordForGuide = stepsForGuide[keyForGuide] || null;
+    const sameChatForGuide = !!recordForGuide
+      && (messageForGuide.chatId == null || Number(recordForGuide.chatId) === Number(messageForGuide.chatId));
+    // A step moved to another tab leaves { movedTo } behind, which only guideStepCheck reads.
+    if (actionForGuide === "guideStepCheck") {
+      if (recordForGuide && recordForGuide.movedTo) {
+        delete stepsForGuide[keyForGuide];
+        return { ok: true, moved: true, tabId: recordForGuide.movedTo };
+      }
+      return { ok: true, moved: false };
+    }
+    if (recordForGuide && recordForGuide.movedTo) {
+      if (actionForGuide === "guideStepTakePending" || actionForGuide === "guideStepClear") delete stepsForGuide[keyForGuide];
+      return { ok: true, step: null };
+    }
+    if (actionForGuide === "guideStepTouch") {
+      if (sameChatForGuide) {
+        recordForGuide.touchedAt = nowForGuide;
+        if (messageForGuide.onTarget === true) recordForGuide.targetTouchedAt = nowForGuide;
+        const clickRulesForGuide = (globalThis.ABChatAgent || {}).pageGuideRules || null;
+        if (messageForGuide.click && clickRulesForGuide) {
+          recordForGuide.clicks = clickRulesForGuide.normalizeClicks((Array.isArray(recordForGuide.clicks) ? recordForGuide.clicks : []).concat([messageForGuide.click]));
+        }
+      }
+      return { ok: true };
+    }
+    if (actionForGuide === "guideStepClear") {
+      if (sameChatForGuide) delete stepsForGuide[keyForGuide];
+      return { ok: true };
+    }
+    if (actionForGuide === "guideStepTakePending") {
+      if (recordForGuide) delete stepsForGuide[keyForGuide];
+      return { ok: true, step: recordForGuide };
+    }
+    return { ok: false };
+  });
+}
+
+// A click on a step's own control that opens a page in a new tab: the step goes on in that tab,
+// whose first document answers the chat the way a page load in the same tab does, and the old tab
+// is left a { movedTo } record its pending click reads before answering. Returns whether it moved.
+function moveGuideStepToOpenedTabForServiceWorker(openerTabIdForMove, newTabIdForMove) {
+  return updateGuideStepsForServiceWorker(function (stepsForMove, nowForMove) {
+    const openerKeyForMove = String(openerTabIdForMove);
+    const recordForMove = stepsForMove[openerKeyForMove];
+    if (!recordForMove || recordForMove.movedTo) return false;
+    const clickedAtForMove = Number(recordForMove.targetTouchedAt) || 0;
+    if (!clickedAtForMove || nowForMove - clickedAtForMove > GUIDE_STEP_NEW_TAB_WINDOW_MS_FOR_SERVICE_WORKER) return false;
+    stepsForMove[String(newTabIdForMove)] = Object.assign({}, recordForMove, {
+      movedFrom: openerTabIdForMove,
+      touchedAt: clickedAtForMove,
+      savedAt: nowForMove
+    });
+    stepsForMove[openerKeyForMove] = { movedTo: newTabIdForMove, chatId: recordForMove.chatId, savedAt: nowForMove, touchedAt: 0 };
+    return true;
+  });
+}
+
+// Registered at the top level, so a tab opened while the worker sleeps still wakes it. Only a tab
+// that opens in front takes the step: a link opened in the background (a ctrl-click) leaves the
+// user on the guided page, which answers the chat itself. The touch from the click can arrive just
+// after the tab is created, so a miss is tried once more.
+chrome.tabs.onCreated.addListener(function (tabForGuideMove) {
+  const openerForGuideMove = tabForGuideMove && typeof tabForGuideMove.openerTabId === "number" ? tabForGuideMove.openerTabId : null;
+  const newTabIdForGuideMove = tabForGuideMove && typeof tabForGuideMove.id === "number" ? tabForGuideMove.id : null;
+  if (openerForGuideMove === null || newTabIdForGuideMove === null || tabForGuideMove.active !== true) return;
+  moveGuideStepToOpenedTabForServiceWorker(openerForGuideMove, newTabIdForGuideMove).then(function (movedForGuide) {
+    if (movedForGuide) return;
+    setTimeout(function () {
+      moveGuideStepToOpenedTabForServiceWorker(openerForGuideMove, newTabIdForGuideMove).catch(function () {});
+    }, 500);
+  }).catch(function () {});
+});
 
 // Recovery design notes:
 // - Re-inject the tab in view and no other. Every other tab gets its copy when the user reaches
@@ -5256,6 +5412,27 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
     }
     Promise.resolve(sentForSelectorRelay)
       .then(function (resultForSelectorRelay) { sendResponseForServiceWorker({ ok: !!(resultForSelectorRelay && resultForSelectorRelay.ok) }); },
+        function () { sendResponseForServiceWorker({ ok: false }); });
+    return true;
+  }
+
+  // Guided steps (tools/pageGuide.js). Only a tab's top frame draws one, so a message from any other
+  // frame is refused.
+  if (
+    messageForServiceWorker.action === (actionsForServiceWorker.guideStepSet || "guideStepSet") ||
+    messageForServiceWorker.action === (actionsForServiceWorker.guideStepTouch || "guideStepTouch") ||
+    messageForServiceWorker.action === (actionsForServiceWorker.guideStepClear || "guideStepClear") ||
+    messageForServiceWorker.action === (actionsForServiceWorker.guideStepTakePending || "guideStepTakePending") ||
+    messageForServiceWorker.action === (actionsForServiceWorker.guideStepCheck || "guideStepCheck")
+  ) {
+    const tabForGuideStep = senderForServiceWorker && senderForServiceWorker.tab ? senderForServiceWorker.tab : null;
+    const tabIdForGuideStep = tabForGuideStep && typeof tabForGuideStep.id === "number" ? tabForGuideStep.id : null;
+    if (tabIdForGuideStep === null || (typeof senderForServiceWorker.frameId === "number" && senderForServiceWorker.frameId !== 0)) {
+      sendResponseForServiceWorker({ ok: false });
+      return false;
+    }
+    handleGuideStepMessageForServiceWorker(tabIdForGuideStep, messageForServiceWorker)
+      .then(function (resultForGuideStep) { sendResponseForServiceWorker(resultForGuideStep); },
         function () { sendResponseForServiceWorker({ ok: false }); });
     return true;
   }

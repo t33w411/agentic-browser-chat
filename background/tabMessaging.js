@@ -77,6 +77,7 @@
     "agent/pageViewRules.js",
     "agent/pageMessageRules.js",
     "agent/threadExpandRules.js",
+    "agent/pageGuideRules.js",
     "agent/toolExec.js",
     "agent/contextBuilder.js",
     "agent/client.js",
@@ -96,6 +97,7 @@
     "tools/pageLayoutRules.js",
     "tools/pageLayout.js",
     "tools/pageView.js",
+    "tools/pageGuide.js",
     "content/pageToolRunner.js",
     "content/main.js"
   ];

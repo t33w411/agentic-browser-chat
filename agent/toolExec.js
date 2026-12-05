@@ -10774,7 +10774,7 @@
       ? (elForPageFillForm.getAttribute('type') || 'text').toLowerCase()
       : '';
     if (typeForPageFillForm === 'hidden') return 'Hidden fields are blocked.';
-    if (typeForPageFillForm === 'password') return 'Password fields are blocked.';
+    if (typeForPageFillForm === 'password') return 'Password fields are blocked. Ask the user to fill it in, and point at it with page_guide.';
     if (typeForPageFillForm === 'file') return 'File inputs cannot be filled by this tool.';
 
     var sensitiveTextForPageFillForm = [
@@ -10788,7 +10788,7 @@
     ].join(' ');
     var sensitivePatternForPageFillForm = /(password|passcode|passwd|otp|one[-_\s]?time|two[-_\s]?factor|2fa|mfa|authenticator|verification[-_\s]?code|security[-_\s]?code|recovery[-_\s]?code|credit[-_\s]?card|card[-_\s]?number|cardholder|cc[-_]?num|cc[-_]?number|cc[-_]?name|cc[-_]?exp|cc[-_]?csc|cc[-_]?cvv|cvc|cvv|iban|bank[-_\s]?account|routing[-_\s]?number|ssn|social[-_\s]?security)/i;
     if (sensitivePatternForPageFillForm.test(sensitiveTextForPageFillForm)) {
-      return 'Sensitive field labels or attributes are blocked.';
+      return 'Sensitive field labels or attributes are blocked. Ask the user to fill it in, and point at it with page_guide.';
     }
     return '';
   }
@@ -17123,6 +17123,244 @@ self.onmessage = function (e) {
     }
   }
 
+  // ---- Tool: page_guide ----
+  //
+  // Shows the user one step to do themselves: a ring around a control from the latest snapshot and
+  // a card with the agent's instruction (tools/pageGuide.js draws both). It acts on nothing. The
+  // agent loop ends the run after a step is shown, and the user's reply carries a comparison of the
+  // page then and when the step ended (agent/pageGuideRules.js).
+
+  function pageGuideRulesForToolExec() {
+    return (globalScopeForToolExec.ABChatAgent || ns).pageGuideRules || null;
+  }
+
+  // A page reading for the comparison: the address, the title and the open dialogs by name.
+  function guideVitalsForToolExec() {
+    var dialogsForGuideVitals = [];
+    try {
+      dialogsForGuideVitals = snapshotOpenDialogsForPageQuery().map(function (dialogForGuideVitals) {
+        return (dialogForGuideVitals && (dialogForGuideVitals.label || dialogForGuideVitals.role)) || '';
+      });
+    } catch (eDialogsForGuideVitals) { dialogsForGuideVitals = []; }
+    return {
+      url: (typeof location !== 'undefined') ? location.href : '',
+      title: (typeof document !== 'undefined') ? document.title : '',
+      dialogs: dialogsForGuideVitals
+    };
+  }
+
+  // Whether a field holds something, never what it holds. '' for a control with no value.
+  function guideFieldStateForToolExec(elForGuideField) {
+    if (!elForGuideField || !elForGuideField.getAttribute) return '';
+    var tagForGuideField = String(elForGuideField.tagName || '').toUpperCase();
+    var typeForGuideField = String(elForGuideField.getAttribute('type') || '').toLowerCase();
+    var roleForGuideField = String(elForGuideField.getAttribute('role') || '').toLowerCase();
+    if (tagForGuideField === 'INPUT' && (typeForGuideField === 'checkbox' || typeForGuideField === 'radio')) {
+      return elForGuideField.checked === true ? 'checked' : 'unchecked';
+    }
+    if (roleForGuideField === 'checkbox' || roleForGuideField === 'radio' || roleForGuideField === 'switch') {
+      return elForGuideField.getAttribute('aria-checked') === 'true' ? 'checked' : 'unchecked';
+    }
+    if (tagForGuideField === 'INPUT' || tagForGuideField === 'TEXTAREA') {
+      return (typeof elForGuideField.value === 'string' && elForGuideField.value !== '') ? 'filled' : 'empty';
+    }
+    if (elForGuideField.isContentEditable === true) {
+      return String(elForGuideField.textContent || '').trim() ? 'filled' : 'empty';
+    }
+    return '';
+  }
+
+  // What a click during a step with no control to point at landed on: { role, label } for the
+  // nearest control on the click's path, or null for a click on text or empty space. A field is
+  // named only by its label, never by what it holds: its value, a text area's content and a typing
+  // surface's text are never read.
+  var GUIDE_CLICKED_CONTROL_SELECTOR_FOR_TOOL_EXEC = 'a[href], area[href], button, input, select, textarea, summary, label, ' +
+    '[role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="tab"], ' +
+    '[role="checkbox"], [role="radio"], [role="switch"], [role="option"], [role="treeitem"], [role="combobox"], ' +
+    '[role="textbox"], [role="searchbox"], [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]';
+  var GUIDE_LABEL_ONLY_ROLES_FOR_TOOL_EXEC = { textbox: true, searchbox: true, combobox: true, select: true, checkbox: true, radio: true, 'switch': true };
+  function guideClickedControlForToolExec(eventForClicked) {
+    if (!eventForClicked) return null;
+    var pathForClicked = typeof eventForClicked.composedPath === 'function' ? eventForClicked.composedPath() : [];
+    if (!pathForClicked.length && eventForClicked.target) pathForClicked = [eventForClicked.target];
+    var elForClicked = null;
+    for (var iForClicked = 0; iForClicked < pathForClicked.length; iForClicked++) {
+      var nodeForClicked = pathForClicked[iForClicked];
+      if (!nodeForClicked || nodeForClicked.nodeType !== 1) continue;
+      if (nodeForClicked === document.documentElement || nodeForClicked === document.body) break;
+      var matchesForClicked = false;
+      try { matchesForClicked = nodeForClicked.matches(GUIDE_CLICKED_CONTROL_SELECTOR_FOR_TOOL_EXEC); } catch (eMatchesForClicked) { matchesForClicked = false; }
+      if (matchesForClicked) { elForClicked = nodeForClicked; break; }
+    }
+    if (!elForClicked) return null;
+    // A click on a label is a click on its control.
+    if (elForClicked.tagName === 'LABEL') {
+      if (!elForClicked.control) return null;
+      elForClicked = elForClicked.control;
+    }
+    var tagForClicked = String(elForClicked.tagName || '').toUpperCase();
+    var typeForClicked = String(elForClicked.getAttribute('type') || '').toLowerCase();
+    if (tagForClicked === 'INPUT' && typeForClicked === 'hidden') return null;
+    var explicitRoleForClicked = String(elForClicked.getAttribute('role') || '').trim().toLowerCase().split(/\s+/)[0] || '';
+    var roleForClicked = explicitRoleForClicked
+      || (elForClicked.isContentEditable === true && tagForClicked !== 'INPUT' && tagForClicked !== 'TEXTAREA' ? 'textbox' : '')
+      || (tagForClicked === 'SUMMARY' ? 'button' : '')
+      || intrinsicRoleForObserve(elForClicked, '');
+    var isButtonInputForClicked = tagForClicked === 'INPUT' && /^(submit|button|reset|image)$/.test(typeForClicked);
+    var labelOnlyForClicked = GUIDE_LABEL_ONLY_ROLES_FOR_TOOL_EXEC[roleForClicked] === true
+      || elForClicked.isContentEditable === true
+      || ((tagForClicked === 'INPUT' || tagForClicked === 'TEXTAREA' || tagForClicked === 'SELECT') && !isButtonInputForClicked);
+    var labelForClicked = '';
+    try {
+      labelForClicked = labelOnlyForClicked
+        ? (resolveFormFieldLabelForPageQuery(elForClicked) || String(elForClicked.getAttribute('placeholder') || ''))
+        : (resolveClickableLabelForPageQuery(elForClicked, 60) || '');
+    } catch (eLabelForClicked) { labelForClicked = ''; }
+    return { role: roleForClicked, label: String(labelForClicked || '').replace(/\s+/g, ' ').trim().slice(0, 60) };
+  }
+
+  // The control a step points at, found again after the page redrew it: the same node while it is
+  // still in the page, else the node at its selector when the fingerprint and the row still match.
+  // null when it is gone. Unlike resolveObserveRefForToolExec this does not need the ref to be in
+  // the latest snapshot, since the user, not the model, acts on it, and a later snapshot of the
+  // same page must not make the ring disappear.
+  function relocateGuideTargetForToolExec(entryForGuideTarget, lastElForGuideTarget) {
+    if (lastElForGuideTarget && lastElForGuideTarget.isConnected) return lastElForGuideTarget;
+    if (!entryForGuideTarget || !entryForGuideTarget.selector || typeof document === 'undefined') return null;
+    var foundForGuideTarget = null;
+    try { foundForGuideTarget = document.querySelector(entryForGuideTarget.selector); } catch (eFindForGuideTarget) { foundForGuideTarget = null; }
+    if (!foundForGuideTarget) return null;
+    if (entryForGuideTarget.fingerprint && getElementFingerprintForPageQuery(foundForGuideTarget) !== entryForGuideTarget.fingerprint) return null;
+    if (lastElForGuideTarget && !sameRowForRelocatedRefToolExec(lastElForGuideTarget, foundForGuideTarget)) return null;
+    return foundForGuideTarget;
+  }
+
+  // Refs from 100,000 up belong to an embedded app read over CDP, and from 1,000,000 up to an
+  // iframe's own copy of the page tools. Neither is a node in this document, so neither can carry a ring.
+  var GUIDE_EMBEDDED_REF_FLOOR_FOR_TOOL_EXEC = 100000;
+
+  async function pageGuideToolForToolExec(argsForGuide, contextForGuide) {
+    argsForGuide = argsForGuide || {};
+    contextForGuide = contextForGuide || {};
+    var rulesForGuide = pageGuideRulesForToolExec();
+    if (!rulesForGuide) return { ok: false, error: 'page_guide is not available in this tab yet. The page may still be loading.' };
+    var instructionForGuide = rulesForGuide.normalizeInstruction(argsForGuide.instruction);
+    if (instructionForGuide.error) return { ok: false, error: instructionForGuide.error };
+    if (typeof document === 'undefined' || !document.body) return { ok: false, error: 'No document body available.' };
+    var overlayForGuide = (globalScopeForToolExec.ABChatContent || {}).pageGuide;
+    if (!overlayForGuide || typeof overlayForGuide.show !== 'function') {
+      return { ok: false, error: 'page_guide is not available in this tab yet. The page may still be loading.' };
+    }
+    var chatIdForGuide = Number(contextForGuide.chatId);
+    if (!Number.isFinite(chatIdForGuide) || chatIdForGuide <= 0) {
+      return { ok: false, error: 'page_guide needs the chat it belongs to, so the user\'s Done reaches it.' };
+    }
+
+    // Models pass ref:0 to mean "no ref", as they do for page_act scroll and press.
+    var rawRefForGuide = argsForGuide.ref;
+    var hasRefForGuide = !(rawRefForGuide == null || rawRefForGuide === 0 || rawRefForGuide === '0' || rawRefForGuide === '');
+    var elForGuide = null;
+    var entryForGuide = null;
+    var targetLabelForGuide = '';
+    var destructiveForGuide = '';
+    if (hasRefForGuide) {
+      var refNumberForGuide = Number(rawRefForGuide);
+      if (!Number.isInteger(refNumberForGuide) || refNumberForGuide < 0) {
+        return { ok: false, error: 'ref must be a whole number from the latest page_observe or page_read find_text result, or left out for a step with no control on this page.' };
+      }
+      if (refNumberForGuide >= GUIDE_EMBEDDED_REF_FLOOR_FOR_TOOL_EXEC) {
+        return {
+          ok: false,
+          error: 'Ref ' + refNumberForGuide + ' is inside an embedded frame or app, where page_guide cannot draw. Call page_guide again ' +
+            'without ref, and say in the instruction which part of the page holds the control and what it is labelled.'
+        };
+      }
+      var resolvedForGuide = resolveObserveRefForToolExec(refNumberForGuide);
+      if (!resolvedForGuide.ok && observeRegistryForToolExec.regions[String(refNumberForGuide)]) {
+        return {
+          ok: false,
+          error: 'Ref ' + refNumberForGuide + ' is a region from omitted, not a control. Call page_observe with within: ' + refNumberForGuide +
+            ' to list its controls, then point at one of their refs.'
+        };
+      }
+      if (!resolvedForGuide.ok) {
+        var freshForGuide = finalizeObserveSnapshotForToolExec(buildObserveSnapshotForToolExec({ max_items: POST_ACTION_MAX_ITEMS_FOR_TOOL_EXEC }));
+        var reasonForGuide = resolvedForGuide.not_shown
+          ? 'Ref ' + refNumberForGuide + ' was not one of the refs returned to you in the latest page_observe or page_read find_text result. Do not guess or offset a ref.'
+          : resolvedForGuide.unknown
+            ? 'Ref ' + refNumberForGuide + ' is not in the current snapshot.'
+            : 'Ref ' + refNumberForGuide + ' is no longer on the page (it changed or was removed).';
+        var staleForGuide = {
+          ok: false, stale_ref: true,
+          error: reasonForGuide + ' Here is the current page; pick a ref from it.',
+          snapshotId: freshForGuide.snapshotId, page: freshForGuide.page, counts: freshForGuide.counts
+        };
+        copySnapshotWindowFieldsForToolExec(staleForGuide, freshForGuide);
+        if (freshForGuide.items) staleForGuide.items = freshForGuide.items;
+        if (freshForGuide.text != null) staleForGuide.text = freshForGuide.text;
+        return staleForGuide;
+      }
+      elForGuide = resolvedForGuide.el;
+      var registryEntryForGuide = resolvedForGuide.descriptor || {};
+      // Copied, because the registry is rebuilt by the next snapshot while the step stays on screen.
+      entryForGuide = { selector: registryEntryForGuide.selector || '', fingerprint: registryEntryForGuide.fingerprint || '' };
+      targetLabelForGuide = rulesForGuide.targetLabel(registryEntryForGuide.role, registryEntryForGuide.label);
+      if (!isElementVisibleForPageQuery(elForGuide)) {
+        return {
+          ok: false,
+          error: 'Ref ' + refNumberForGuide + ' is not visible on the page (hidden or collapsed), so the user cannot act on it. ' +
+            'Point at the control that shows it first.'
+        };
+      }
+      if (!isElementInViewportForPageQuery(elForGuide)) {
+        try { elForGuide.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }); } catch (eScrollForGuide) {
+          try { elForGuide.scrollIntoView(); } catch (eScrollPlainForGuide) { /* the card offers Show me instead */ }
+        }
+      }
+      if (isElementCoveredForObserve(elForGuide)) {
+        return {
+          ok: false,
+          error: 'Ref ' + refNumberForGuide + ' is covered by something else on the page, such as a dialog, banner or menu, so the user ' +
+            'cannot reach it. Point at whatever closes that first.'
+        };
+      }
+      try {
+        destructiveForGuide = describesDestructiveTargetForToolExec(describeElementForPageActForToolExec(elForGuide), elForGuide, true) || '';
+      } catch (eDestructiveForGuide) { destructiveForGuide = ''; }
+    }
+
+    var shownForGuide;
+    try {
+      shownForGuide = overlayForGuide.show({
+        chatId: chatIdForGuide,
+        runId: contextForGuide.runId != null ? contextForGuide.runId : null,
+        toolCallId: contextForGuide.toolCallId != null ? contextForGuide.toolCallId : null,
+        instruction: instructionForGuide.text,
+        target: targetLabelForGuide,
+        el: elForGuide,
+        relocate: entryForGuide
+          ? function (lastElForRelocate) { return relocateGuideTargetForToolExec(entryForGuide, lastElForRelocate); }
+          : null,
+        destructive: !!destructiveForGuide,
+        // Set by the agent loop, never by the model: the chat's Guide me switch was on for this run.
+        guideMe: argsForGuide._guideMe === true
+      });
+    } catch (eShowForGuide) {
+      return { ok: false, error: 'The step could not be shown: ' + ((eShowForGuide && eShowForGuide.message) || String(eShowForGuide)) };
+    }
+    if (!shownForGuide || shownForGuide.ok !== true) {
+      return { ok: false, error: (shownForGuide && shownForGuide.error) || 'The step could not be shown.' };
+    }
+    var resultForGuide = {
+      ok: true,
+      shown: true,
+      target: targetLabelForGuide || null,
+      note: 'The step is on the page. Your turn ends here; the user replies when it is done, and the reply says what changed.'
+    };
+    if (destructiveForGuide) resultForGuide.destructive_warning = true;
+    return resultForGuide;
+  }
+
   async function executeToolForToolExec(name, args, context) {
     args = args || {};
     switch (name) {
@@ -17137,6 +17375,7 @@ self.onmessage = function (e) {
       case 'page_act':              return pageActRefToolForToolExec(args, context);
       case 'page_read':             return pageReadToolForToolExec(args, context);
       case 'page_spreadsheet':      return runLoggedPageMutatorForToolExec('page_spreadsheet', args, context, pageSpreadsheetToolForToolExec);
+      case 'page_guide':            return pageGuideToolForToolExec(args, context);
       case 'page_layout':
         // scan is a read; apply, undo and reset change the page and are logged like page_act.
         return String(args.operation || '') === 'scan'
@@ -17167,6 +17406,15 @@ self.onmessage = function (e) {
   }
 
   ns.executeTool = executeToolForToolExec;
+  // What tools/pageGuide.js reads to compare the page when a step ended with the page when it was
+  // shown, including on the next page after a navigation, where no page_guide call runs.
+  ns.pageGuideProbe = {
+    vitals: guideVitalsForToolExec,
+    signature: elementStateSignatureForToolExec,
+    visible: isElementVisibleForPageQuery,
+    fieldState: guideFieldStateForToolExec,
+    clickedControl: guideClickedControlForToolExec
+  };
   // An iframe copy's half of a look (content/frameMain.js): the boxes of its listed controls and of
   // the acted one, in its own window. The worker moves them into the top window and adds them to the
   // top frame's capture, which this frame cannot take.

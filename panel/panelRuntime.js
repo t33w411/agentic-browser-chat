@@ -42,6 +42,10 @@
   var _exposedHandleRemoteStreamEventForPanelRuntime = null;
   var _exposedHandlePdfOcrJobEventForPanelRuntime = null;
   var _exposedRunDelegatedPageToolForPanelRuntime = null;
+  // tools/pageGuide.js answers a chat through this when a guided step ends on the page, and asks the
+  // second whether the run its answer started is still going, for the Guide me waiting card.
+  var _exposedSendGuideStepReplyForPanelRuntime = null;
+  var _exposedIsChatRunActiveForPanelRuntime = null;
   var _exposedSetReducedPaneForPanelRuntime = null;
   var _exposedSetChatSubTabForPanelRuntime = null;
   var _exposedSetNoteSubTabForPanelRuntime = null;
@@ -505,6 +509,7 @@
         hasAttachments: Boolean(srcForStore.hasAttachments),
         lastModel: typeof srcForStore.lastModel === 'string' ? srcForStore.lastModel : '',
         lastReasoningEffort: typeof srcForStore.lastReasoningEffort === 'string' ? srcForStore.lastReasoningEffort : '',
+        guideMe: srcForStore.guideMe === true,
         compactionSummary: typeof srcForStore.compactionSummary === 'string' ? srcForStore.compactionSummary : '',
         compactedThroughMessageId: srcForStore.compactedThroughMessageId != null ? srcForStore.compactedThroughMessageId : null,
         compactionUpdatedAt: typeof srcForStore.compactionUpdatedAt === 'string' ? srcForStore.compactionUpdatedAt : '',
@@ -594,9 +599,39 @@
           ? safeMessageForPanelRuntime.sentFromTabId
           : 0,
         reasoningEffort: typeof safeMessageForPanelRuntime.reasoningEffort === 'string' ? safeMessageForPanelRuntime.reasoningEffort : '',
+        // The comparison a guided step left on the reply that ended it. Kept so a fork or a rewrite
+        // of this message keeps the note the agent loop builds from it.
+        guideStep: normalizeGuideStepForPanelRuntime(safeMessageForPanelRuntime.guideStep),
+        // Saved by the agent loop from the chat's Guide me switch. The loop adds the Guide me note from
+        // it in every later request, so a fork or a resend that dropped it would change that message.
+        guideMe: safeMessageForPanelRuntime.guideMe === true,
         createdAt: typeof safeMessageForPanelRuntime.createdAt === 'string' ? safeMessageForPanelRuntime.createdAt : '',
         _persistedToDb: safeMessageForPanelRuntime._persistedToDb === false ? false : true
       };
+    }
+
+    // The marker on a user message that ended a guided step, or ''. Not an attachment and not
+    // previewable, so it carries no data-action.
+    const GUIDE_STEP_CHIP_TEXT_FOR_PANEL_RUNTIME = {
+      done: { label: 'Step done', title: 'You pressed Done on a step. The assistant was told how the page changed.' },
+      clicked: { label: 'Step done', title: 'You clicked the control a step pointed at. The assistant was told how the page changed.' },
+      message: { label: 'Step ended', title: 'Sent while a step was showing. The assistant was told how the page changed.' },
+      navigated: { label: 'Page changed', title: 'The page changed while a step was showing. The assistant was told how.' },
+      // A navigated record with newTab: the click opened the page in a new tab, which answered.
+      newTab: { label: 'New tab', title: 'Your click on the step opened a page in a new tab. The assistant now works in that tab.' }
+    };
+    function guideStepChipHtmlForPanelRuntime(guideStepForChip) {
+      const keyForGuideChip = guideStepForChip && guideStepForChip.how === 'navigated' && guideStepForChip.newTab === true ? 'newTab' : (guideStepForChip && guideStepForChip.how);
+      const textForGuideChip = keyForGuideChip && GUIDE_STEP_CHIP_TEXT_FOR_PANEL_RUNTIME[keyForGuideChip];
+      if (!textForGuideChip) return '';
+      return `<span class="m-chip m-chip-guide" title="${escHtml(textForGuideChip.title)}">${ic.guide12 || ''} ${escHtml(textForGuideChip.label)}</span>`;
+    }
+
+    // agent/pageGuideRules.js's stored shape, or null. That file loads before this one.
+    function normalizeGuideStepForPanelRuntime(valueForGuideStep) {
+      const rulesForGuideStep = (globalThis.ABChatAgent || {}).pageGuideRules;
+      if (!rulesForGuideStep || typeof rulesForGuideStep.normalizeGuideStep !== 'function') return null;
+      return rulesForGuideStep.normalizeGuideStep(valueForGuideStep);
     }
 
     function getChatSummaryFromTextForPanelRuntime(textForPanelRuntime) {
@@ -669,6 +704,7 @@
         updatedAt: updatedAtForPanelRuntime,
         lastModel: typeof safeChatForPanelRuntime.lastModel === 'string' ? safeChatForPanelRuntime.lastModel : '',
         lastReasoningEffort: typeof safeChatForPanelRuntime.lastReasoningEffort === 'string' ? safeChatForPanelRuntime.lastReasoningEffort : '',
+        guideMe: safeChatForPanelRuntime.guideMe === true,
         compactionSummary: typeof safeChatForPanelRuntime.compactionSummary === 'string' ? safeChatForPanelRuntime.compactionSummary : '',
         compactedThroughMessageId: safeChatForPanelRuntime.compactedThroughMessageId != null
           ? safeChatForPanelRuntime.compactedThroughMessageId
@@ -3439,8 +3475,11 @@
         const researchChipHtmlForPanelRuntime = msg.research === true
           ? `<span class="m-chip m-chip-research" title="Sent with Deep research">${ic.telescope12 || ''} Deep research</span>`
           : '';
-        const chipsHtml = ((msg.chips || []).length || researchChipHtmlForPanelRuntime)
-          ? `<div class="msg-chips">${researchChipHtmlForPanelRuntime}${(msg.chips || []).map(function (c, chipIndexForPanelRuntime) {
+        // A reply that ended a guided step. Its title says how, since the comparison sent with it is
+        // not shown in the chat.
+        const guideChipHtmlForPanelRuntime = guideStepChipHtmlForPanelRuntime(msg.guideStep);
+        const chipsHtml = ((msg.chips || []).length || researchChipHtmlForPanelRuntime || guideChipHtmlForPanelRuntime)
+          ? `<div class="msg-chips">${researchChipHtmlForPanelRuntime}${guideChipHtmlForPanelRuntime}${(msg.chips || []).map(function (c, chipIndexForPanelRuntime) {
               const chipTypeForPanelRuntime = String((c && c.type) || 'file').replace(/[^a-z0-9_-]/gi, '').toLowerCase();
               const chipLabelForPanelRuntime = escHtml(truncateChipLabelForPanelRuntime(String((c && c.label) || 'Attachment')));
               const chipKindForPanelRuntime = String((c && c.kind) || '').replace(/[^a-z0-9_-]/gi, '').toLowerCase();
@@ -4677,6 +4716,7 @@
           NEW_CHAT_DRAFT_SCOPE_FOR_PANEL_RUNTIME,
           { discardPreviousScope: true }
         );
+        syncComposerGuideMeUiForPanelRuntime();
         S.hiddenPairIds = new Set();
         S.chatEditingMsgId = null;
         backFromChat();
@@ -5887,6 +5927,7 @@
       S.activeChatId = null;
       writePanelStateSyncForPanelRuntime({ activeChatId: null });
       switchInputDraftScopeForPanelRuntime(NEW_CHAT_DRAFT_SCOPE_FOR_PANEL_RUNTIME);
+      syncComposerGuideMeUiForPanelRuntime();
       clearSessionTokenCounterForPanelRuntime();
       // Re-sync the composer for the now-empty (null) active chat. Without this, switching
       // here while another chat is still responding leaves the textarea disabled and the
@@ -5940,6 +5981,7 @@
         el.classList.toggle('active', Number(el.dataset.chatId) === id);
       });
       const chatForSelect = CHAT_STORE_FOR_PANEL_RUNTIME[id];
+      syncComposerGuideMeUiForPanelRuntime();
       // The chat's reasoning effort, staged for the next send like its model. Set before the model
       // below, whose label sync redraws the effort control.
       composerReasoningEffortForPanelRuntime = (chatForSelect && typeof chatForSelect.lastReasoningEffort === 'string')
@@ -8439,6 +8481,8 @@
             }
           }
           applyStoredReasoningEffortForPanelRuntime(activeStoreForModelSync);
+          // Guide me turned on or off for this chat in another tab.
+          syncComposerGuideMeUiForPanelRuntime();
         }
 
         CHAT_ORDER_FOR_PANEL_RUNTIME.forEach(function (idForRefresh, idxForRefresh) {
@@ -9128,6 +9172,7 @@
             }
           }
           applyStoredReasoningEffortForPanelRuntime(activeStoreForModelApply);
+          syncComposerGuideMeUiForPanelRuntime();
         }
 
         // Sidebar list item DOM sync — always, even when not active (because
@@ -15899,9 +15944,85 @@
       // A submit owns the composer until it finishes, the same rule chip removal follows.
       if (draftMountedScopeForPanelRuntime === draftScopeLockedForSendForPanelRuntime) return;
       setComposerResearchForPanelRuntime(!composerResearchOnForPanelRuntime);
+      // Deep research and Guide me never apply together: research keeps calling tools until it has
+      // searched and read enough, and a Guide me run ends at every step.
+      if (composerResearchOnForPanelRuntime && isGuideMeOnForPanelRuntime()) setGuideMeForPanelRuntime(false);
       saveDraftForPanelRuntime();
       const taForResearchToggle = root.querySelector('.chat-textarea');
       if (taForResearchToggle && !taForResearchToggle.disabled) taForResearchToggle.focus();
+    }
+
+    // Guide me: the assistant shows each step on the page with page_guide and the user does it. It is
+    // a switch on the chat and stays on until turned off, so the Done and Continue a step sends carry
+    // it as well as the composer's messages; the agent loop copies it onto each message when its run
+    // starts. On a chat it is CHAT_STORE's guideMe, saved with updateChat and mirrored to other tabs by
+    // the chat refresh. Before the chat exists it is part of the new-chat draft, and the first send
+    // creates the chat with it.
+    var composerGuideMeForNewChatForPanelRuntime = false;
+
+    function activeChatIdForGuideMeForPanelRuntime() {
+      const hasActiveForGuideMe = S.activeChatId !== null && S.activeChatId !== undefined && S.activeChatId !== '';
+      const idForGuideMe = Number(S.activeChatId);
+      return hasActiveForGuideMe && Number.isFinite(idForGuideMe) && CHAT_STORE_FOR_PANEL_RUNTIME[idForGuideMe] ? idForGuideMe : null;
+    }
+
+    function isGuideMeOnForPanelRuntime() {
+      const chatIdForGuideMeOn = activeChatIdForGuideMeForPanelRuntime();
+      if (chatIdForGuideMeOn !== null) return CHAT_STORE_FOR_PANEL_RUNTIME[chatIdForGuideMeOn].guideMe === true;
+      return composerGuideMeForNewChatForPanelRuntime;
+    }
+
+    // Like the Deep research chip: a whole line of the chips bar while on, and the "+" menu's item.
+    function syncComposerGuideMeUiForPanelRuntime() {
+      const onForGuideMeUi = isGuideMeOnForPanelRuntime();
+      const chipForGuideMeUi = root.getElementById('composer-guide-chip');
+      if (chipForGuideMeUi) chipForGuideMeUi.classList.toggle('hidden', !onForGuideMeUi);
+      const itemForGuideMeUi = root.getElementById('ap-guide-item');
+      if (itemForGuideMeUi) {
+        itemForGuideMeUi.setAttribute('aria-pressed', onForGuideMeUi ? 'true' : 'false');
+        itemForGuideMeUi.classList.toggle('is-on', onForGuideMeUi);
+      }
+    }
+
+    function setGuideMeForPanelRuntime(onForSetGuideMe) {
+      const nextForSetGuideMe = Boolean(onForSetGuideMe);
+      if (nextForSetGuideMe && composerResearchOnForPanelRuntime) {
+        setComposerResearchForPanelRuntime(false);
+        saveDraftForPanelRuntime();
+      }
+      const chatIdForSetGuideMe = activeChatIdForGuideMeForPanelRuntime();
+      if (chatIdForSetGuideMe === null) {
+        composerGuideMeForNewChatForPanelRuntime = nextForSetGuideMe;
+        syncComposerGuideMeUiForPanelRuntime();
+        saveDraftForPanelRuntime();
+        return;
+      }
+      const chatForSetGuideMe = CHAT_STORE_FOR_PANEL_RUNTIME[chatIdForSetGuideMe];
+      chatForSetGuideMe.guideMe = nextForSetGuideMe;
+      syncComposerGuideMeUiForPanelRuntime();
+      const repoForSetGuideMe = getPanelDataRepoForPanelRuntime();
+      if (repoForSetGuideMe && typeof repoForSetGuideMe.updateChat === 'function') {
+        // The chat's own updatedAt, so flipping the switch does not move the chat to the top of the list.
+        Promise.resolve(repoForSetGuideMe.updateChat(chatIdForSetGuideMe, {
+          guideMe: nextForSetGuideMe,
+          updatedAt: chatForSetGuideMe.updatedAt || undefined
+        })).catch(function () {
+          // The agent loop reads the saved chat, so the switch must not show a state it does not have.
+          chatForSetGuideMe.guideMe = !nextForSetGuideMe;
+          syncComposerGuideMeUiForPanelRuntime();
+          const toastForGuideMe = ABChatContent && ABChatContent.ui && ABChatContent.ui.toast;
+          if (toastForGuideMe && typeof toastForGuideMe.show === 'function') {
+            toastForGuideMe.show('Guide me could not be saved for this chat. Try again.', { durationMs: 4000 });
+          }
+        });
+      }
+    }
+
+    function toggleComposerGuideMeForPanelRuntime() {
+      if (draftMountedScopeForPanelRuntime === draftScopeLockedForSendForPanelRuntime) return;
+      setGuideMeForPanelRuntime(!isGuideMeOnForPanelRuntime());
+      const taForGuideMeToggle = root.querySelector('.chat-textarea');
+      if (taForGuideMeToggle && !taForGuideMeToggle.disabled) taForGuideMeToggle.focus();
     }
 
     // Ordering rules live in panelDraftSync.js so they can be exercised without a browser. Read
@@ -15957,7 +16078,7 @@
 
     function normalizeInputDraftForPanelRuntime(draftForNormalize) {
       const rulesForNormalize = getDraftSyncRulesForPanelRuntime();
-      if (!rulesForNormalize) return { text: '', research: false, chips: [] };
+      if (!rulesForNormalize) return { text: '', research: false, guideMe: false, chips: [] };
       return rulesForNormalize.normalizeDraft(draftForNormalize);
     }
 
@@ -15972,6 +16093,8 @@
       return normalizeInputDraftForPanelRuntime({
         text: taForDraft ? taForDraft.value : '',
         research: composerResearchOnForPanelRuntime,
+        // Only the new-chat draft holds it; a chat keeps its own on the chat record.
+        guideMe: draftMountedScopeForPanelRuntime === NEW_CHAT_DRAFT_SCOPE_FOR_PANEL_RUNTIME && composerGuideMeForNewChatForPanelRuntime,
         chips: collectDraftChipsForPanelRuntime()
       });
     }
@@ -16100,10 +16223,16 @@
       // rebuilds the chips.
       const currentForDraftApply = collectCurrentInputDraftForPanelRuntime();
       const contentChangedForApply =
-        serializeInputDraftForPanelRuntime(Object.assign({}, currentForDraftApply, { research: false }))
-          !== serializeInputDraftForPanelRuntime(Object.assign({}, normalizedForDraftApply, { research: false }));
+        serializeInputDraftForPanelRuntime(Object.assign({}, currentForDraftApply, { research: false, guideMe: false }))
+          !== serializeInputDraftForPanelRuntime(Object.assign({}, normalizedForDraftApply, { research: false, guideMe: false }));
       if (currentForDraftApply.research !== normalizedForDraftApply.research) {
         setComposerResearchForPanelRuntime(normalizedForDraftApply.research);
+      }
+      // A chat's drafts never hold it, so applying one also clears what the new-chat scope left.
+      const guideMeFromDraftForApply = draftMountedScopeForPanelRuntime === NEW_CHAT_DRAFT_SCOPE_FOR_PANEL_RUNTIME && normalizedForDraftApply.guideMe === true;
+      if (composerGuideMeForNewChatForPanelRuntime !== guideMeFromDraftForApply) {
+        composerGuideMeForNewChatForPanelRuntime = guideMeFromDraftForApply;
+        syncComposerGuideMeUiForPanelRuntime();
       }
       if (contentChangedForApply) {
         draftApplyingForPanelRuntime = true;
@@ -16429,7 +16558,7 @@
       return maxId + 1;
     }
 
-    function createNewLocalChatForPanelRuntime(firstText, chatTypeForPanelRuntime, isPinnedForPanelRuntime, lastModelForPanelRuntime, lastReasoningEffortForPanelRuntime) {
+    function createNewLocalChatForPanelRuntime(firstText, chatTypeForPanelRuntime, isPinnedForPanelRuntime, lastModelForPanelRuntime, lastReasoningEffortForPanelRuntime, guideMeForLocalChat) {
       const chatIdForPanelRuntime = getNextChatIdForPanelRuntime();
       const nowForPanelRuntime = new Date().toISOString();
       const titleForPanelRuntime = (firstText || 'New chat').slice(0, 80);
@@ -16442,6 +16571,7 @@
         hasAttachments: false,
         lastModel: typeof lastModelForPanelRuntime === 'string' ? lastModelForPanelRuntime : '',
         lastReasoningEffort: typeof lastReasoningEffortForPanelRuntime === 'string' ? lastReasoningEffortForPanelRuntime : '',
+        guideMe: guideMeForLocalChat === true,
         messages: [],
         createdAt: nowForPanelRuntime,
         updatedAt: nowForPanelRuntime
@@ -16458,6 +16588,8 @@
       const chatTypeForPanelRuntime = optsForPanelRuntime.chatType === 'quickq' ? 'quickq' : 'chat';
       const lastModelForPanelRuntime = typeof optsForPanelRuntime.lastModel === 'string' ? optsForPanelRuntime.lastModel : '';
       const lastReasoningEffortForNewChat = typeof optsForPanelRuntime.lastReasoningEffort === 'string' ? optsForPanelRuntime.lastReasoningEffort : '';
+      // Guide me turned on in the composer before the chat existed.
+      const guideMeForNewChat = optsForPanelRuntime.guideMe === true;
       const panelDataRepoForPanelRuntime = getPanelDataRepoForPanelRuntime();
       if (panelDataRepoForPanelRuntime && typeof panelDataRepoForPanelRuntime.createChat === 'function') {
         try {
@@ -16467,16 +16599,17 @@
             type: chatTypeForPanelRuntime,
             isPinned: Boolean(optsForPanelRuntime.isPinned),
             lastModel: lastModelForPanelRuntime,
-            lastReasoningEffort: lastReasoningEffortForNewChat
+            lastReasoningEffort: lastReasoningEffortForNewChat,
+            guideMe: guideMeForNewChat
           });
           refreshChatStoreFromPersistedForPanelRuntime(createdChatForPanelRuntime, { prepend: true });
           syncSearchIndexForPanelRuntime('chats', 'add', Number(createdChatForPanelRuntime.id), CHAT_STORE_FOR_PANEL_RUNTIME[Number(createdChatForPanelRuntime.id)]);
           return Number(createdChatForPanelRuntime.id);
         } catch (errorForPanelRuntime) {
-          return createNewLocalChatForPanelRuntime(firstText, chatTypeForPanelRuntime, Boolean(optsForPanelRuntime.isPinned), lastModelForPanelRuntime, lastReasoningEffortForNewChat);
+          return createNewLocalChatForPanelRuntime(firstText, chatTypeForPanelRuntime, Boolean(optsForPanelRuntime.isPinned), lastModelForPanelRuntime, lastReasoningEffortForNewChat, guideMeForNewChat);
         }
       }
-      return createNewLocalChatForPanelRuntime(firstText, chatTypeForPanelRuntime, Boolean(optsForPanelRuntime.isPinned), lastModelForPanelRuntime, lastReasoningEffortForNewChat);
+      return createNewLocalChatForPanelRuntime(firstText, chatTypeForPanelRuntime, Boolean(optsForPanelRuntime.isPinned), lastModelForPanelRuntime, lastReasoningEffortForNewChat, guideMeForNewChat);
     }
 
     function getChatMessagesAreaForPanelRuntime() {
@@ -17274,6 +17407,8 @@
             default:           return 'Editing spreadsheet';
           }
         }
+        case 'page_guide':
+          return 'Showing you a step' + quotedRefNameForLiveTurn(args.ref);
         case 'page_layout': {
           switch (args.operation) {
             case 'scan':  return 'Scanning page layout';
@@ -19448,6 +19583,70 @@
       }
     }
 
+    // The comparison for a message that ends a guided step showing on this page, or null.
+    function takeGuideStepOutcomeForPanelRuntime(chatIdForGuideTake) {
+      const guideForTake = (globalThis.ABChatContent || {}).pageGuide;
+      if (!guideForTake || typeof guideForTake.takeOutcome !== 'function') return null;
+      try {
+        return guideForTake.takeOutcome(chatIdForGuideTake, 'message') || null;
+      } catch (errForGuideTake) {
+        return null;
+      }
+    }
+
+    // How long the card's Done waits for the run that showed the step to end. The run ends right
+    // after the step is shown, so a press can land a moment before it has.
+    const GUIDE_REPLY_RUN_WAIT_MS_FOR_PANEL_RUNTIME = 15000;
+
+    function isChatRunActiveForGuideReplyForPanelRuntime(chatIdForGuideActive) {
+      return offscreenInitiatedChatsForPanelRuntime.has(chatIdForGuideActive)
+        || remoteStreamingChatsForPanelRuntime.has(chatIdForGuideActive)
+        || sendInFlightChatsForPanelRuntime.has(chatIdForGuideActive);
+    }
+
+    // Answers a chat for a guided step that ended on this page: selects the chat, adds the user's
+    // reply with the step's comparison (guideStep), and starts the run the way a resend does, so the
+    // composer and its draft are left alone. options.openPanel opens the panel on the chat.
+    // Resolves { ok } or { ok: false, error } with a sentence for the user.
+    async function sendGuideStepReplyForPanelRuntime(chatIdForGuideReply, textForGuideReply, guideStepForGuideReply, optionsForGuideReply) {
+      const chatIdNumberForGuideReply = Number(chatIdForGuideReply);
+      if (!Number.isFinite(chatIdNumberForGuideReply) || chatIdNumberForGuideReply <= 0) {
+        return { ok: false, error: 'This step has no chat to answer.' };
+      }
+      const replyTextForGuideReply = String(textForGuideReply || '').trim();
+      if (!replyTextForGuideReply) return { ok: false, error: 'The reply to the step was empty.' };
+      const deadlineForGuideReply = Date.now() + GUIDE_REPLY_RUN_WAIT_MS_FOR_PANEL_RUNTIME;
+      while (isChatRunActiveForGuideReplyForPanelRuntime(chatIdNumberForGuideReply) && Date.now() < deadlineForGuideReply) {
+        await new Promise(function (resolveForGuideWait) { setTimeout(resolveForGuideWait, 200); });
+      }
+      if (isChatRunActiveForGuideReplyForPanelRuntime(chatIdNumberForGuideReply)) {
+        return { ok: false, error: 'The assistant is still working in this chat. Tell it in the chat when the step is done.' };
+      }
+      const openPanelForGuideReply = !!(optionsForGuideReply && optionsForGuideReply.openPanel);
+      const showingForGuideReply = await followRunForPanelRuntime(chatIdNumberForGuideReply, openPanelForGuideReply);
+      if (!showingForGuideReply) return { ok: false, error: 'The chat this step came from could not be opened.' };
+      await ensureChatMessagesLoadedForPanelRuntime(chatIdNumberForGuideReply);
+      // A run may have started on this chat while it loaded (from another tab).
+      if (isChatRunActiveForGuideReplyForPanelRuntime(chatIdNumberForGuideReply)) {
+        return { ok: false, error: 'The assistant is already working in this chat.' };
+      }
+      const appendedForGuideReply = await appendMessageToChatForPanelRuntime(chatIdNumberForGuideReply, {
+        role: 'user',
+        content: replyTextForGuideReply,
+        md: replyTextForGuideReply,
+        pageContext: getCurrentPageContextForPanelRuntime(),
+        guideStep: guideStepForGuideReply || null,
+        _addedByThisTab: true
+      }, { persistToDb: false });
+      if (!appendedForGuideReply) return { ok: false, error: 'The reply could not be added to the chat.' };
+      if (Number(S.activeChatId) === chatIdNumberForGuideReply) {
+        renderChatMessages();
+        scrollChatToBottomForPanelRuntime();
+      }
+      await sendChatForPanelRuntime({ skipUserAppend: true, chatId: chatIdNumberForGuideReply });
+      return { ok: true };
+    }
+
     // Entry point for every send. The lock and the busy state are taken here, synchronously,
     // before the async body below gets its first chance to yield.
     async function sendChatForPanelRuntime(optionsForPanelRuntime) {
@@ -19574,7 +19773,10 @@
       // Create chat if none is active
       let createdChatFromNewDraftForSend = false;
       if (initialChatIdForSend === null && !isResendForPanelRuntime) {
-        const newChatId = await createNewChatForPanelRuntime(text);
+        // Guide me turned on before the chat existed goes onto the chat, where every later message reads it.
+        const newChatId = await createNewChatForPanelRuntime(text, {
+          guideMe: draftScopeForSend === NEW_CHAT_DRAFT_SCOPE_FOR_PANEL_RUNTIME && composerGuideMeForNewChatForPanelRuntime
+        });
         if (
           draftMountedScopeForPanelRuntime !== draftScopeForSend
           || (S.activeChatId !== null && S.activeChatId !== undefined)
@@ -19693,12 +19895,19 @@
           draftStartedAtForSend
         );
         const chipsForOffscreen = collectInputChipsForPanelRuntime();
-        // The offscreen loop reads this off the saved message, which is how a resend keeps it.
-        const researchForOffscreen = composerResearchOnForPanelRuntime;
-        await appendMessageToChatForPanelRuntime(chatId, { role: "user", content: text, md: text, chips: chipsForOffscreen, pageContext: getCurrentPageContextForPanelRuntime(), research: researchForOffscreen, _addedByThisTab: true }, { persistToDb: false });
+        // The offscreen loop reads this off the saved message, which is how a resend keeps it. Never
+        // with Guide me, which the loop would turn it off for anyway.
+        const researchForOffscreen = composerResearchOnForPanelRuntime && !isGuideMeOnForPanelRuntime();
+        // A message written while a guided step for this chat shows on this page ends the step, and
+        // carries the same comparison Done would (tools/pageGuide.js).
+        const guideStepForOffscreen = takeGuideStepOutcomeForPanelRuntime(chatId);
+        await appendMessageToChatForPanelRuntime(chatId, { role: "user", content: text, md: text, chips: chipsForOffscreen, pageContext: getCurrentPageContextForPanelRuntime(), research: researchForOffscreen, guideStep: guideStepForOffscreen, _addedByThisTab: true }, { persistToDb: false });
         chatTaForSend.value = "";
         clearInputChipsForPanelRuntime();
         setComposerResearchForPanelRuntime(false);
+        // The new chat holds it now; the new-chat composer starts without it again.
+        composerGuideMeForNewChatForPanelRuntime = false;
+        syncComposerGuideMeUiForPanelRuntime();
         draftLocalDirtyForPanelRuntime = false;
         await clearSubmittedDraftForPanelRuntime(draftScopeForSend, submittedDraftPayloadForSend);
         if (createdChatFromNewDraftForSend) {
@@ -23767,6 +23976,7 @@
             case 'preview-message-chip': previewMessageChipForPanelRuntime(tgtForRuntime.dataset.messageId, tgtForRuntime.dataset.chipIndex); break;
             case 'toggle-attach-picker': toggleAttachPicker(); evtForRuntime.stopPropagation(); break;
             case 'toggle-research-mode': toggleComposerResearchForPanelRuntime(); break;
+            case 'toggle-guide-me': toggleComposerGuideMeForPanelRuntime(); break;
             case 'toggle-model-picker':  toggleModelPickerForPanelRuntime(); evtForRuntime.stopPropagation(); break;
             case 'toggle-reasoning-filter': toggleReasoningFilterForPanelRuntime(); break;
             case 'toggle-vision-filter': toggleVisionFilterForPanelRuntime(); break;
@@ -24758,8 +24968,26 @@
       } else {
         showChatMessages(true);
         requestAndApplyStreamSnapshotForPanelRuntime(numericIdForFollow);
+        // Opened from closed: replies that arrived while the panel was hidden were laid out with no
+        // box, so the list stays where it was, often the top. A Guide me walkthrough ends this way.
+        if (forceOpenForFollow) scrollChatToBottomOnceShownForPanelRuntime();
       }
       return S.activeChatId === numericIdForFollow;
+    }
+
+    // Scrolls the chat to its newest message once the list has a height again, for at most 30 frames.
+    function scrollChatToBottomOnceShownForPanelRuntime() {
+      let framesLeftForShownScroll = 30;
+      const tryForShownScroll = function () {
+        const containerForShownScroll = getChatMessagesAreaForPanelRuntime();
+        if (containerForShownScroll && containerForShownScroll.clientHeight > 0) {
+          scrollChatToBottomForPanelRuntime();
+          return;
+        }
+        framesLeftForShownScroll -= 1;
+        if (framesLeftForShownScroll > 0) requestAnimationFrame(tryForShownScroll);
+      };
+      requestAnimationFrame(tryForShownScroll);
     }
     function setActiveNoteForMirrorForPanelRuntime(noteIdForMirror) {
       const numericIdForMirror = noteIdForMirror == null ? null : Number(noteIdForMirror);
@@ -25081,6 +25309,10 @@
     _exposedHandleRemoteStreamEventForPanelRuntime = handleRemoteStreamEventForPanelRuntime;
     _exposedHandlePdfOcrJobEventForPanelRuntime = handlePdfOcrJobEventForPanelRuntime;
     _exposedRunDelegatedPageToolForPanelRuntime = runDelegatedPageToolForPanelRuntime;
+    _exposedSendGuideStepReplyForPanelRuntime = sendGuideStepReplyForPanelRuntime;
+    _exposedIsChatRunActiveForPanelRuntime = function (chatIdForRunActive) {
+      return isChatRunActiveForGuideReplyForPanelRuntime(Number(chatIdForRunActive));
+    };
     _exposedSetReducedPaneForPanelRuntime = setReducedPaneForMirrorForPanelRuntime;
     _exposedSetChatSubTabForPanelRuntime = setChatSubTabForMirrorForPanelRuntime;
     _exposedSetNoteSubTabForPanelRuntime = setNoteSubTabForMirrorForPanelRuntime;
@@ -25290,6 +25522,15 @@
     },
     isRuntimeReady: function isRuntimeReadyRelayForPanelRuntime() {
       return Boolean(_exposedRunDelegatedPageToolForPanelRuntime);
+    },
+    sendGuideStepReply: function sendGuideStepReplyRelayForPanelRuntime(chatIdForRelay, textForRelay, guideStepForRelay, optionsForRelay) {
+      if (_exposedSendGuideStepReplyForPanelRuntime) {
+        return _exposedSendGuideStepReplyForPanelRuntime(chatIdForRelay, textForRelay, guideStepForRelay, optionsForRelay);
+      }
+      return Promise.resolve({ ok: false, error: 'The chat is not ready in this tab yet.' });
+    },
+    isChatRunActive: function isChatRunActiveRelayForPanelRuntime(chatIdForRelay) {
+      return _exposedIsChatRunActiveForPanelRuntime ? _exposedIsChatRunActiveForPanelRuntime(chatIdForRelay) === true : false;
     },
     setReducedPane: function setReducedPaneRelayForPanelRuntime(tabForRelay, paneForRelay) {
       if (_exposedSetReducedPaneForPanelRuntime) _exposedSetReducedPaneForPanelRuntime(tabForRelay, paneForRelay);

@@ -439,8 +439,25 @@
   // work. Run from the offscreen document they would target the empty offscreen DOM instead,
   // so the panel would silently occlude clicks and the observability fields would be meaningless.
   var PAGE_DELEGATED_TOOLS_FOR_AGENT_RUN = {
-    page_observe: true, page_act: true, page_read: true, page_spreadsheet: true, page_layout: true
+    page_observe: true, page_act: true, page_read: true, page_spreadsheet: true, page_layout: true, page_guide: true
   };
+
+  // The instruction of a page_guide call in this round that put a step on the page, or ''. A step
+  // on the page ends the run, since the user acts next and their reply starts the next run.
+  function guideInstructionShownInRoundForAgentRun(toolCallsForGuide, toolResultsForGuide) {
+    if (!Array.isArray(toolCallsForGuide) || !Array.isArray(toolResultsForGuide)) return '';
+    for (var guideIdxForRound = 0; guideIdxForRound < toolCallsForGuide.length; guideIdxForRound++) {
+      var callForGuide = toolCallsForGuide[guideIdxForRound];
+      var nameForGuide = callForGuide && callForGuide.function ? callForGuide.function.name : '';
+      var resultForGuide = toolResultsForGuide[guideIdxForRound];
+      if (nameForGuide !== 'page_guide' || !resultForGuide || resultForGuide.ok !== true || resultForGuide.shown !== true) continue;
+      var argsForGuide = {};
+      try { argsForGuide = JSON.parse(String(callForGuide.function.arguments || '{}')) || {}; } catch (eArgsForGuide) { argsForGuide = {}; }
+      var instructionForGuide = typeof argsForGuide.instruction === 'string' ? argsForGuide.instruction.replace(/\s+/g, ' ').trim() : '';
+      if (instructionForGuide) return instructionForGuide;
+    }
+    return '';
+  }
 
   // Order-independent signature of a round's tool calls (name + canonicalized arguments),
   // used to detect a degenerate loop where the model re-issues the identical failing call
@@ -812,6 +829,13 @@
 
   async function executeToolForAgentRun(nameForExec, argsForExec, contextForExec) {
     if (PAGE_DELEGATED_TOOLS_FOR_AGENT_RUN[nameForExec]) {
+      // The tab learns the run's Guide me state through page_guide's arguments, set here and never by
+      // the model, since the saved call keeps the model's own arguments.
+      if (nameForExec === 'page_guide') {
+        argsForExec = Object.assign({}, argsForExec || {});
+        delete argsForExec._guideMe;
+        if (contextForExec && contextForExec.guideMe === true) argsForExec._guideMe = true;
+      }
       var pageResultForExec = await delegatePageToolForAgentRun(nameForExec, argsForExec, contextForExec.chatId, {
         runId: contextForExec.runId,
         toolCallId: contextForExec.toolCallId,
@@ -1435,17 +1459,28 @@
     // Set when a provider refuses tool_choice "required" (Anthropic does while extended thinking
     // is on). The run carries on with the instructions alone.
     var researchToolChoiceRefusedForRun = false;
+    // Guide me, read from the latest user message once the chat has loaded (see below).
+    var guideMeRunForRun = false;
 
-    // The app's notes for one user message: the tab it was sent from, and the Deep research
-    // instructions when it was sent with research on. Built from the saved message alone, never
+    // The app's notes for one user message: the tab it was sent from, the Deep research instructions
+    // when it was sent with research on, and the Guide me note when it was sent with the chat's Guide
+    // me switch on. Built from the saved message alone, never
     // from run state, so a message reads the same in every request of the chat and the provider's
     // prompt cache still matches it after newer messages arrive.
+    var pageGuideRulesForRun = agentNsForRun.pageGuideRules || null;
     var userTurnNoteForRun = function (messageForNote) {
       if (!messageForNote) return '';
       return [
         sentFromTabNoteForAgentRun(messageForNote.sentFromTabId),
         (messageForNote.research === true && researchModeApiForRun && typeof researchModeApiForRun.instructions === 'function')
           ? researchModeApiForRun.instructions()
+          : '',
+        // The comparison a guided step left on the reply that ended it (agent/pageGuideRules.js).
+        (messageForNote.guideStep && pageGuideRulesForRun && typeof pageGuideRulesForRun.noteForGuideStep === 'function')
+          ? pageGuideRulesForRun.noteForGuideStep(messageForNote.guideStep)
+          : '',
+        (messageForNote.guideMe === true && pageGuideRulesForRun && typeof pageGuideRulesForRun.guideMeNote === 'function')
+          ? pageGuideRulesForRun.guideMeNote()
           : ''
       ].filter(Boolean).join('\n\n');
     };
@@ -1480,6 +1515,28 @@
           } catch (errForTabStamp) { /* best effort: the in-memory copy still serves this run */ }
         }
       }
+
+      // Guide me is a switch on the chat, but each message keeps the state it was sent in, so turning
+      // the switch off later does not change what earlier requests said. Saved here, before the first
+      // build, which covers every way a message is sent: the composer, a step's Done or Continue, and
+      // an edit or resend. A run reads it from the message, like Deep research, and the two never
+      // apply together.
+      if (latestUserIndexForTabStamp >= 0) {
+        var latestUserForGuideMe = messagesForRun[latestUserIndexForTabStamp];
+        var guideMeOnChatForRun = !!(chatRecordForRun && chatRecordForRun.guideMe === true);
+        if ((latestUserForGuideMe.guideMe === true) !== guideMeOnChatForRun) {
+          latestUserForGuideMe.guideMe = guideMeOnChatForRun;
+          if (Number.isFinite(Number(latestUserForGuideMe.id)) && typeof repoForRun.updateMessage === 'function') {
+            try {
+              await repoForRun.updateMessage(latestUserForGuideMe.id, { guideMe: guideMeOnChatForRun });
+            } catch (errForGuideMeStamp) { /* best effort: the in-memory copy still serves this run */ }
+          }
+        }
+        guideMeRunForRun = latestUserForGuideMe.guideMe === true;
+      }
+      if (guideMeRunForRun) researchModeForRun = false;
+      // The guide-me-gate hook refuses page and tab actions while this is set.
+      if (turnContextForRun) turnContextForRun.guideMe = guideMeRunForRun;
 
       // Cost already persisted on this chat before this run, for the live token/cost counter.
       // Mirrors the panel's sumPersistedChatCost baseline used by the stream_usage display.
@@ -1871,18 +1928,19 @@
         if (hasContent) hasAppendedRenderableAssistantMessageForRun = true;
         emitForAgentRun('stream_message_persisted', chatId, null);
 
-        // At most one page_act / page_spreadsheet per assistant tool batch. Later page
-        // mutators get a synthetic skip result; reads and non-page mutators are unaffected.
+        // At most one page_act / page_spreadsheet per assistant tool batch, and nothing that acts
+        // on a page or changes tabs beside a page_guide, since the calls of a round all run at
+        // once. A skipped call gets the gate's result instead; reads and non-page tools run.
         var pageMutatorGateForRun = getAgentNsForAgentRun().pageMutatorBatchGate;
-        var skippedPageMutatorIndicesForRun = (hasToolCalls
+        var skippedCallsInRoundForRun = (hasToolCalls
             && pageMutatorGateForRun
-            && typeof pageMutatorGateForRun.getSkippedIndices === 'function')
-          ? pageMutatorGateForRun.getSkippedIndices(toolCallsForLoop)
-          : new Set();
+            && typeof pageMutatorGateForRun.getSkippedCalls === 'function')
+          ? pageMutatorGateForRun.getSkippedCalls(toolCallsForLoop)
+          : new Map();
 
         if (turnContextForRun && hasToolCalls) {
           for (var tcPushIdxForRun = 0; tcPushIdxForRun < toolCallsForLoop.length; tcPushIdxForRun++) {
-            if (skippedPageMutatorIndicesForRun.has(tcPushIdxForRun)) continue;
+            if (skippedCallsInRoundForRun.has(tcPushIdxForRun)) continue;
             turnContextForRun.toolCallsThisTurn.push(toolCallsForLoop[tcPushIdxForRun]);
           }
         }
@@ -1922,7 +1980,7 @@
         // may have changed); the rebind released any lease on the previous tab, so this re-acquires.
         if (!runStateForRun.cdpLeaseHeld && automationEnabledForRun && cdpClientForRun && typeof cdpClientForRun.acquire === 'function'
             && toolCallsForLoop.some(function (tcForLease, idxForLease) {
-              if (skippedPageMutatorIndicesForRun.has(idxForLease)) return false;
+              if (skippedCallsInRoundForRun.has(idxForLease)) return false;
               var tcNameForLease = tcForLease.function && tcForLease.function.name;
               return tcNameForLease === 'page_act' || tcNameForLease === 'page_spreadsheet';
             })) {
@@ -1982,10 +2040,8 @@
             args: toolArgsParseErrorForExec ? { _rawArguments: rawToolArgsForExec } : toolArgs
           };
           logAllToolCallsForRun.push(logToolCallForExec);
-          if (skippedPageMutatorIndicesForRun.has(tcIdxForExec)
-              && pageMutatorGateForRun
-              && typeof pageMutatorGateForRun.buildSkipResult === 'function') {
-            return pageMutatorGateForRun.buildSkipResult();
+          if (skippedCallsInRoundForRun.has(tcIdxForExec)) {
+            return Object.assign({}, skippedCallsInRoundForRun.get(tcIdxForExec));
           }
           if (toolArgsParseErrorForExec) {
             return { ok: false, error: 'Tool call arguments were not valid JSON and could not be parsed: ' + (toolArgsParseErrorForExec.message || String(toolArgsParseErrorForExec)) + '. The "arguments" field must be a single valid JSON object with every string value properly escaped (newlines as \\n, quotes as \\", backslashes as \\\\); do not split strings using + concatenation. Re-issue this tool call with corrected JSON.' };
@@ -2023,7 +2079,9 @@
               // model that cannot see it, and show it through viewBudget to one that can.
               vision: visionForRun,
               viewBudget: viewBudgetForRun,
-              viewSources: viewSourcesForRun
+              viewSources: viewSourcesForRun,
+              // page_guide keeps the card up between steps when Guide me is on.
+              guideMe: guideMeRunForRun
             });
           });
         });
@@ -2143,9 +2201,9 @@
           }
           var toolResultStr = typeof toolResultForModel === 'string' ? toolResultForModel : JSON.stringify(toolResultForModel);
           var isToolErrorForRun = toolResult && typeof toolResult === 'object' && toolResult.error;
-          var isPageMutatorSkipForRun = isToolErrorForRun && toolResult.skipped === true;
+          var isSkippedInRoundForRun = isToolErrorForRun && toolResult.skipped === true;
           var toolStepStatusForRun = isToolErrorForRun ? 'error' : 'success';
-          var toolStepStatusTextForRun = isPageMutatorSkipForRun
+          var toolStepStatusTextForRun = isSkippedInRoundForRun
             ? 'Skipped'
             : (isToolErrorForRun ? String(toolResult.error) : 'Done');
           emitForAgentRun('stream_tool_step_status', chatId, { toolCallId: tc.id, status: toolStepStatusForRun, statusText: toolStepStatusTextForRun });
@@ -2435,6 +2493,27 @@
         emitUsageDisplayForRun();
 
         runStateForRun.toolsDoneAt = Date.now();
+
+        // A step is on the page, so the user acts next and the run ends here, without another
+        // request. The instruction is saved as the reply: the chat shows it, and every later request
+        // sends it as the model's own turn, built from the call's arguments alone so it never changes.
+        var guideInstructionForRun = guideInstructionShownInRoundForAgentRun(toolCallsForLoop, toolResultsForRun);
+        if (guideInstructionForRun && pageGuideRulesForRun && typeof pageGuideRulesForRun.closingReply === 'function') {
+          var guideReplyTextForRun = pageGuideRulesForRun.closingReply(guideInstructionForRun, { guideMe: guideMeRunForRun });
+          try {
+            var guideReplyRecordForRun = await repoForRun.createMessage(chatId, {
+              role: 'assistant',
+              content: guideReplyTextForRun,
+              md: guideReplyTextForRun,
+              searchSources: sourcesForReplyForAgentRun(accumulatedSearchSourcesForRun, readPagesForRun)
+            }, { touchChat: false });
+            if (guideReplyRecordForRun) messagesForRun.push(guideReplyRecordForRun);
+          } catch (errForGuideReply) { /* the step is on the page; the chat still has the tool call */ }
+          hasAppendedRenderableAssistantMessageForRun = true;
+          logFinalResponseForRun = guideReplyTextForRun;
+          emitForAgentRun('stream_message_persisted', chatId, null);
+          break;
+        }
       }
 
       // Update chat summary/metadata after the loop.

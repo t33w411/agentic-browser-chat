@@ -7,10 +7,11 @@
   // (content/frameMain.js), so a page tool behaves the same on a page and in an embedded frame.
 
   // The page tools that act on this document's DOM. They need no mounted panel.
-  const DOM_TOOLS_FOR_PAGE_TOOL_RUNNER = { page_observe: 1, page_act: 1, page_read: 1, page_spreadsheet: 1, page_layout: 1 };
+  const DOM_TOOLS_FOR_PAGE_TOOL_RUNNER = { page_observe: 1, page_act: 1, page_read: 1, page_spreadsheet: 1, page_layout: 1, page_guide: 1 };
   // The tools that change the page get the run identity, so their page-action log records join back
-  // to the LLM turn. The read-only tools write none.
-  const CHAT_SCOPED_TOOLS_FOR_PAGE_TOOL_RUNNER = { page_act: 1, page_spreadsheet: 1, page_layout: 1 };
+  // to the LLM turn. The read-only tools write none. page_guide changes nothing, but its card answers
+  // the chat it came from, so it needs the chat id.
+  const CHAT_SCOPED_TOOLS_FOR_PAGE_TOOL_RUNNER = { page_act: 1, page_spreadsheet: 1, page_layout: 1, page_guide: 1 };
 
   // page_act and page_spreadsheet calls the agent loop has running in this document, and page_read
   // calls with expand, each with the switch that stops it. The loop's own abort never reaches this

@@ -20,7 +20,9 @@ export async function run({ extPath, urls }) {
       return t ? { id: t.id, active: t.active, windowId: t.windowId } : null;
     })`);
     const tabGone = (tabId) => inWorker(`new Promise((r) => chrome.tabs.get(${tabId}, (t) => { void chrome.runtime.lastError; r(!t); }))`);
-    const watcherLeft = () => inWorker('chrome.tabs.onCreated.hasListeners()');
+    // The click watch's own count: the worker also keeps a permanent onCreated listener for moving a
+    // guided step to a tab its click opened, so hasListeners() is always true.
+    const watcherLeft = () => inWorker('openedTabWatchesListeningForServiceWorker !== 0');
     const toWorker = (message) => chrome.evaluate(page, `new Promise((resolve) => chrome.runtime.sendMessage(${JSON.stringify(message)},
       (resp) => resolve(resp || { error: 'no response: ' + (chrome.runtime.lastError && chrome.runtime.lastError.message) })))`, ext.isolatedContextId(page));
 

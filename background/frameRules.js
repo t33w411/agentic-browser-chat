@@ -113,7 +113,8 @@
     if (!refusedForPayment) return '';
     return 'Refused: this control is inside an embedded payment frame, where entering text, choosing options or typing ' +
       'keys is not allowed, so nothing was sent. You can still read it, list its controls and click them. Ask the user ' +
-      'to enter this themselves.';
+      'to enter this themselves, and show them where with page_guide called without a ref, naming the field and the part ' +
+      'of the page that holds it.';
   }
 
   // Whether a frame found in a page is read and merged. desc: { fraction, rect: { width, height } }.

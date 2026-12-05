@@ -324,6 +324,22 @@
       }
     },
 
+    {
+      type: 'function',
+      function: {
+        name: 'page_guide',
+        description: 'Show the user one step to do themselves on the page instead of doing it for them: a ring around the control and a card beside it with your instruction and a Done button. Use it for a step you must not or cannot do (a password, a one-time or verification code, card or bank details, a CAPTCHA, a field in an embedded payment frame, a purchase or other choice that is the user\'s to make), and when the user asks you to show them how rather than do it. Find the control first with page_observe or page_read find_text and pass its ref. Leave ref out, and say in the instruction what to look for and where, for a step with no control on this page, for one inside an embedded frame, and when two searches have not found the control for certain: the user finds a control faster than more searching, and a ring on the wrong one misleads them. Never guess a ref. One action per call, in the user\'s words, naming the control by its visible label, e.g. "Type your password into Password." Calling it ends your turn, and the instruction becomes your reply in the chat, so put anything else you need to say in the same response, before the call. The user\'s next message carries a guide_step_result comparing the page when you pointed with the page when the step ended, and for a step without a ref the controls they clicked; check the page before you continue, and never take the step as done from that note alone.',
+        parameters: {
+          type: 'object',
+          properties: {
+            ref: { type: 'integer', description: 'Ref of the control the step is about, from the latest page_observe or page_read find_text result. Omit, or pass 0, for a step with no control on this page, or when you cannot tell for certain which control it is.' },
+            instruction: { type: 'string', description: 'The one thing the user should do, up to 300 characters, naming the control as they see it. Leave out how to answer: the card has its own Done button, and your reply says to press it.' }
+          },
+          required: ['instruction']
+        }
+      }
+    },
+
     // ---- Compute tool ----
 
     {

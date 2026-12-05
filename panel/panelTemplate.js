@@ -202,6 +202,14 @@
                   <button type="button" class="composer-research-chip-off" data-action="toggle-research-mode" title="Turn off Deep research" aria-label="Turn off Deep research">${icForPanelTemplate.x10}</button>
                 </span>
               </div>
+              <!-- Guide me for this chat, shown while it is on. Placed like the Deep research slot, which
+                   it never shows beside: turning one on turns the other off. -->
+              <div class="composer-research-slot composer-guide-slot hidden" id="composer-guide-chip">
+                <span class="composer-research-chip composer-guide-chip" title="Guide me is on: the assistant shows you each step on the page instead of doing it">
+                  ${icForPanelTemplate.guide12}<span class="composer-research-chip-label">Guide me</span>
+                  <button type="button" class="composer-research-chip-off" data-action="toggle-guide-me" title="Turn off Guide me" aria-label="Turn off Guide me">${icForPanelTemplate.x10}</button>
+                </span>
+              </div>
               <div class="input-chips-row"></div>
               <button type="button" class="chips-copy-btn" data-action="copy-composer" title="Copy message and attachments as Markdown" aria-label="Copy message and attachments">${icForPanelTemplate.copy12}</button>
             </div>
@@ -213,7 +221,7 @@
             <div class="input-bottom">
               <div class="input-left">
                 <div style="position:relative">
-                  <button class="attach-btn" id="attach-btn" data-action="toggle-attach-picker" title="Add context or turn on Deep research">
+                  <button class="attach-btn" id="attach-btn" data-action="toggle-attach-picker" title="Add context, or turn on Deep research or Guide me">
                     ${icForPanelTemplate.plus14}
                   </button>
                   <div class="attach-picker" id="attach-picker">
@@ -227,6 +235,7 @@
                     <button class="ap-item" data-action="spreadsheet-from-clipboard"><span class="ap-icon">${icForPanelTemplate.spreadsheet16}</span> Spreadsheet in page</button>
                     <div class="ap-sep" aria-hidden="true"></div>
                     <button class="ap-item ap-research-item" id="ap-research-item" data-action="toggle-research-mode" aria-pressed="false" title="Search and read several sources before answering this message"><span class="ap-icon">${icForPanelTemplate.telescope16}</span> Deep research<span class="ap-check" aria-hidden="true">${icForPanelTemplate.check14}</span></button>
+                    <button class="ap-item ap-research-item ap-guide-item" id="ap-guide-item" data-action="toggle-guide-me" aria-pressed="false" title="The assistant shows you each step on the page and you do it, for the rest of this chat"><span class="ap-icon">${icForPanelTemplate.guide16}</span> Guide me<span class="ap-check" aria-hidden="true">${icForPanelTemplate.check14}</span></button>
                   </div>
                   <input type="file" id="chat-image-input" data-action="chat-image-input-change" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.svg" multiple hidden>
                   <input type="file" id="chat-file-input" data-action="chat-file-input-change" accept=".txt,.md,.markdown,.json,.csv,.pdf,.docx,.xlsx,.xls,.ods,.pptx,text/*" multiple hidden>

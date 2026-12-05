@@ -275,6 +275,15 @@
     return /^[a-z][a-z0-9_-]{0,23}$/.test(textForEffort) ? textForEffort : '';
   }
 
+  // A user message that ended a guided step carries the comparison the agent loop turns into a note
+  // on it. The shape is agent/pageGuideRules.js's, which the worker imports before this file. null on
+  // every other message, and on a record that is not a step's.
+  function normalizeGuideStepForPanelDataRepo(valueForGuideStep) {
+    var rulesForGuideStep = (globalThis.ABChatAgent || {}).pageGuideRules;
+    if (!rulesForGuideStep || typeof rulesForGuideStep.normalizeGuideStep !== 'function') return null;
+    return rulesForGuideStep.normalizeGuideStep(valueForGuideStep);
+  }
+
   function normalizeMessageRecordForPanelDataRepo(chatIdForPanelDataRepo, messageInputForPanelDataRepo, fallbackTimestampForPanelDataRepo) {
     var inputForPanelDataRepo = messageInputForPanelDataRepo || {};
     var normalizedRoleForPanelDataRepo = normalizeMessageRoleForPanelDataRepo(inputForPanelDataRepo.role);
@@ -320,6 +329,13 @@
       // The reasoning effort the request for an assistant reply asked for, '' for the model default.
       // A cost in a transcript reads differently at Max than at the default.
       reasoningEffort: normalizeReasoningEffortForPanelDataRepo(inputForPanelDataRepo.reasoningEffort),
+      // The loop rebuilds this message's guide note from it in every later request, so a copy that
+      // drops it changes the message and the provider's prompt cache stops matching there.
+      guideStep: normalizeGuideStepForPanelDataRepo(inputForPanelDataRepo.guideStep),
+      // A user message sent while the chat's Guide me switch was on, saved by the agent loop when its
+      // run starts. The loop adds the Guide me note from it in every later request and refuses page
+      // actions in its run; a copy that drops it turns those off for that message.
+      guideMe: inputForPanelDataRepo.guideMe === true,
       createdAt: normalizeChatTimestampForPanelDataRepo(inputForPanelDataRepo.createdAt, fallbackTimestampForPanelDataRepo || getIsoNowForPanelDataRepo())
     };
   }
@@ -451,6 +467,9 @@
       lastModel: inputForPanelDataRepo.lastModel ? String(inputForPanelDataRepo.lastModel) : '',
       // The chat's reasoning effort, '' for the model default. Written with lastModel.
       lastReasoningEffort: normalizeReasoningEffortForPanelDataRepo(inputForPanelDataRepo.lastReasoningEffort),
+      // The chat's Guide me switch. Stays on until the user turns it off; the agent loop copies it onto
+      // each user message when that message's run starts.
+      guideMe: inputForPanelDataRepo.guideMe === true,
       compactionSummary: String(inputForPanelDataRepo.compactionSummary || ''),
       compactionSkillsRead: normalizeCompactionSkillsReadForPanelDataRepo(inputForPanelDataRepo.compactionSkillsRead),
       compactedThroughMessageId: normalizeCompactedThroughMessageIdForPanelDataRepo(inputForPanelDataRepo.compactedThroughMessageId),
@@ -501,6 +520,9 @@
     }
     if (patchForUpdate.lastReasoningEffort != null) {
       updateForPanelDataRepo.lastReasoningEffort = normalizeReasoningEffortForPanelDataRepo(patchForUpdate.lastReasoningEffort);
+    }
+    if (patchForUpdate.guideMe != null) {
+      updateForPanelDataRepo.guideMe = patchForUpdate.guideMe === true;
     }
     if (patchForUpdate.compactionSummary != null) {
       updateForPanelDataRepo.compactionSummary = String(patchForUpdate.compactionSummary);
@@ -1502,6 +1524,7 @@
     if (typeof updatesForPanelDataRepo.sentFromTabId === 'number' && Number.isInteger(updatesForPanelDataRepo.sentFromTabId) && updatesForPanelDataRepo.sentFromTabId > 0) {
       safeUpdatesForPanelDataRepo.sentFromTabId = updatesForPanelDataRepo.sentFromTabId;
     }
+    if (typeof updatesForPanelDataRepo.guideMe === 'boolean') safeUpdatesForPanelDataRepo.guideMe = updatesForPanelDataRepo.guideMe;
     await dbForPanelDataRepo.messages.update(numericIdForPanelDataRepo, safeUpdatesForPanelDataRepo);
     return dbForPanelDataRepo.messages.get(numericIdForPanelDataRepo);
   }

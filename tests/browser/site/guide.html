@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font: 15px system-ui, sans-serif; margin: 0; color: #111827; background: #f8fafc; }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 24px; background: #fff; border-bottom: 1px solid #e5e7eb; }
+  .brand { font-weight: 700; }
+  main { display: flex; flex-wrap: wrap; gap: 24px; padding: 24px; }
+  .intro { flex: 1 1 320px; min-width: 0; }
+  .intro p { color: #4b5563; max-width: 520px; }
+  form { flex: 0 1 360px; min-width: 0; margin-left: auto; background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 18px; }
+  form h2 { margin: 0 0 12px; font-size: 18px; }
+  label { display: block; margin: 10px 0 4px; font-size: 13px; color: #374151; }
+  input { width: 100%; padding: 8px 10px; border: 1px solid #9ca3af; border-radius: 8px; font: inherit; }
+  button { margin-top: 14px; padding: 8px 14px; border-radius: 8px; border: 1px solid #1f2937; background: #111827; color: #fff; font: inherit; cursor: pointer; }
+  .danger { background: #fff; color: #b91c1c; border-color: #fca5a5; }
+  .tall { height: 1400px; padding: 24px; color: #6b7280; }
+</style>
+</head>
+<body>
+  <header>
+    <span class="brand">Kite Bank</span>
+    <button id="delete-account" class="danger" type="button">Delete account</button>
+  </header>
+  <main>
+    <section class="intro">
+      <h1>Welcome back</h1>
+      <p>Sign in to see your accounts. The form is on the right of the page, under where the extension's panel opens.</p>
+    </section>
+    <form id="sign-in" action="guide-home.html" method="get">
+      <h2>Sign in</h2>
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email" value="ada@example.com" autocomplete="username">
+      <label for="password">Password</label>
+      <!-- No name, so the GET form never puts the password in the address. -->
+      <input id="password" type="password" autocomplete="current-password">
+      <button id="sign-in-button" type="submit">Sign in</button>
+    </form>
+  </main>
+  <div class="tall">Terms and small print.
+    <p style="margin-top: 1200px"><label><input id="accept" type="checkbox" style="width:auto"> I accept the terms</label></p>
+  </div>
+  <script>
+    // Counts the page's own clicks, so the suite can check that a click on the step's card never
+    // reaches the page's listeners.
+    window.pageClickCount = 0;
+    document.addEventListener('click', function () { window.pageClickCount++; });
+  </script>
+</body>
+</html>

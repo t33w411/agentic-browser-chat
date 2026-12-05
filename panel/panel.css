@@ -1527,6 +1527,13 @@ pre code:not(.hljs) { border: 0 !important; border-color: transparent !important
 .panel-host[data-theme="dark"] .composer-research-chip { background: #1e1b4b; color: #c7d2fe; border-color: #4338ca; }
 .panel-host[data-theme="dark"] .composer-research-chip-off:hover,
 .panel-host[data-theme="dark"] .composer-research-chip-off:focus-visible { background: rgba(199, 210, 254, 0.16); }
+/* Guide me shares the Deep research slot's layout, in the blue of the step chips on its messages. */
+.composer-guide-chip { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
+.composer-guide-chip .composer-research-chip-off:hover,
+.composer-guide-chip .composer-research-chip-off:focus-visible { background: rgba(29, 78, 216, 0.12); }
+.panel-host[data-theme="dark"] .composer-guide-chip { background: #172554; color: #bfdbfe; border-color: #1e40af; }
+.panel-host[data-theme="dark"] .composer-guide-chip .composer-research-chip-off:hover,
+.panel-host[data-theme="dark"] .composer-guide-chip .composer-research-chip-off:focus-visible { background: rgba(191, 219, 254, 0.16); }
 .ic {
   display: inline-flex; align-items: center; gap: 4px;
   padding: 3px 8px; border-radius: 99px;
@@ -1681,6 +1688,10 @@ pre code:not(.hljs) { border: 0 !important; border-color: transparent !important
 .panel-host[data-theme="dark"] .m-chip-research { background:#1e1b4b; color:#c7d2fe; border-color:#4338ca; }
 .msg-chips .m-chip-research { cursor: default; }
 .msg-chips .m-chip-research:hover { filter: none; transform: none; }
+.m-chip-guide { background:#eff6ff; color:#1d4ed8; border-color:#bfdbfe; }
+.panel-host[data-theme="dark"] .m-chip-guide { background:#172554; color:#bfdbfe; border-color:#1e40af; }
+.msg-chips .m-chip-guide { cursor: default; }
+.msg-chips .m-chip-guide:hover { filter: none; transform: none; }
 
 .chat-textarea {
   width: 100%;

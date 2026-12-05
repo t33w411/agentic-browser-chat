@@ -481,3 +481,17 @@ test('a tab with unsaved edits keeps them and converges once it saves', function
     assert.strictEqual(tabForDirty.text, 'mine');
   });
 });
+
+// Guide me for a chat that does not exist yet rides in the new-chat draft, so a page load or another
+// tab keeps it until the first send. A normalize or serialize that dropped it turned the switch off
+// on the next draft write, with no error. Checked against a copy of panelDraftSync.js whose
+// normalizeDraft leaves guideMe out: this test fails there.
+test('the draft keeps the new-chat Guide me switch through normalize and serialize', function () {
+  assert.strictEqual(rulesForDraftTest.normalizeDraft({ text: '', guideMe: true }).guideMe, true);
+  assert.strictEqual(rulesForDraftTest.normalizeDraft({ text: '', guideMe: 'yes' }).guideMe, false);
+  assert.strictEqual(rulesForDraftTest.normalizeDraft({}).guideMe, false);
+  const on = rulesForDraftTest.serializeDraft({ text: 'teach me', guideMe: true });
+  const off = rulesForDraftTest.serializeDraft({ text: 'teach me', guideMe: false });
+  assert.notStrictEqual(on, off, 'flipping only the switch is a change other tabs must see');
+  assert.strictEqual(JSON.parse(on).guideMe, true);
+});

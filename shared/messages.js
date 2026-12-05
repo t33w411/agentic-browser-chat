@@ -109,6 +109,23 @@
     //                            doc, relays it, and answers { ok, reason } when it ends.
     //   agentCompactNowOffscreen: SW → offscreen. The relayed /compact; the offscreen doc
     //                            refuses a chat with a run and answers when the summary is saved.
+    //   guideStepSet:            content → SW. A guided step went on this tab's page
+    //                            (tools/pageGuide.js); the SW keeps it for the tab.
+    //   guideStepTouch:          content → SW. The user clicked, submitted or pressed Enter in
+    //                            the page while the step showed; onTarget when the click was on
+    //                            the step's own control, after which a tab the page opens takes
+    //                            the step; click { role, label } for a step with no control to
+    //                            point at, kept on the record for the next document.
+    //   guideStepClear:          content → SW. The user ended the step.
+    //   guideStepTakePending:    content → SW. A new document asks for the step the one before
+    //                            it left; the SW answers it once and forgets it.
+    //   guideStepCheck:          content → SW. Before a click on the step's control answers the
+    //                            chat: { moved } says the step went to a tab the click opened.
+    guideStepSet: "guideStepSet",
+    guideStepTouch: "guideStepTouch",
+    guideStepClear: "guideStepClear",
+    guideStepTakePending: "guideStepTakePending",
+    guideStepCheck: "guideStepCheck",
     agentCompactNow: "agentCompactNow",
     agentCompactNowOffscreen: "agentCompactNowOffscreen",
     agentRunStart: "agentRunStart",

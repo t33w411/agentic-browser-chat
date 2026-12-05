@@ -46,11 +46,15 @@
   // whatever addInputChip wrote, and an allow-list here would silently drop a new field.
   // `research` is the composer's Deep research switch. It lives in the draft so it follows the
   // message across tabs and page loads, and a submit's clear turns it off like it removes chips.
+  // `guideMe` is the Guide me switch for a chat that does not exist yet, so it is only ever true in
+  // the new-chat scope: the first send creates the chat with it, and from then on it lives on the
+  // chat record. A submit's clear turns it off here for the same reason as research.
   function normalizeDraftForDraftSync(draftForNormalize) {
     const draftForInput = draftForNormalize && typeof draftForNormalize === 'object' ? draftForNormalize : {};
     return {
       text: String(draftForInput.text || ''),
       research: draftForInput.research === true,
+      guideMe: draftForInput.guideMe === true,
       chips: Array.isArray(draftForInput.chips)
         ? draftForInput.chips.filter(function (chipForNormalize) {
             return chipForNormalize && typeof chipForNormalize === 'object';
@@ -77,6 +81,7 @@
     return JSON.stringify({
       text: normalizedForSerialize.text,
       research: normalizedForSerialize.research,
+      guideMe: normalizedForSerialize.guideMe,
       chips: normalizedForSerialize.chips.map(canonicalizeChipForDraftSync)
     });
   }

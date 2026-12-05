@@ -162,6 +162,8 @@
     teardownModuleForStaleCopyRelease(uiForRelease.panelRuntime);
     teardownModuleForStaleCopyRelease(uiForRelease.panelStateSync);
     teardownModuleForStaleCopyRelease(namespaceForRelease.pageLayout);
+    // A guided step's ring and card (tools/pageGuide.js), with its timer and page listeners.
+    teardownModuleForStaleCopyRelease(namespaceForRelease.pageGuide);
     // In an iframe's copy (content/frameSelector.js): turns selection mode off so no outline stays.
     teardownModuleForStaleCopyRelease(namespaceForRelease.frameSelector);
 

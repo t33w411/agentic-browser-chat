@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kite Bank app</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font: 15px system-ui, sans-serif; margin: 0; color: #111827; background: #f8fafc; }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 24px; background: #fff; border-bottom: 1px solid #e5e7eb; }
+  .brand { font-weight: 700; }
+  nav { display: flex; align-items: center; gap: 16px; }
+  nav a { color: #1d4ed8; }
+  .menu-wrap { position: relative; }
+  button { padding: 8px 14px; border-radius: 8px; border: 1px solid #1f2937; background: #111827; color: #fff; font: inherit; cursor: pointer; }
+  [role="menu"] { position: absolute; right: 0; top: calc(100% + 6px); display: flex; flex-direction: column; min-width: 160px; padding: 6px; background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12); }
+  [role="menu"][hidden] { display: none; }
+  [role="menuitem"] { text-align: left; background: #fff; color: #111827; border: 0; }
+  [role="menuitem"]:hover { background: #f1f5f9; }
+  main { padding: 24px; }
+  section { max-width: 420px; padding: 18px; background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; }
+  label { display: block; margin: 10px 0 4px; font-size: 13px; color: #374151; }
+  input { width: 100%; padding: 8px 10px; border: 1px solid #9ca3af; border-radius: 8px; font: inherit; }
+</style>
+</head>
+<body>
+  <header>
+    <span class="brand">Kite Bank</span>
+    <nav>
+      <!-- Loads in this tab, for a step with no control to point at that a click ends with a load. -->
+      <a id="statements-link" href="guide-home.html?statements=1">Statements</a>
+      <!-- Opens in a new tab, so a step on it moves to that tab. -->
+      <a id="help-link" href="guide-home.html" target="_blank">Help</a>
+      <div class="menu-wrap">
+        <button id="menu-button" type="button" aria-haspopup="menu" aria-expanded="false">Menu</button>
+        <div id="menu" role="menu" hidden>
+          <button id="profile-item" type="button" role="menuitem">Profile</button>
+          <button id="settings-item" type="button" role="menuitem">Settings</button>
+        </div>
+      </div>
+    </nav>
+  </header>
+  <main>
+    <h1>Overview</h1>
+    <p>Current account: 1,204.18</p>
+    <section id="settings" hidden>
+      <h2>Settings</h2>
+      <label for="display-name">Display name</label>
+      <input id="display-name" type="text" autocomplete="off">
+    </section>
+  </main>
+  <script>
+    // Counts the page's own clicks, so the suite can tell a click the agent made from none at all.
+    window.pageClickCount = 0;
+    document.addEventListener('click', function () { window.pageClickCount++; });
+    var menuButton = document.getElementById('menu-button');
+    var menu = document.getElementById('menu');
+    menuButton.addEventListener('click', function () {
+      var open = menu.hasAttribute('hidden');
+      if (open) menu.removeAttribute('hidden'); else menu.setAttribute('hidden', '');
+      menuButton.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+    document.getElementById('settings-item').addEventListener('click', function () {
+      menu.setAttribute('hidden', '');
+      menuButton.setAttribute('aria-expanded', 'false');
+      document.getElementById('settings').removeAttribute('hidden');
+    });
+  </script>
+</body>
+</html>

@@ -42,6 +42,7 @@ require('../agent/contextBuilder.js');
 require('../agent/client.js');
 require('../agent/researchMode.js');
 require('../agent/compactor.js');
+const pageGuideRules = require('../agent/pageGuideRules.js');
 require('../offscreen/agentRun.js');
 require('../background/panelDataRepoImpl.js');
 const realRepoForTest = globalThis.ABChatShared.panelDataRepo;
@@ -112,6 +113,8 @@ function runOnceForTest(store, respond, startParams) {
   };
   return new Promise(function (resolve) {
     runtimeStubForTest.handler = function (messageForRun) {
+      // The tab's answer to a delegated page tool. Only the guided step test calls one.
+      if (messageForRun.action === 'delegatePageTool') return { ok: true, result: { ok: true, shown: true } };
       if (messageForRun.action === 'offscreenStreamBroadcast' && messageForRun.event === 'stream_end') {
         setTimeout(function () {
           agentNsForTest.executeTool = realExecuteToolForTest;
@@ -187,6 +190,77 @@ test('a Deep research message keeps its instructions when an ordinary message fo
   const userTurns = secondRun[0].filter(function (m) { return m.role === 'user'; });
   assert.ok(userTurns[0].content.indexOf('<research_mode>') !== -1);
   assert.ok(userTurns[1].content.indexOf('<research_mode>') === -1);
+});
+
+// A guided step ends its run with the instruction saved as the reply, and the user's answer carries
+// the step's comparison as a note. Checked against a copy of the loop that built that note only for
+// the newest user message, as the old research note was: the third request fails at message 5, the
+// answer, which lost its note when "thanks" arrived. With the clicks dropped from the record, the
+// clicks assertion fails.
+test('the reply that ended a guided step keeps its note when the next message follows', async function () {
+  const store = createStoreForTest();
+  store.addUserMessage({ content: 'sign me in', md: 'sign me in' });
+  const firstRun = await runOnceForTest(store, function () {
+    return { message: { role: 'assistant', content: '', tool_calls: [toolCallForTest('g1', 'page_guide', { ref: 4, instruction: 'Type your password into Password.' })] }, usage: null };
+  }, { targetTabId: 812, initiatorTabId: 812 });
+  assert.strictEqual(firstRun.length, 1, 'the step ends the run without another request');
+
+  store.addUserMessage({
+    content: 'Done',
+    md: 'Done',
+    guideStep: pageGuideRules.buildGuideStep({
+      how: 'done', instruction: 'Type your password into Password.', target: 'textbox "Password"',
+      before: { url: 'https://a.example/login', title: 'Sign in' }, after: { url: 'https://a.example/home', title: 'Inbox' },
+      targetNow: 'gone', startedAt: 0, endedAt: 31000,
+      clicks: [{ role: 'button', label: 'Show password' }]
+    })
+  });
+  const secondRun = await runOnceForTest(store, function () {
+    return { message: { role: 'assistant', content: 'You are signed in.' }, usage: null };
+  }, { targetTabId: 812, initiatorTabId: 812 });
+  assertStartsWithForTest(secondRun[0], firstRun[0]);
+
+  store.addUserMessage({ content: 'thanks', md: 'thanks' });
+  const thirdRun = await runOnceForTest(store, function () {
+    return { message: { role: 'assistant', content: 'Any time.' }, usage: null };
+  }, { targetTabId: 812, initiatorTabId: 812 });
+  assertStartsWithForTest(thirdRun[0], secondRun[secondRun.length - 1]);
+  const userTurns = thirdRun[0].filter(function (m) { return m.role === 'user'; });
+  assert.ok(userTurns[1].content.indexOf('<guide_step_result how="done">') !== -1);
+  assert.ok(userTurns[1].content.indexOf('button "Show password"') !== -1, 'the clicks are read from the saved record too');
+  assert.ok(userTurns[2].content.indexOf('<guide_step_result') === -1);
+});
+
+// Guide me is a switch on the chat, read at each run's start and saved on the message that started it.
+// Checked against a copy of the loop that built the Guide me note from the run's own state instead
+// of the saved message: the third request fails at message 1, which lost its note when the switch
+// went off before "thanks".
+test('a message sent with Guide me keeps its note after the switch is turned off', async function () {
+  const store = createStoreForTest();
+  store.chat.guideMe = true;
+  store.addUserMessage({ content: 'teach me to sign in', md: 'teach me to sign in' });
+  const firstRun = await runOnceForTest(store, function () {
+    return { message: { role: 'assistant', content: '', tool_calls: [toolCallForTest('g1', 'page_guide', { ref: 4, instruction: 'Click Sign in.' })] }, usage: null };
+  }, { targetTabId: 812, initiatorTabId: 812 });
+  assert.strictEqual(firstRun.length, 1);
+  assert.strictEqual(store.records[0].guideMe, true);
+
+  store.addUserMessage({ content: 'Done', md: 'Done' });
+  const secondRun = await runOnceForTest(store, function () {
+    return { message: { role: 'assistant', content: 'You are in.' }, usage: null };
+  }, { targetTabId: 812, initiatorTabId: 812 });
+  assertStartsWithForTest(secondRun[0], firstRun[0]);
+
+  store.chat.guideMe = false;
+  store.addUserMessage({ content: 'thanks', md: 'thanks' });
+  const thirdRun = await runOnceForTest(store, function () {
+    return { message: { role: 'assistant', content: 'Any time.' }, usage: null };
+  }, { targetTabId: 812, initiatorTabId: 812 });
+  assertStartsWithForTest(thirdRun[0], secondRun[secondRun.length - 1]);
+  const userTurns = thirdRun[0].filter(function (m) { return m.role === 'user'; });
+  assert.ok(userTurns[0].content.indexOf('<guide_me>') !== -1);
+  assert.ok(userTurns[1].content.indexOf('<guide_me>') !== -1);
+  assert.ok(userTurns[2].content.indexOf('<guide_me>') === -1);
 });
 
 test('every request within a run begins with the request before it, when nothing was sent for one request only', async function () {

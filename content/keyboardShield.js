@@ -68,7 +68,8 @@
     // Closed-shadow hosts: events from inside retarget to the host element itself.
     if (
       nodeForKeyboardShield.id === "abchat-content-selector-menu-host" ||
-      nodeForKeyboardShield.id === "abchat-toast-host"
+      nodeForKeyboardShield.id === "abchat-toast-host" ||
+      nodeForKeyboardShield.id === "abchat-guide-host"
     ) {
       return true;
     }
