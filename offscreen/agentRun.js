@@ -459,6 +459,20 @@
     return '';
   }
 
+  // The questions of an ask_research_questions call in this round that the tool accepted, or null.
+  // Asking ends the run, since the user answers next and their answer starts the research.
+  function researchQuestionsAskedInRoundForAgentRun(toolCallsForAsk, toolResultsForAsk) {
+    if (!Array.isArray(toolCallsForAsk) || !Array.isArray(toolResultsForAsk)) return null;
+    for (var askIdxForRound = 0; askIdxForRound < toolCallsForAsk.length; askIdxForRound++) {
+      var callForAsk = toolCallsForAsk[askIdxForRound];
+      var nameForAsk = callForAsk && callForAsk.function ? callForAsk.function.name : '';
+      var resultForAsk = toolResultsForAsk[askIdxForRound];
+      if (nameForAsk !== 'ask_research_questions' || !resultForAsk || resultForAsk.ok !== true || resultForAsk.asked !== true) continue;
+      if (Array.isArray(resultForAsk.questions) && resultForAsk.questions.length > 0) return resultForAsk.questions;
+    }
+    return null;
+  }
+
   // Order-independent signature of a round's tool calls (name + canonicalized arguments),
   // used to detect a degenerate loop where the model re-issues the identical failing call
   // without adapting. Arguments are re-stringified with sorted keys so a pure key reorder
@@ -1486,8 +1500,9 @@
       if (!messageForNote) return '';
       return [
         sentFromTabNoteForAgentRun(messageForNote.sentFromTabId),
+        // A message that answers the research questions gets the version that says not to ask again.
         (messageForNote.research === true && researchModeApiForRun && typeof researchModeApiForRun.instructions === 'function')
-          ? researchModeApiForRun.instructions()
+          ? researchModeApiForRun.instructions({ answered: messageForNote.researchAnswer === true })
           : '',
         // The comparison a guided step left on the reply that ended it (agent/pageGuideRules.js).
         (messageForNote.guideStep && pageGuideRulesForRun && typeof pageGuideRulesForRun.noteForGuideStep === 'function')
@@ -1547,6 +1562,26 @@
           }
         }
         guideMeRunForRun = latestUserForGuideMe.guideMe === true;
+      }
+
+      // A reply that asked Deep research questions makes the next message their answer, sent with or
+      // without the composer's switch: saved here with research and researchAnswer, before the first
+      // build, so it runs the research, its note comes from the message in every later request, and
+      // its label shows. Not under Guide me, which runs without research.
+      if (latestUserIndexForTabStamp >= 0 && !guideMeRunForRun
+          && researchModeApiForRun && typeof researchModeApiForRun.isAnswerToQuestions === 'function'
+          && researchModeApiForRun.isAnswerToQuestions(messagesForRun)) {
+        var latestUserForResearchAnswer = messagesForRun[latestUserIndexForTabStamp];
+        if (latestUserForResearchAnswer.research !== true || latestUserForResearchAnswer.researchAnswer !== true) {
+          latestUserForResearchAnswer.research = true;
+          latestUserForResearchAnswer.researchAnswer = true;
+          if (Number.isFinite(Number(latestUserForResearchAnswer.id)) && typeof repoForRun.updateMessage === 'function') {
+            try {
+              await repoForRun.updateMessage(latestUserForResearchAnswer.id, { research: true, researchAnswer: true });
+            } catch (errForResearchAnswerStamp) { /* best effort: the in-memory copy still serves this run */ }
+          }
+        }
+        researchModeForRun = true;
       }
       if (guideMeRunForRun) researchModeForRun = false;
       // The guide-me-gate hook refuses page and tab actions while this is set.
@@ -1933,6 +1968,14 @@
           // The level this request asked for, '' for the model default (or after a refusal).
           reasoningEffort: reasoningEffortRefusedForRun ? '' : reasoningEffortForRun
         };
+        // A research request whose provider refused the forced first step may get its questions as
+        // text instead of through ask_research_questions. A reply that reads as questions before any
+        // web call is saved as the questions reply, so the user's answer still runs the research.
+        if (researchModeForRun && !hasToolCalls && hasContent
+            && researchModeApiForRun.canAskQuestions(messagesForRun)
+            && researchModeApiForRun.looksLikeQuestions(assistantMsg.content)) {
+          asstRecord.researchQuestions = true;
+        }
         var asstRecordPersisted = await repoForRun.createMessage(chatId, asstRecord, { touchChat: false });
         if (asstRecordPersisted) {
           messagesForRun.push(asstRecordPersisted);
@@ -2041,6 +2084,13 @@
 
         var captureScreenshotForRun = buildCaptureScreenshotForAgentRun(chatId);
         var collectPageMediaForRun = buildCollectPageMediaForAgentRun(chatId);
+        // What ask_research_questions may do this round: 'allowed' in a research request before its
+        // first web call, 'closed' in a research run past that point or answering questions, and ''
+        // outside research. Read after this round's calls are saved, so a web call beside the
+        // question in the same response closes it.
+        var researchQuestionsForRound = !researchModeForRun
+          ? ''
+          : (researchModeApiForRun.canAskQuestions(messagesForRun) ? 'allowed' : 'closed');
         var toolExecPromisesForRun = toolCallsForLoop.map(async function (tc, tcIdxForExec) {
           var tcNameForExec = tc.function ? tc.function.name : '';
           var rawToolArgsForExec = (tc.function && typeof tc.function.arguments === 'string') ? tc.function.arguments : '';
@@ -2077,6 +2127,7 @@
               cheapModel: cheapModelForRun,
               visionModel: visionModelForRun,
               searchModel: researchModeForRun ? cheapModelForRun : '',
+              researchQuestions: researchQuestionsForRound,
               chatId: chatId,
               runId: runIdForRun,
               toolCallId: tc.id,
@@ -2525,6 +2576,27 @@
           } catch (errForGuideReply) { /* the step is on the page; the chat still has the tool call */ }
           hasAppendedRenderableAssistantMessageForRun = true;
           logFinalResponseForRun = guideReplyTextForRun;
+          emitForAgentRun('stream_message_persisted', chatId, null);
+          break;
+        }
+
+        // The model asked the user questions before its Deep research, so the user answers next and
+        // the run ends here, without another request. The questions are saved as the reply, built
+        // from the tool's result alone, with researchQuestions so the next message runs the research.
+        var researchQuestionsAskedForRun = researchQuestionsAskedInRoundForAgentRun(toolCallsForLoop, toolResultsForRun);
+        if (researchQuestionsAskedForRun && researchModeApiForRun && typeof researchModeApiForRun.questionsReply === 'function') {
+          var questionsReplyTextForRun = researchModeApiForRun.questionsReply(researchQuestionsAskedForRun);
+          try {
+            var questionsReplyRecordForRun = await repoForRun.createMessage(chatId, {
+              role: 'assistant',
+              content: questionsReplyTextForRun,
+              md: questionsReplyTextForRun,
+              researchQuestions: true
+            }, { touchChat: false });
+            if (questionsReplyRecordForRun) messagesForRun.push(questionsReplyRecordForRun);
+          } catch (errForQuestionsReply) { /* the chat still has the tool call and its questions */ }
+          hasAppendedRenderableAssistantMessageForRun = true;
+          logFinalResponseForRun = questionsReplyTextForRun;
           emitForAgentRun('stream_message_persisted', chatId, null);
           break;
         }

@@ -600,6 +600,11 @@
           : '',
         displayOnly: Boolean(safeMessageForPanelRuntime.displayOnly),
         research: safeMessageForPanelRuntime.research === true,
+        // Saved by the agent loop on a message that answers Deep research questions, and on the reply
+        // that asked them. A fork or a resend that dropped either would run the answer as an ordinary
+        // message, or change its research note.
+        researchAnswer: safeMessageForPanelRuntime.researchAnswer === true,
+        researchQuestions: safeMessageForPanelRuntime.researchQuestions === true,
         // Kept so a fork or a rewrite of this message keeps the tab note the agent loop builds from it.
         sentFromTabId: (typeof safeMessageForPanelRuntime.sentFromTabId === 'number' && Number.isInteger(safeMessageForPanelRuntime.sentFromTabId) && safeMessageForPanelRuntime.sentFromTabId > 0)
           ? safeMessageForPanelRuntime.sentFromTabId
@@ -3939,8 +3944,13 @@
         const isEditingMessageForPanelRuntime = S.chatEditingMsgId === msg.id;
 
         // Not an attachment and not previewable, so it carries no data-action.
+        // An answer to the questions asked before a Deep research run carries the flag too, and its
+        // title says why, since the user may not have turned the switch on for it.
+        const researchChipTitleForPanelRuntime = msg.researchAnswer === true
+          ? 'Answers the Deep research questions, and the research ran with them'
+          : 'Sent with Deep research';
         const researchChipHtmlForPanelRuntime = msg.research === true
-          ? `<span class="m-chip m-chip-research" title="Sent with Deep research">${ic.telescope12 || ''} Deep research</span>`
+          ? `<span class="m-chip m-chip-research" title="${researchChipTitleForPanelRuntime}">${ic.telescope12 || ''} Deep research</span>`
           : '';
         // A reply that ended a guided step. Its title says how, since the comparison sent with it is
         // not shown in the chat.
@@ -17969,6 +17979,8 @@
           return 'Generating image' + (args.prompt ? ': ' + trunc(args.prompt, 20) : '');
         case 'generate_questions':
           return args.focus ? 'Generating questions on ' + trunc(args.focus, 20) : 'Generating questions';
+        case 'ask_research_questions':
+          return 'Asking before researching';
         default:
           return autoLabel(name);
       }

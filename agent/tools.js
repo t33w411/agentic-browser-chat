@@ -403,6 +403,28 @@
       }
     },
 
+    // In every request, though only a Deep research request may use it, because a tool list that
+    // changed between requests would break the prompt cache for the whole chat. The tool refuses
+    // a call anywhere else.
+    {
+      type: 'function',
+      function: {
+        name: 'ask_research_questions',
+        description: 'Deep research only. Before your first web_search or web_fetch for a Deep research request, ask the user up to 4 short questions when a good answer depends on something only they can tell you. Call nothing else in the same response. Calling it ends your turn, and the questions become your reply in the chat, so do not repeat them in your text. The user\'s next message answers them, and you research then. Refused outside a Deep research request, after its research has started, and in the message that answers the questions.',
+        parameters: {
+          type: 'object',
+          properties: {
+            questions: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '1 to 4 questions, each one short sentence of up to 300 characters that the user can answer in a few words. Ask only what would change what you search for or how you write the answer.'
+            }
+          },
+          required: ['questions']
+        }
+      }
+    },
+
     // ---- Browser tab tools ----
 
     {

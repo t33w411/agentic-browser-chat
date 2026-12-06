@@ -14397,6 +14397,35 @@ self.onmessage = function (e) {
     });
   }
 
+  // ---- Tool: ask_research_questions ----
+
+  // Questions for the user before a Deep research run starts searching. The loop decides whether
+  // asking is open (context.researchQuestions, never from the model's arguments) and, after a round
+  // where this returned asked: true, saves the questions as the reply and ends the run.
+  function askResearchQuestionsToolForToolExec(args, context) {
+    var stateForAsk = context && typeof context.researchQuestions === 'string' ? context.researchQuestions : '';
+    if (stateForAsk !== 'allowed') {
+      return {
+        ok: false,
+        error: stateForAsk === 'closed'
+          ? 'Not run: questions can be asked only once per Deep research request, before its first web_search or web_fetch, and never in the message that answers them. Carry on researching; where something is unclear, research the most likely reading and state that assumption in the answer.'
+          : 'Not run: this tool is only for a Deep research request. If you need something from the user, ask in your reply.'
+      };
+    }
+    var researchModeForAsk = (globalThis.ABChatAgent || {}).researchMode;
+    if (!researchModeForAsk || typeof researchModeForAsk.normalizeQuestions !== 'function') {
+      return { ok: false, error: 'Questions are not available. Start researching instead.' };
+    }
+    var normalizedForAsk = researchModeForAsk.normalizeQuestions(args && args.questions);
+    if (!normalizedForAsk.ok) return { ok: false, error: normalizedForAsk.error };
+    return {
+      ok: true,
+      asked: true,
+      questions: normalizedForAsk.questions,
+      note: 'The questions are your reply in the chat. Your turn ends here; the user\'s next message answers them, and then you research.'
+    };
+  }
+
   // ---- Tool: get_environment ----
 
   function getEnvironmentToolForToolExec() {
@@ -17400,6 +17429,7 @@ self.onmessage = function (e) {
       case 'page_view':             return pageViewToolForToolExec(args, context);
       case 'generate_image':        return generateImageToolForToolExec(args, context);
       case 'generate_questions':    return generateQuestionsToolForToolExec(args, context);
+      case 'ask_research_questions': return askResearchQuestionsToolForToolExec(args, context);
       case 'get_environment':       return getEnvironmentToolForToolExec();
       default:                      return { ok: false, error: 'Unknown tool: ' + name };
     }

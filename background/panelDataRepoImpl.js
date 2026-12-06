@@ -331,6 +331,12 @@
       displayOnly: Boolean(inputForPanelDataRepo.displayOnly),
       // A user message sent with Deep research on. The agent loop reads it from here.
       research: inputForPanelDataRepo.research === true,
+      // A user message that answers Deep research questions, saved by the agent loop when its run
+      // starts. Its research note says not to ask again, so a copy that drops it changes that message.
+      researchAnswer: inputForPanelDataRepo.researchAnswer === true,
+      // A reply that asked Deep research questions. The loop reads it to make the next user message
+      // their answer; a copy that drops it turns that answer into an ordinary message.
+      researchQuestions: inputForPanelDataRepo.researchQuestions === true,
       // The browser tab a user message was sent from, saved by the agent loop when its run starts.
       // The loop rebuilds the message's tab note from it in every later request; a copy that drops
       // it changes that message's text and the provider's prompt cache stops matching there.
@@ -1536,6 +1542,9 @@
       safeUpdatesForPanelDataRepo.sentFromTabId = updatesForPanelDataRepo.sentFromTabId;
     }
     if (typeof updatesForPanelDataRepo.guideMe === 'boolean') safeUpdatesForPanelDataRepo.guideMe = updatesForPanelDataRepo.guideMe;
+    // The agent loop saves both on a user message that answers Deep research questions.
+    if (typeof updatesForPanelDataRepo.research === 'boolean') safeUpdatesForPanelDataRepo.research = updatesForPanelDataRepo.research;
+    if (typeof updatesForPanelDataRepo.researchAnswer === 'boolean') safeUpdatesForPanelDataRepo.researchAnswer = updatesForPanelDataRepo.researchAnswer;
     await dbForPanelDataRepo.messages.update(numericIdForPanelDataRepo, safeUpdatesForPanelDataRepo);
     return dbForPanelDataRepo.messages.get(numericIdForPanelDataRepo);
   }

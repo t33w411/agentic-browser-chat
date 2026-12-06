@@ -101,7 +101,9 @@ function toolCallForTest(id, name, args) {
 function runOnceForTest(store, respond, startParams) {
   const requests = [];
   globalThis.ABChatShared = { panelDataRepo: store.repo, secondaryModels: secondaryModels };
-  agentNsForTest.executeTool = async function (name, args) {
+  agentNsForTest.executeTool = async function (name, args, context) {
+    // The real tool, so the loop's context decides whether the questions are accepted.
+    if (name === 'ask_research_questions') return realExecuteToolForTest(name, args, context);
     return { ok: true, tool: name, query: args.query || '', url: args.url || '', text: 'Result text for ' + name + '.' };
   };
   agentNsForTest.client = {
@@ -190,6 +192,46 @@ test('a Deep research message keeps its instructions when an ordinary message fo
   const userTurns = secondRun[0].filter(function (m) { return m.role === 'user'; });
   assert.ok(userTurns[0].content.indexOf('<research_mode>') !== -1);
   assert.ok(userTurns[1].content.indexOf('<research_mode>') === -1);
+});
+
+// A Deep research request that asks questions ends its run with them as the reply, and the user's
+// answer is saved with research and researchAnswer when its run starts, which picks its note.
+// Checked against a copy of the loop that kept those two fields on its in-memory message without
+// writing them back: the third request fails at the answer, which lost its note when "thanks"
+// arrived. The database's half is the test after the tab id one below.
+test('the answer to research questions keeps its note when the next message follows', async function () {
+  const store = createStoreForTest();
+  store.addUserMessage({ content: 'compare heat pumps', md: 'compare heat pumps', research: true });
+  const firstRun = await runOnceForTest(store, function () {
+    return { message: { role: 'assistant', content: '', tool_calls: [toolCallForTest('q1', 'ask_research_questions', { questions: ['Which country are you in?'] })] }, usage: null };
+  }, { targetTabId: 812, initiatorTabId: 812 });
+  assert.strictEqual(firstRun.length, 1, 'asking ends the run without another request');
+  assert.strictEqual(store.records[store.records.length - 1].researchQuestions, true);
+
+  store.addUserMessage({ content: 'The UK', md: 'The UK' });
+  const secondRun = await runOnceForTest(store, function (index) {
+    if (index === 0) {
+      return { message: { role: 'assistant', content: '', tool_calls: [
+        toolCallForTest('s1', 'web_search', { query: 'heat pump running cost uk 2026' }),
+        toolCallForTest('f1', 'web_fetch', { url: 'https://a.example/costs', prompt: 'running costs' })
+      ] }, usage: null };
+    }
+    return { message: { role: 'assistant', content: 'Heat pumps in the UK, compared.' }, usage: null };
+  }, { targetTabId: 812, initiatorTabId: 812 });
+  assertStartsWithForTest(secondRun[0], firstRun[0]);
+  const answerRecord = store.records.find(function (r) { return r.content === 'The UK'; });
+  assert.strictEqual(answerRecord.research, true);
+  assert.strictEqual(answerRecord.researchAnswer, true);
+
+  store.addUserMessage({ content: 'thanks', md: 'thanks' });
+  const thirdRun = await runOnceForTest(store, function () {
+    return { message: { role: 'assistant', content: 'Any time.' }, usage: null };
+  }, { targetTabId: 812, initiatorTabId: 812 });
+  assertStartsWithForTest(thirdRun[0], secondRun[secondRun.length - 1]);
+  const userTurns = thirdRun[0].filter(function (m) { return m.role === 'user'; });
+  assert.ok(userTurns[0].content.indexOf('call ask_research_questions') !== -1);
+  assert.ok(userTurns[1].content.indexOf('this message answers those questions') !== -1);
+  assert.ok(userTurns[2].content.indexOf('<research_mode>') === -1);
 });
 
 // A guided step ends its run with the instruction saved as the reply, and the user's answer carries
@@ -353,6 +395,21 @@ test('the database keeps the tab id a later request builds the note from, and no
   assert.strictEqual(messages[plainId].sentFromTabId, 790);
   const junk = await realRepoForTest.createMessage(1, { role: 'user', content: 'junk', sentFromTabId: 1.5 });
   assert.strictEqual(messages[junk.id].sentFromTabId, 0);
+
+  // The research answer's flags, saved by the loop when the answer's run starts, and the flag on
+  // the reply that asked. Checked against the copier and updateMessage without them: every
+  // assertion on true below fails.
+  const asked = await realRepoForTest.createMessage(1, { role: 'assistant', content: 'Before I start...', researchQuestions: true });
+  assert.strictEqual(messages[asked.id].researchQuestions, true);
+  const answer = await realRepoForTest.createMessage(1, { role: 'user', content: 'The UK' });
+  assert.strictEqual(messages[answer.id].researchAnswer, false);
+  const stamped = await realRepoForTest.updateMessage(answer.id, { research: true, researchAnswer: true });
+  assert.strictEqual(stamped.research, true);
+  assert.strictEqual(stamped.researchAnswer, true);
+  await realRepoForTest.updateMessage(answer.id, { research: 'yes', researchAnswer: 1 });
+  assert.strictEqual(messages[answer.id].researchAnswer, true, 'a value that is not a boolean never reaches the store');
+  const copied = await realRepoForTest.createMessage(1, Object.assign({}, messages[answer.id], { id: undefined }));
+  assert.strictEqual(messages[copied.id].researchAnswer, true, 'a fork or rewrite keeps it');
 });
 
 // The API log records how the client routed the request. It used to record the throughput sort for
