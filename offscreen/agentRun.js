@@ -328,6 +328,14 @@
     } catch (errForEmit) { /* best effort */ }
   }
 
+  // Tells the service worker how a run ended. The worker decides whether the user gets a system
+  // notification, which this document cannot show itself.
+  function reportRunFinishedForAgentRun(reportForFinish) {
+    try {
+      chrome.runtime.sendMessage({ action: 'agentRunFinished', report: reportForFinish }, function () { void chrome.runtime.lastError; });
+    } catch (errForFinish) { /* best effort */ }
+  }
+
   function emitStreamTextDebouncedForAgentRun(chatIdForText, accTextForText) {
     var runForText = runsForAgentRun.get(Number(chatIdForText));
     if (!runForText) return;
@@ -1325,6 +1333,14 @@
     var lastToolTimeoutMsForRun = ITER_TOOL_STD_TIMEOUT_MS_FOR_AGENT_RUN;
     var hasAppendedRenderableAssistantMessageForRun = false;
     var persistedSystemNoticeCountForRun = 0;
+    // Set when the run ends because the user acts next (a guide step on the page, or questions
+    // before a Deep research), so a notification says the run is waiting for them.
+    var endedAwaitingUserForRun = false;
+    // The tab showing the guide step the run ended on, or null. Looking at that tab counts as
+    // looking at the run, since Guide me keeps the panel closed while a step shows.
+    var guideStepTabIdForRun = null;
+    // The error as the chat shows it, for the notification.
+    var failureTextForRun = '';
     // Set true once any tool call this turn returned a non-error result (reads included); only used
     // to suppress the alarming "empty response" note.
     var hadSuccessfulToolCallForRun = false;
@@ -2576,6 +2592,8 @@
           } catch (errForGuideReply) { /* the step is on the page; the chat still has the tool call */ }
           hasAppendedRenderableAssistantMessageForRun = true;
           logFinalResponseForRun = guideReplyTextForRun;
+          endedAwaitingUserForRun = true;
+          guideStepTabIdForRun = typeof runStateForRun.targetTabId === 'number' ? runStateForRun.targetTabId : null;
           emitForAgentRun('stream_message_persisted', chatId, null);
           break;
         }
@@ -2597,6 +2615,7 @@
           } catch (errForQuestionsReply) { /* the chat still has the tool call and its questions */ }
           hasAppendedRenderableAssistantMessageForRun = true;
           logFinalResponseForRun = questionsReplyTextForRun;
+          endedAwaitingUserForRun = true;
           emitForAgentRun('stream_message_persisted', chatId, null);
           break;
         }
@@ -2638,6 +2657,7 @@
         if (friendlyErrForRun.length > ERROR_NOTICE_MAX_CHARS_FOR_AGENT_RUN) {
           friendlyErrForRun = friendlyErrForRun.slice(0, ERROR_NOTICE_MAX_CHARS_FOR_AGENT_RUN) + '...';
         }
+        failureTextForRun = friendlyErrForRun;
         var apiErrorKindsForRun = (globalScopeForAgentRun.ABChatAgent || {}).apiErrorKinds;
         var errorKindForRun = apiErrorKindsForRun && typeof apiErrorKindsForRun.classify === 'function'
           ? apiErrorKindsForRun.classify({
@@ -2722,6 +2742,17 @@
       await saveUnsavedSideCostForRun();
       flushStreamTextForAgentRun(chatId);
       emitForAgentRun('stream_end', chatId, null);
+      reportRunFinishedForAgentRun({
+        chatId: chatId,
+        initiatorTabId: typeof runStateForRun.initiatorTabId === 'number' ? runStateForRun.initiatorTabId : null,
+        stopReason: logStopReasonForRun || '',
+        stopLimit: Number(logStopLimitForRun) || 0,
+        timeoutMs: Number(timeoutMsForStopReasonForRun(logStopReasonForRun)) || 0,
+        failed: logStatusForRun === 'error',
+        errorText: failureTextForRun,
+        awaitingUser: endedAwaitingUserForRun,
+        guideStepTabId: guideStepTabIdForRun
+      });
       clearTimeout(turnTotalTimeoutIdForRun);
       runsForAgentRun.delete(chatId);
     }

@@ -40,6 +40,9 @@
       // always runs, capped at 30 days, and starred clips are what survives it.
       deleteClipsOlderThanDays: 7,
       alertSound: true,
+      // A system notification when an agent run ends while the user is not looking at its chat.
+      // Read by the service worker (shared/runFinishNotice.js holds the rules).
+      notifyRunFinished: true,
       reminderLeadTime: 15,
       sendPageContext: true,
       // Claude models only: the tools and system prompt stay in the provider's cache for an hour
@@ -224,6 +227,11 @@
         typeof safePatchSettingsForStorage.alertSound === "boolean"
           ? safePatchSettingsForStorage.alertSound
           : safeBaseSettingsForStorage.alertSound,
+      notifyRunFinished: mergeBooleanForStorage(
+        safeBaseSettingsForStorage.notifyRunFinished,
+        safePatchSettingsForStorage.notifyRunFinished,
+        true
+      ),
       reminderLeadTime:
         typeof safePatchSettingsForStorage.reminderLeadTime === "number"
           ? safePatchSettingsForStorage.reminderLeadTime

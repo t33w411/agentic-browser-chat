@@ -97,6 +97,8 @@
     //   offscreenStreamBroadcast: offscreen → SW. The stream is sourced from the offscreen
     //                            doc (which has no sender.tab); SW fans out
     //                            streamReceiverDeliver to ALL tabs.
+    //   agentRunFinished:        offscreen → SW. How a run ended. The SW shows a system
+    //                            notification when the user was not looking at the chat.
     //   offscreenCancelRequest:  SW → offscreen. Aborts the run's controller.
     //   delegatePageTool:        offscreen → SW. SW relays a page-DOM-bound tool call
     //                            to the target tab's content script.
@@ -130,6 +132,7 @@
     agentCompactNowOffscreen: "agentCompactNowOffscreen",
     agentRunStart: "agentRunStart",
     offscreenStreamBroadcast: "offscreenStreamBroadcast",
+    agentRunFinished: "agentRunFinished",
     offscreenCancelRequest: "offscreenCancelRequest",
     delegatePageTool: "delegatePageTool",
     runDelegatedPageTool: "runDelegatedPageTool",

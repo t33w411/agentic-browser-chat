@@ -534,6 +534,23 @@
       return false;
     }
 
+    // A task reminder's notification was clicked. Open the panel first, which starts the runtime in
+    // a tab that never showed it, then hand it the task; the relay holds the id until it is ready.
+    if (messageForContentMain.action === "abchatOpenTaskInPanel") {
+      var panelUiForOpenTask = contentNamespaceForContentMain.ui && contentNamespaceForContentMain.ui.panel;
+      if (panelUiForOpenTask) {
+        try {
+          if (typeof panelUiForOpenTask.ensureReady === 'function') panelUiForOpenTask.ensureReady();
+          if (typeof panelUiForOpenTask.setVisible === 'function') panelUiForOpenTask.setVisible(true);
+        } catch (errForOpenTask) { /* the relay below still tries */ }
+      }
+      var panelRuntimeNsForOpenTask = contentNamespaceForContentMain.ui && contentNamespaceForContentMain.ui.panelRuntime;
+      if (panelRuntimeNsForOpenTask && typeof panelRuntimeNsForOpenTask.openTask === 'function') {
+        panelRuntimeNsForOpenTask.openTask(messageForContentMain.taskId);
+      }
+      return false;
+    }
+
     // The agent loop stopped a run that has a page_act, page_spreadsheet or expanding page_read
     // running here. Only the worker forwards this, and it matches on the run, so a stop never reaches
     // another run's call.

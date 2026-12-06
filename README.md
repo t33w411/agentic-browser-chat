@@ -129,7 +129,7 @@ Inside the **Notes** editor, you can also attach files to the note itself (the s
 
 - Title, optional description, `dueAt`, `reminderAt`.
 - Filter by All / Pending / Completed.
-- Chrome notifications when reminders fire.
+- Chrome notifications when reminders fire. Clicking one opens the panel on that task.
 - Optional alert sound played alongside the notification.
 - Configurable reminder lead time (default minutes before due) in Settings.
 - Reminder alarms are checked every minute by the service worker.
@@ -299,7 +299,8 @@ All configuration lives in the panel's **Settings** tab. There is no separate op
 | **Custom instructions** (Agent) | Free-text instructions injected into the system prompt of every new chat. Max 2,500 characters, with a switch to turn it off without erasing it. |
 | **Manage Skills** | Create, edit, and delete the agent's skills (reusable `/command` instructions). The button shows the current skill count. |
 | **Manage Memory** | Create, edit, and delete memory entries (facts the agent keeps across chats). The button shows the current entry count. |
-| **Alert sound** | Toggles a sound effect for task reminders and agent confirmation prompts. |
+| **Alert sound** | Toggles the sound for task reminders and run notifications. |
+| **Notify when a run ends** (Behaviour) | A system notification when the agent finishes, stops or needs your answer while you are not looking at that chat: Chrome is behind another app, the panel is closed, or it shows something else. Click it to open the chat. The toolbar icon counts the chats you have not opened yet. On by default. |
 | **Show tips** (Behaviour) | A short tip in new chats about something the extension can do, at most 3 a day, each retired after 4 shows or once you use what it describes. Close one with its ×, or turn them all off from the tip itself. **Show all tips again** brings back closed and retired tips. **Replay tour** opens the welcome tour. Dismissals are kept per device. Fixes shown under errors are not tips and stay on. |
 | **Reminder lead time** | Default minutes before `dueAt` to fire a reminder (0 to 1440). |
 | **Print PDFs with Chrome** (Documents) | Lets the agent print the PDFs it makes with Chrome's print engine, which embeds real fonts and handles every language. The first PDF asks once. While a PDF prints, Chrome shows its "started debugging this browser" banner for a moment, and font files are downloaded from cdn.jsdelivr.net. Off means the built-in PDF writer. |
@@ -423,6 +424,7 @@ agentic-browser-chat/
 │   ├── messages.js            # Message-type constants
 │   ├── storage.js             # chrome.storage wrapper
 │   ├── panelShortcutRules.js  # The panel shortcut: defaults, what may be recorded, matching (pure, unit-tested)
+│   ├── runFinishNotice.js     # Run-finish notifications: when to notify, the text, the badge (pure, unit-tested)
 │   ├── search.js              # FlexSearch index helpers
 │   ├── runtimeRequest.js      # Promise-based chrome.runtime.sendMessage wrapper
 │   ├── panelDataRepo.js       # Proxy that forwards repo calls to the service worker

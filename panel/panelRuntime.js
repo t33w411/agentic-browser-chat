@@ -21,6 +21,10 @@
   // (right after content injection) before panelRuntime.initialize has wired up the relay.
   var _exposedFollowRunForPanelRuntime = null;
   var _pendingFollowRunChatIdForPanelRuntime = null;
+  // Open-task relay: a click on a task reminder's notification opens the panel on that task.
+  // Buffered the same way, since the click can inject the scripts into a tab that never had them.
+  var _exposedOpenTaskForPanelRuntime = null;
+  var _pendingOpenTaskIdForPanelRuntime = null;
   var _exposedAddImageChipFromContextMenuForPanelRuntime = null;
   var _exposedAddTextChipFromContextMenuForPanelRuntime = null;
   // Relays for cross-tab UI mirroring via panelStateSync.
@@ -21020,6 +21024,8 @@
       currentReminderLeadTimeForPanelRuntime = typeof settingsForBehaviour.reminderLeadTime === 'number' ? settingsForBehaviour.reminderLeadTime : 15;
       const alertToggleForBehaviour = root.getElementById('settings-alert-sound-toggle');
       if (alertToggleForBehaviour) alertToggleForBehaviour.checked = settingsForBehaviour.alertSound !== false;
+      const runNoticeToggleForBehaviour = root.getElementById('settings-run-notice-toggle');
+      if (runNoticeToggleForBehaviour) runNoticeToggleForBehaviour.checked = settingsForBehaviour.notifyRunFinished !== false;
       const leadTimeInputForBehaviour = root.getElementById('settings-reminder-lead-time');
       // Skip the DOM write while the field is focused so a cross-tab refresh cannot clobber a value
       // the user is typing (it saves on blur). The module var still tracks the stored truth.
@@ -21522,6 +21528,12 @@
       const storageManagerForAlert = (globalThis.ABChatShared || {}).storageManager;
       if (!storageManagerForAlert) return;
       await storageManagerForAlert.saveSettings({ alertSound: Boolean(checked) });
+    }
+
+    async function saveRunNoticeSettingForPanelRuntime(checked) {
+      const storageManagerForRunNotice = (globalThis.ABChatShared || {}).storageManager;
+      if (!storageManagerForRunNotice) return;
+      await storageManagerForRunNotice.saveSettings({ notifyRunFinished: Boolean(checked) });
     }
 
     async function saveReminderLeadTimeForPanelRuntime(value) {
@@ -24951,6 +24963,7 @@
             case 'toggle-about-user-enabled':      saveProfileFieldEnabledForPanelRuntime('aboutUser', tgtForRuntime.checked); break;
             case 'toggle-agent-rules-enabled':     saveProfileFieldEnabledForPanelRuntime('agentRules', tgtForRuntime.checked); break;
             case 'save-alert-sound':               saveAlertSoundForPanelRuntime(tgtForRuntime.checked); break;
+            case 'toggle-run-notice':              saveRunNoticeSettingForPanelRuntime(tgtForRuntime.checked); break;
             case 'toggle-page-context':            savePageContextEnabledForPanelRuntime(tgtForRuntime.checked); break;
             case 'toggle-long-prompt-cache':       saveLongPromptCacheForPanelRuntime(tgtForRuntime.checked); break;
             case 'toggle-show-tips':               saveShowTipsSettingForPanelRuntime(tgtForRuntime.checked); break;
@@ -25695,6 +25708,30 @@
       return S.activeChatId === numericIdForFollow;
     }
 
+    // A task reminder's notification was clicked: open the panel on Tasks with that task in the
+    // editor. The list draws only a window of rows and may be filtered, so the editor is filled from
+    // the store and the row, when drawn, is only highlighted. A task deleted since the reminder
+    // leaves the Tasks tab open with nothing selected.
+    function openTaskFromNoticeForPanelRuntime(taskIdForOpen) {
+      const numericIdForOpenTask = Number(taskIdForOpen);
+      if (!Number.isFinite(numericIdForOpenTask)) return false;
+      try {
+        const panelCtrlForOpenTask = ((globalThis.ABChatContent || {}).ui || {}).panel || null;
+        if (panelCtrlForOpenTask && typeof panelCtrlForOpenTask.ensureReady === 'function') panelCtrlForOpenTask.ensureReady();
+        if (panelCtrlForOpenTask && typeof panelCtrlForOpenTask.setVisible === 'function') panelCtrlForOpenTask.setVisible(true);
+      } catch (eOpenForOpenTask) { /* best effort */ }
+      setTab('tasks');
+      if (!TASK_STORE_FOR_PANEL_RUNTIME[numericIdForOpenTask]) return false;
+      root.querySelectorAll('.task-item').forEach(el => el.classList.remove('active-task'));
+      const rowForOpenTask = root.querySelector(`.task-item[data-task-id="${numericIdForOpenTask}"]`);
+      if (rowForOpenTask) rowForOpenTask.classList.add('active-task');
+      S.activeTaskId = numericIdForOpenTask;
+      applyTaskDataToEditorForPanelRuntime(numericIdForOpenTask);
+      showTaskForm(true);
+      setReducedPaneForPanelRuntime('tasks', 'detail');
+      return true;
+    }
+
     // Scrolls the chat to its newest message once the list has a height again, for at most 30 frames.
     function scrollChatToBottomOnceShownForPanelRuntime() {
       let framesLeftForShownScroll = 30;
@@ -26020,6 +26057,12 @@
           }
         });
     }
+    _exposedOpenTaskForPanelRuntime = openTaskFromNoticeForPanelRuntime;
+    if (_pendingOpenTaskIdForPanelRuntime != null) {
+      var pendingOpenTaskIdForFlush = _pendingOpenTaskIdForPanelRuntime;
+      _pendingOpenTaskIdForPanelRuntime = null;
+      openTaskFromNoticeForPanelRuntime(pendingOpenTaskIdForFlush);
+    }
     _exposedSetActiveNoteForPanelRuntime = setActiveNoteForMirrorForPanelRuntime;
     _exposedSetPickerOpenForPanelRuntime = setPickerOpenForMirrorForPanelRuntime;
     _exposedCloseAttachPreviewForPanelRuntime = closeAttachPreviewForMirrorForPanelRuntime;
@@ -26208,6 +26251,15 @@
       } else if (typeof doneForRelay === 'function') {
         try { doneForRelay(false); } catch (eFollowDoneImmediateForRelay) { /* ignore */ }
       }
+    },
+    openTask: function openTaskRelayForPanelRuntime(taskIdForRelay) {
+      if (_exposedOpenTaskForPanelRuntime) {
+        _exposedOpenTaskForPanelRuntime(taskIdForRelay);
+        return;
+      }
+      // Runtime not ready yet: initialize opens it once the task store is there.
+      var numericPendingTaskForRelay = Number(taskIdForRelay);
+      if (Number.isFinite(numericPendingTaskForRelay)) _pendingOpenTaskIdForPanelRuntime = numericPendingTaskForRelay;
     },
     setActiveNote: function setActiveNoteRelayForPanelRuntime(noteIdForRelay) {
       if (_exposedSetActiveNoteForPanelRuntime) _exposedSetActiveNoteForPanelRuntime(noteIdForRelay);

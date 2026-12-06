@@ -742,9 +742,16 @@
             <div class="stg-row">
               <div class="stg-label">
                 <strong>Alert sound</strong>
-                <span>Play sound for reminders and agent prompts</span>
+                <span>Play a sound for reminders and run notifications</span>
               </div>
               <label class="ts"><input type="checkbox" id="settings-alert-sound-toggle" data-action="save-alert-sound"><span class="ts-slider"></span></label>
+            </div>
+            <div class="stg-row">
+              <div class="stg-label">
+                <strong>Notify when a run ends</strong>
+                <span>A system notification when the agent finishes, stops or needs your answer while you are not looking at that chat. The toolbar icon counts the chats you have not opened yet.</span>
+              </div>
+              <label class="ts"><input type="checkbox" id="settings-run-notice-toggle" data-action="toggle-run-notice" checked><span class="ts-slider"></span></label>
             </div>
             <div class="stg-row">
               <div class="stg-label">

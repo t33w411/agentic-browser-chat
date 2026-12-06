@@ -17,6 +17,7 @@ importScripts(
   "../shared/panelShortcutRules.js",
   "../shared/storage.js",
   "../shared/secondaryModels.js",
+  "../shared/runFinishNotice.js",
   "../agent/siteNotesRules.js",
   "./siteNotesImpl.js",
   "../agent/debugScreenshotsRules.js",
@@ -4682,6 +4683,8 @@ async function parsePdfWithPageTranscriptionForServiceWorker(arrayBufferForPdfPa
 
 const REMINDER_ALARM_NAME_FOR_SERVICE_WORKER = 'abchat-reminder-check';
 const NOTIFIED_REMINDERS_KEY_FOR_SERVICE_WORKER = 'abchat_notified_reminders';
+// A reminder's notification id is this plus the task id, which the click handler reads back.
+const REMINDER_NOTICE_ID_PREFIX_FOR_SERVICE_WORKER = 'abchat-reminder-';
 
 function ensureReminderAlarmForServiceWorker() {
   if (!chrome.alarms) return;
@@ -4751,7 +4754,7 @@ async function checkDueRemindersForServiceWorker() {
 
     // OS notification (visual popup; always shown for due reminders)
     if (chrome.notifications) {
-      chrome.notifications.create('abchat-reminder-' + task.id, {
+      chrome.notifications.create(REMINDER_NOTICE_ID_PREFIX_FOR_SERVICE_WORKER + task.id, {
         type: 'basic',
         iconUrl: iconUrlForReminder,
         title: 'Reminder',
@@ -4776,6 +4779,370 @@ async function checkDueRemindersForServiceWorker() {
         );
       });
     });
+  });
+}
+
+// --- Run-finish notifications ---
+//
+// When an agent run ends while the user is not looking at its chat, a system notification says how
+// it ended, and the toolbar badge counts the chats whose result the user has not seen. macOS can hide
+// a notification without telling the extension (Chrome's notifications turned off, a Focus mode), so
+// the badge is what still shows then. The rules are in shared/runFinishNotice.js.
+//
+// The unseen chats live in chrome.storage.session: they survive a worker recycle and clear with the
+// browser session or an extension reload, the same lifetime as the badge.
+const RUN_NOTICE_UNSEEN_KEY_FOR_SERVICE_WORKER = 'abchatRunNoticesUnseen';
+const RUN_NOTICE_PANEL_FIELD_PREFIX_FOR_SERVICE_WORKER = 'abchat_panel_ui_state_field_';
+// The stored panel fields that decide whether the user sees a chat. isOpen is read through
+// readDesiredPanelOpenForServiceWorker, which is fresher than storage, but its key is still watched,
+// since the panel opening can bring a chat into view.
+const RUN_NOTICE_PANEL_FIELDS_FOR_SERVICE_WORKER = ['tab', 'activeChatId', 'mode', 'paneChats'];
+const RUN_NOTICE_WATCHED_KEYS_FOR_SERVICE_WORKER = ['isOpen'].concat(RUN_NOTICE_PANEL_FIELDS_FOR_SERVICE_WORKER)
+  .map(function (fieldForWatchedKey) { return RUN_NOTICE_PANEL_FIELD_PREFIX_FOR_SERVICE_WORKER + fieldForWatchedKey; });
+// Batches the tab, window and panel changes of one user action into one check.
+const RUN_NOTICE_SEEN_CHECK_DELAY_MS_FOR_SERVICE_WORKER = 250;
+const RUN_NOTICE_BADGE_COLOR_FOR_SERVICE_WORKER = '#2563eb';
+// The number of unseen chats, or null until read after a worker start. At 0 a tab switch skips the
+// check without reading storage.
+let runNoticeUnseenCountForServiceWorker = null;
+let runNoticeSeenCheckTimerForServiceWorker = null;
+// Changes to the unseen map run one at a time, so two runs ending together cannot drop each other.
+let runNoticeUnseenQueueForServiceWorker = Promise.resolve();
+
+function runFinishNoticeRulesForServiceWorker() {
+  return (globalThis.ABChatShared || {}).runFinishNotice || null;
+}
+
+function ignoreChromeErrorForServiceWorker() {
+  void chrome.runtime.lastError;
+}
+
+// getChatMeta throws this for a chat that is not in the database. Any other error says nothing
+// about whether the chat exists.
+function isChatMissingErrorForServiceWorker(errForMissing) {
+  return Boolean(errForMissing && typeof errForMissing.message === 'string' && errForMissing.message.indexOf('Item not found') === 0);
+}
+
+// Rejects when the read fails. A failed read looks like an empty map, and a map written back from it
+// would drop every chat already in it.
+function readRunNoticeUnseenForServiceWorker() {
+  return new Promise(function (resolveForUnseen, rejectForUnseen) {
+    try {
+      chrome.storage.session.get(RUN_NOTICE_UNSEEN_KEY_FOR_SERVICE_WORKER, function (itemsForUnseen) {
+        if (chrome.runtime.lastError) {
+          rejectForUnseen(new Error(chrome.runtime.lastError.message || 'Session storage read failed.'));
+          return;
+        }
+        var mapForUnseen = itemsForUnseen && itemsForUnseen[RUN_NOTICE_UNSEEN_KEY_FOR_SERVICE_WORKER];
+        resolveForUnseen(mapForUnseen && typeof mapForUnseen === 'object' ? mapForUnseen : {});
+      });
+    } catch (errForUnseen) {
+      rejectForUnseen(errForUnseen);
+    }
+  });
+}
+
+function paintRunNoticeBadgeForServiceWorker(countForBadge) {
+  var rulesForBadge = runFinishNoticeRulesForServiceWorker();
+  if (!rulesForBadge || !chrome.action) return;
+  try {
+    chrome.action.setBadgeBackgroundColor({ color: RUN_NOTICE_BADGE_COLOR_FOR_SERVICE_WORKER }, ignoreChromeErrorForServiceWorker);
+    if (typeof chrome.action.setBadgeTextColor === 'function') {
+      chrome.action.setBadgeTextColor({ color: '#ffffff' }, ignoreChromeErrorForServiceWorker);
+    }
+    chrome.action.setBadgeText({ text: rulesForBadge.badgeText(countForBadge) }, ignoreChromeErrorForServiceWorker);
+  } catch (errForBadge) {}
+}
+
+// mutateForUnseen takes the current map and returns the new one, or null for no change.
+function updateRunNoticeUnseenForServiceWorker(mutateForUnseen) {
+  var stepForUnseen = runNoticeUnseenQueueForServiceWorker.then(async function () {
+    var currentForUnseen = await readRunNoticeUnseenForServiceWorker();
+    var nextForUnseen = mutateForUnseen(currentForUnseen);
+    if (!nextForUnseen) {
+      runNoticeUnseenCountForServiceWorker = Object.keys(currentForUnseen).length;
+      return currentForUnseen;
+    }
+    await chrome.storage.session.set({ [RUN_NOTICE_UNSEEN_KEY_FOR_SERVICE_WORKER]: nextForUnseen });
+    runNoticeUnseenCountForServiceWorker = Object.keys(nextForUnseen).length;
+    paintRunNoticeBadgeForServiceWorker(runNoticeUnseenCountForServiceWorker);
+    return nextForUnseen;
+  });
+  runNoticeUnseenQueueForServiceWorker = stepForUnseen.catch(function () {});
+  return stepForUnseen;
+}
+
+// Where the user is looking: whether Chrome is in front, whether the panel is open there, and what it
+// shows. A field that cannot be read is left out, which the rules count as not watching.
+function readPanelViewForRunNoticeForServiceWorker() {
+  return new Promise(function (resolveForView) {
+    readDesiredPanelOpenForServiceWorker(function (panelOpenForView) {
+      var keysForView = RUN_NOTICE_PANEL_FIELDS_FOR_SERVICE_WORKER.map(function (fieldForView) {
+        return RUN_NOTICE_PANEL_FIELD_PREFIX_FOR_SERVICE_WORKER + fieldForView;
+      });
+      chrome.storage.local.get(keysForView, function (itemsForView) {
+        var fieldsForView = {};
+        if (!chrome.runtime.lastError && itemsForView) {
+          RUN_NOTICE_PANEL_FIELDS_FOR_SERVICE_WORKER.forEach(function (fieldForView) {
+            var recordForView = itemsForView[RUN_NOTICE_PANEL_FIELD_PREFIX_FOR_SERVICE_WORKER + fieldForView];
+            if (recordForView && typeof recordForView === 'object' && 'value' in recordForView) {
+              fieldsForView[fieldForView] = recordForView.value;
+            }
+          });
+        }
+        getActiveFocusedTabForPanelVisibilityForServiceWorker(function (activeTabForView) {
+          resolveForView({
+            chromeFocused: Boolean(activeTabForView),
+            activeTabId: activeTabForView && typeof activeTabForView.id === 'number' ? activeTabForView.id : null,
+            panelOpen: panelOpenForView === true,
+            activeTabCanShowPanel: isSupportedPanelTabForServiceWorker(activeTabForView),
+            panelTab: fieldsForView.tab,
+            activeChatId: fieldsForView.activeChatId,
+            mode: fieldsForView.mode,
+            paneChats: fieldsForView.paneChats
+          });
+        });
+      });
+    });
+  });
+}
+
+async function readSettingsForRunNoticeForServiceWorker() {
+  var storageManagerForRunNotice = (globalThis.ABChatShared || {}).storageManager;
+  if (storageManagerForRunNotice && typeof storageManagerForRunNotice.getSettings === 'function') {
+    try {
+      return (await storageManagerForRunNotice.getSettings()) || {};
+    } catch (errForSettings) {}
+  }
+  return {};
+}
+
+// The offscreen loop reports every run that ended. Notify only when the user was not looking at the
+// chat as it ended.
+async function handleRunFinishedForServiceWorker(reportForRunFinish) {
+  var rulesForRunFinish = runFinishNoticeRulesForServiceWorker();
+  if (!rulesForRunFinish || !reportForRunFinish || !chrome.notifications) return;
+  var chatIdForRunFinish = Number(reportForRunFinish.chatId);
+  if (!Number.isFinite(chatIdForRunFinish)) return;
+  var outcomeForRunFinish = rulesForRunFinish.outcomeOf(reportForRunFinish);
+  if (!outcomeForRunFinish) return;
+  var settingsForRunFinish = await readSettingsForRunNoticeForServiceWorker();
+  if (settingsForRunFinish.notifyRunFinished === false) return;
+  var stepTabIdForRunFinish = typeof reportForRunFinish.guideStepTabId === 'number' ? reportForRunFinish.guideStepTabId : null;
+  var viewForRunFinish = await readPanelViewForRunNoticeForServiceWorker();
+  if (rulesForRunFinish.isWatching(viewForRunFinish, chatIdForRunFinish, stepTabIdForRunFinish)) return;
+
+  var chatTitleForRunFinish = '';
+  var repoForRunFinish = (globalThis.ABChatShared || {}).panelDataRepo;
+  if (repoForRunFinish && typeof repoForRunFinish.getChatMeta === 'function') {
+    try {
+      var chatForRunFinish = await repoForRunFinish.getChatMeta(chatIdForRunFinish);
+      chatTitleForRunFinish = chatForRunFinish && chatForRunFinish.title ? String(chatForRunFinish.title) : '';
+    } catch (errForChat) {
+      // Deleted while its run went on, so there is nothing to open.
+      if (isChatMissingErrorForServiceWorker(errForChat)) return;
+    }
+  }
+  var noticeForRunFinish = rulesForRunFinish.buildNotice({
+    outcome: outcomeForRunFinish,
+    chatTitle: chatTitleForRunFinish,
+    stopReason: reportForRunFinish.stopReason,
+    stopLimit: reportForRunFinish.stopLimit,
+    timeoutMs: reportForRunFinish.timeoutMs,
+    errorText: reportForRunFinish.errorText,
+    guideStep: stepTabIdForRunFinish != null
+  });
+
+  try {
+    await updateRunNoticeUnseenForServiceWorker(function (mapForAdd) {
+      return rulesForRunFinish.addUnseen(mapForAdd, chatIdForRunFinish, {
+        tabId: typeof reportForRunFinish.initiatorTabId === 'number' ? reportForRunFinish.initiatorTabId : null,
+        stepTabId: stepTabIdForRunFinish,
+        at: Date.now()
+      });
+    });
+  } catch (errForUnseenAdd) { /* the notification still shows; only the badge misses this chat */ }
+
+  try {
+    chrome.notifications.create(rulesForRunFinish.noticeId(chatIdForRunFinish), {
+      type: 'basic',
+      iconUrl: chrome.runtime.getURL('icon.png'),
+      title: noticeForRunFinish.title,
+      message: noticeForRunFinish.message,
+      silent: settingsForRunFinish.alertSound === false
+    }, ignoreChromeErrorForServiceWorker);
+  } catch (errForCreate) {}
+}
+
+function clearRunNoticesForServiceWorker(chatIdsForClear) {
+  var rulesForClear = runFinishNoticeRulesForServiceWorker();
+  if (!rulesForClear || !Array.isArray(chatIdsForClear) || chatIdsForClear.length === 0) return Promise.resolve();
+  chatIdsForClear.forEach(function (idForClear) {
+    try {
+      chrome.notifications.clear(rulesForClear.noticeId(idForClear), ignoreChromeErrorForServiceWorker);
+    } catch (errForClear) {}
+  });
+  return updateRunNoticeUnseenForServiceWorker(function (mapForRemove) {
+    return rulesForClear.removeUnseen(mapForRemove, chatIdsForClear);
+  });
+}
+
+// Drops the notification and badge entry of each chat the user now sees, and of each chat deleted
+// since its run ended.
+async function checkRunNoticesSeenForServiceWorker() {
+  var rulesForSeen = runFinishNoticeRulesForServiceWorker();
+  if (!rulesForSeen) return;
+  var unseenForSeen = await readRunNoticeUnseenForServiceWorker();
+  var idsForSeen = Object.keys(unseenForSeen);
+  runNoticeUnseenCountForServiceWorker = idsForSeen.length;
+  if (idsForSeen.length === 0) return;
+  var viewForSeen = await readPanelViewForRunNoticeForServiceWorker();
+  var dropForSeen = idsForSeen.filter(function (idForSeen) {
+    var entryForSeen = unseenForSeen[idForSeen] || {};
+    return rulesForSeen.isWatching(viewForSeen, Number(idForSeen), entryForSeen.stepTabId);
+  });
+  var repoForSeen = (globalThis.ABChatShared || {}).panelDataRepo;
+  if (repoForSeen && typeof repoForSeen.getChatMeta === 'function') {
+    await Promise.all(idsForSeen.map(async function (idForExists) {
+      try {
+        await repoForSeen.getChatMeta(Number(idForExists));
+      } catch (errForExists) {
+        if (isChatMissingErrorForServiceWorker(errForExists) && dropForSeen.indexOf(idForExists) < 0) dropForSeen.push(idForExists);
+      }
+    }));
+  }
+  if (dropForSeen.length === 0) return;
+  await clearRunNoticesForServiceWorker(dropForSeen);
+}
+
+function scheduleRunNoticeSeenCheckForServiceWorker() {
+  if (runNoticeUnseenCountForServiceWorker === 0) return;
+  if (runNoticeSeenCheckTimerForServiceWorker) clearTimeout(runNoticeSeenCheckTimerForServiceWorker);
+  runNoticeSeenCheckTimerForServiceWorker = setTimeout(function () {
+    runNoticeSeenCheckTimerForServiceWorker = null;
+    checkRunNoticesSeenForServiceWorker().catch(function () {});
+  }, RUN_NOTICE_SEEN_CHECK_DELAY_MS_FOR_SERVICE_WORKER);
+}
+
+function getActiveTabInLastWindowForServiceWorker() {
+  return new Promise(function (resolveForLastTab) {
+    try {
+      chrome.windows.getLastFocused({ windowTypes: ['normal'] }, function (windowForLastTab) {
+        if (chrome.runtime.lastError || !windowForLastTab || typeof windowForLastTab.id !== 'number') {
+          resolveForLastTab(null);
+          return;
+        }
+        chrome.tabs.query({ active: true, windowId: windowForLastTab.id }, function (tabsForLastTab) {
+          if (chrome.runtime.lastError || !Array.isArray(tabsForLastTab)) {
+            resolveForLastTab(null);
+            return;
+          }
+          resolveForLastTab(tabsForLastTab[0] || null);
+        });
+      });
+    } catch (errForLastTab) {
+      resolveForLastTab(null);
+    }
+  });
+}
+
+function bringTabToFrontForServiceWorker(tabForFront) {
+  return new Promise(function (resolveForFront) {
+    try {
+      chrome.windows.update(tabForFront.windowId, { focused: true }, function () {
+        void chrome.runtime.lastError;
+        chrome.tabs.update(tabForFront.id, { active: true }, function () {
+          void chrome.runtime.lastError;
+          resolveForFront();
+        });
+      });
+    } catch (errForFront) {
+      resolveForFront();
+    }
+  });
+}
+
+// A run notification was clicked. A run that ended on a guide step brings the step's tab to the
+// front and leaves the panel as it is, since the step on the page is what the user acts on. Any
+// other run brings Chrome to the front on the tab that started it, or on the tab in front when that
+// one is gone or cannot show the panel, and opens the panel on the chat.
+async function openRunNoticeChatForServiceWorker(chatIdForOpen) {
+  var unseenForOpen = {};
+  try {
+    unseenForOpen = await readRunNoticeUnseenForServiceWorker();
+  } catch (errForOpenRead) { /* fall back to the tab in front */ }
+  var entryForOpen = unseenForOpen[String(chatIdForOpen)];
+  var stepTabForOpen = entryForOpen && typeof entryForOpen.stepTabId === 'number'
+    ? await getTabByIdForServiceWorker(entryForOpen.stepTabId)
+    : null;
+  if (stepTabForOpen) {
+    await bringTabToFrontForServiceWorker(stepTabForOpen);
+    return;
+  }
+  var tabForOpen = entryForOpen && typeof entryForOpen.tabId === 'number'
+    ? await getTabByIdForServiceWorker(entryForOpen.tabId)
+    : null;
+  if (!isSupportedPanelTabForServiceWorker(tabForOpen)) tabForOpen = await getActiveTabInLastWindowForServiceWorker();
+  if (!tabForOpen) return;
+  await bringTabToFrontForServiceWorker(tabForOpen);
+  // A tab that cannot show the panel (a chrome:// page) still comes to the front, and the badge
+  // keeps the chat until it is opened.
+  if (!isSupportedPanelTabForServiceWorker(tabForOpen)) return;
+  var followForOpen = await followRunInTabForServiceWorker(tabForOpen.id, chatIdForOpen);
+  if (followForOpen && followForOpen.showing) {
+    clearRunNoticesForServiceWorker([chatIdForOpen]).catch(function () {});
+  }
+}
+
+// A reminder notification was clicked. Bring Chrome to the front and open the panel on the task.
+async function openReminderTaskForServiceWorker(taskIdForOpen) {
+  var tabForReminder = await getActiveTabInLastWindowForServiceWorker();
+  if (!tabForReminder) return;
+  await bringTabToFrontForServiceWorker(tabForReminder);
+  if (!isSupportedPanelTabForServiceWorker(tabForReminder)) return;
+  try {
+    if (tabMessagingForServiceWorker && typeof tabMessagingForServiceWorker.ensureContentInjected === 'function') {
+      await tabMessagingForServiceWorker.ensureContentInjected(tabForReminder.id);
+    }
+  } catch (errForReminderInject) { /* a tab that already has the scripts still answers */ }
+  try {
+    chrome.tabs.sendMessage(
+      tabForReminder.id,
+      { action: 'abchatOpenTaskInPanel', taskId: Number(taskIdForOpen) }, { frameId: 0 },
+      ignoreChromeErrorForServiceWorker
+    );
+  } catch (errForReminderSend) {}
+}
+
+if (chrome.notifications && chrome.notifications.onClicked) {
+  chrome.notifications.onClicked.addListener(function (noticeIdForClick) {
+    var idForClick = String(noticeIdForClick || '');
+    var rulesForClick = runFinishNoticeRulesForServiceWorker();
+    var chatIdForClick = rulesForClick ? rulesForClick.chatIdFromNoticeId(idForClick) : null;
+    if (chatIdForClick != null) {
+      chrome.notifications.clear(idForClick, ignoreChromeErrorForServiceWorker);
+      openRunNoticeChatForServiceWorker(chatIdForClick).catch(function () {});
+      return;
+    }
+    if (idForClick.indexOf(REMINDER_NOTICE_ID_PREFIX_FOR_SERVICE_WORKER) === 0) {
+      chrome.notifications.clear(idForClick, ignoreChromeErrorForServiceWorker);
+      var taskIdForClick = Number(idForClick.slice(REMINDER_NOTICE_ID_PREFIX_FOR_SERVICE_WORKER.length));
+      if (Number.isFinite(taskIdForClick)) openReminderTaskForServiceWorker(taskIdForClick).catch(function () {});
+    }
+  });
+}
+
+// cdpAutomation.js already listens to storage changes, so this listener wakes the worker no more
+// often than before. It only looks for the panel fields that can bring a chat into view.
+if (chrome.storage && chrome.storage.onChanged) {
+  chrome.storage.onChanged.addListener(function (changesForRunNotice, areaForRunNotice) {
+    if (areaForRunNotice !== 'local' || !changesForRunNotice) return;
+    for (var iForRunNotice = 0; iForRunNotice < RUN_NOTICE_WATCHED_KEYS_FOR_SERVICE_WORKER.length; iForRunNotice++) {
+      if (changesForRunNotice[RUN_NOTICE_WATCHED_KEYS_FOR_SERVICE_WORKER[iForRunNotice]]) {
+        scheduleRunNoticeSeenCheckForServiceWorker();
+        return;
+      }
+    }
   });
 }
 
@@ -4837,6 +5204,7 @@ chrome.tabs.onActivated.addListener((activeInfoForServiceWorker) => {
     setCurrentActiveTabForServiceWorker(activeInfoForServiceWorker.tabId);
     ensureInjectedOnActivationForServiceWorker(activeInfoForServiceWorker.tabId);
   }
+  scheduleRunNoticeSeenCheckForServiceWorker();
 });
 
 if (chrome.windows && chrome.windows.onFocusChanged) {
@@ -4849,6 +5217,8 @@ if (chrome.windows && chrome.windows.onFocusChanged) {
     if (typeof windowIdForFocusChange !== "number" || windowIdForFocusChange === chrome.windows.WINDOW_ID_NONE) return;
     enforceStoredPanelVisibilityForServiceWorker();
     setActiveTabFromWindowForServiceWorker(windowIdForFocusChange);
+    // Coming back to Chrome with the panel already on a chat that finished meanwhile counts as seeing it.
+    scheduleRunNoticeSeenCheckForServiceWorker();
   });
 }
 
@@ -5336,6 +5706,14 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
       offscreenRunInitiatorTabsForServiceWorker.delete(chatIdForOsb);
       releaseOffscreenKeepAliveForServiceWorker();
     }
+    return false;
+  }
+
+  // How a run hosted in the offscreen document ended, sent once after its stream_end. Only the
+  // offscreen document sends it, so a message from a tab is ignored.
+  if (messageForServiceWorker.action === (actionsForServiceWorker.agentRunFinished || "agentRunFinished")) {
+    if (senderForServiceWorker && senderForServiceWorker.tab) return false;
+    handleRunFinishedForServiceWorker(messageForServiceWorker.report).catch(function () {});
     return false;
   }
 
