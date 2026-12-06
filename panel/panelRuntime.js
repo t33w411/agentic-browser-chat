@@ -55,6 +55,8 @@
   var _exposedSetNotesSearchQueryForPanelRuntime = null;
   var _exposedSetTaskSearchQueryForPanelRuntime = null;
   var _exposedTeardownForPanelRuntime = null;
+  // ui/floatingPanel.js reports a panel opened with the keyboard shortcut, which retires its tip.
+  var _exposedNoteFeatureUseForPanelRuntime = null;
 
   function initializePanelRuntimeForPanel() {
     if (globalScopeForPanelRuntime.__abchatPanelRuntimeInitialized) {
@@ -592,6 +594,10 @@
           : [],
         incomplete: Boolean(safeMessageForPanelRuntime.incomplete),
         systemNotice: Boolean(safeMessageForPanelRuntime.systemNotice),
+        // An error notice's kind, which picks the fix shown under it (panel/panelHints.js).
+        errorKind: (typeof safeMessageForPanelRuntime.errorKind === 'string' && /^[a-z][a-z0-9-]{0,39}$/.test(safeMessageForPanelRuntime.errorKind))
+          ? safeMessageForPanelRuntime.errorKind
+          : '',
         displayOnly: Boolean(safeMessageForPanelRuntime.displayOnly),
         research: safeMessageForPanelRuntime.research === true,
         // Kept so a fork or a rewrite of this message keeps the tab note the agent loop builds from it.
@@ -1125,7 +1131,8 @@
       if (eventForRemote === "stream_system_notice") {
         if (S.activeChatId !== numericChatIdForRemote) return;
         const noticeTextForRemote = payloadForRemote && typeof payloadForRemote.text === 'string' ? payloadForRemote.text : '';
-        if (noticeTextForRemote) appendSystemMsgToContainerForPanelRuntime(noticeTextForRemote);
+        const noticeKindForRemote = payloadForRemote && typeof payloadForRemote.errorKind === 'string' ? payloadForRemote.errorKind : '';
+        if (noticeTextForRemote) appendSystemMsgToContainerForPanelRuntime(noticeTextForRemote, noticeKindForRemote);
         return;
       }
 
@@ -1663,93 +1670,97 @@
     /* ============================================================
       FEATURE TOUR
     ============================================================ */
+    // Every slide's picture is a square crop of the real panel, 1200 pixels a side, in panel/images.
+    function tourIllustrationForPanelRuntime(fileNameForTour, altForTour) {
+      return '<img src="' + chrome.runtime.getURL('panel/images/' + fileNameForTour) + '" alt="' + escHtml(altForTour) + '" style="width:100%;aspect-ratio:1/1;object-fit:cover;display:block;">';
+    }
+
     const TOUR_SLIDES_FOR_PANEL_RUNTIME = [
       {
-        illustration: `<img src="${chrome.runtime.getURL('panel/images/welcome.jpg')}" alt="Welcome to Agentic Browser Chat" style="width:100%;aspect-ratio:1/1;object-fit:cover;display:block;">`,
+        illustration: tourIllustrationForPanelRuntime('welcome.jpg', 'Welcome to Agentic Browser Chat'),
         title: 'Welcome to Agentic Browser Chat',
-        desc: 'Your AI-powered workspace, right inside the browser. Chat, take notes, manage tasks, and more — without leaving the page.',
+        desc: "An AI assistant that works on the page you're on. Ask about the page, have it do the task, and keep notes, tasks and quizzes beside your chats.",
         bullets: []
       },
       {
-        illustration: `<img src="${chrome.runtime.getURL('panel/images/connect-ai-key.jpg')}" alt="Connect your AI model" style="width:100%;aspect-ratio:1/1;object-fit:cover;display:block;">`,
+        illustration: tourIllustrationForPanelRuntime('connect-ai-key.jpg', 'Connect your AI model'),
         title: 'Connect your AI model',
-        desc: 'Agentic Browser Chat uses OpenRouter to access AI models. You\'ll need a free API key to get started.',
+        desc: 'The assistant runs on OpenRouter with your own API key.',
         bullets: [
-          'Get your key at openrouter.ai (free to sign up)',
-          'Supports GPT-4+, Gemini, Claude, and more',
-          'Your key is stored only on your device, never synced'
+          'Sign up at openrouter.ai and create a key',
+          'Pick from hundreds of models, including Claude, GPT and Gemini',
+          'Some models are free to use, with rate limits',
+          'Your key stays on this device and is never synced'
         ]
       },
       {
-        illustration: `<img src="${chrome.runtime.getURL('panel/images/what-on-page.jpg')}" alt="Chat about what's on the page" style="width:100%;aspect-ratio:1/1;object-fit:cover;display:block;">`,
-        title: 'Chat about what\'s on the page',
+        illustration: tourIllustrationForPanelRuntime('what-on-page.jpg', "Chat about the page"),
+        title: 'Chat about the page',
         desc: '',
         bullets: [
-          'Select text on any page and attach it to your message',
-          'Capture a screenshot to share visual context',
-          'Highlight text to get an instant inline Quick Question popup',
-          'Right-click any element for AI context actions'
+          "Ask about the page you're on, and it reads the page for you",
+          'Right-click selected text for a Quick Question',
+          'Use the selector to add one part of the page',
+          'Attach a screenshot when the layout matters'
         ]
       },
       {
-        illustration: `<img src="${chrome.runtime.getURL('panel/images/notes.jpg')}" alt="Build your knowledge base" style="width:100%;aspect-ratio:1/1;object-fit:cover;display:block;">`,
-        title: 'Build your knowledge base',
+        illustration: tourIllustrationForPanelRuntime('agent-actions.jpg', 'Let it do the work'),
+        title: 'Let it do the work',
         desc: '',
         bullets: [
-          'Create notes to save useful information from any page',
-          'Attach notes to any chat as context for the AI',
-          'The AI can read and reference your saved notes',
-          'Supports Markdown, plain text, code, and JSON'
+          'It can click, type and fill in forms on the page',
+          'It can open, read and switch between your tabs',
+          'It can sort, filter or restyle a page for you alone, and undo it',
+          'Turn on Guide me to be shown each step and do it yourself'
         ]
       },
       {
-        illustration: `<img src="${chrome.runtime.getURL('panel/images/tasks.jpg')}" alt="Track what matters" style="width:100%;aspect-ratio:1/1;object-fit:cover;display:block;">`,
-        title: 'Track what matters',
+        illustration: tourIllustrationForPanelRuntime('research-files.jpg', 'Research and make files'),
+        title: 'Research and make files',
         desc: '',
         bullets: [
-          'Create and manage tasks directly inside the panel',
-          'Set due dates and reminders for important work',
-          'The AI can reference your task list in conversations',
-          'Stay organised without switching apps'
+          'Deep research searches and reads several sources before answering',
+          'Ask for a Word report, PDF, PowerPoint deck or Excel sheet',
+          'Attach a Word file and get an edited copy back',
+          'Generate images in the chat'
         ]
       },
       {
-        illustration: `<img src="${chrome.runtime.getURL('panel/images/upload-anything.jpg')}" alt="Upload any file" style="width:100%;aspect-ratio:1/1;object-fit:cover;display:block;">`,
-        title: 'Upload any file',
+        illustration: tourIllustrationForPanelRuntime('upload-anything.jpg', 'Attach anything'),
+        title: 'Attach anything',
         desc: '',
         bullets: [
-          'PDFs, Word docs (.docx), and Excel spreadsheets (.xlsx)',
-          'Images: PNG, JPEG, WebP, and GIF',
-          'CSV data files and plain text / Markdown',
-          'The AI reads and analyses the uploaded content'
+          'PDF, Word, Excel, PowerPoint, CSV and text files',
+          'Images and screenshots',
+          "Another open tab, a note, a saved clip, or another chat's summary"
         ]
       },
       {
-        illustration: `<img src="${chrome.runtime.getURL('panel/images/gen-image.jpg')}" alt="Generate images with AI" style="width:100%;aspect-ratio:1/1;object-fit:cover;display:block;">`,
-        title: 'Generate images with AI',
+        illustration: tourIllustrationForPanelRuntime('learns-you.jpg', 'It learns how you work'),
+        title: 'It learns how you work',
         desc: '',
         bullets: [
-          'Ask the AI to create any image right inside the chat',
-          'Choose from available image generation models in Settings',
-          'Generated images are saved within the conversation',
-          'Download or copy images directly from the chat'
+          'Start a message with /remember to keep a fact for every chat',
+          "Save a task's steps as a skill, then type / and its name to run it",
+          'Set About you and Custom instructions once, in Settings'
         ]
       },
       {
-        illustration: `<img src="${chrome.runtime.getURL('panel/images/quiz.jpg')}" alt="Test and reinforce your knowledge" style="width:100%;aspect-ratio:1/1;object-fit:cover;display:block;">`,
-        title: 'Test and reinforce your knowledge',
+        illustration: tourIllustrationForPanelRuntime('notes.jpg', 'Notes, tasks and quizzes'),
+        title: 'Notes, tasks and quizzes',
         desc: '',
         bullets: [
-          'Generate quiz questions from any page or note',
-          'Practice with MCQ and fill-in-the-blank questions',
-          'Spaced repetition brings back questions when you\'re due',
-          'Start a session to work through all due questions at once'
+          'Notes with version history, and a pop-out window',
+          'Tasks with due dates and Chrome reminders',
+          'Quizzes from any page or note, with spaced review',
+          'The assistant can read and add to all three'
         ]
       },
       {
-        illustration: `<img src="${chrome.runtime.getURL('panel/images/settings.jpg')}" alt="You're all set!" style="width:100%;aspect-ratio:1/1;object-fit:cover;display:block;">`,
-        title: 'You\'re all set!',
-        desc: 'The extension comes loaded with sample chats, notes, tasks, and quizzes so you can explore what\'s possible right away. Connect your API key in Settings to start chatting with the AI.',
+        illustration: tourIllustrationForPanelRuntime('settings.jpg', "You're all set"),
+        title: "You're all set!",
+        desc: 'Sample chats, notes, tasks and quizzes are loaded so you can look around. New chats show a tip now and then, and you can turn tips off in Settings, under Behaviour.',
         bullets: []
       }
     ];
@@ -1841,6 +1852,450 @@
       }
       chrome.storage.sync.set({ abchat_tour_done: true });
       checkApiKeyOnboardingForPanelRuntime();
+    }
+
+    /* ============================================================
+      TIPS AND FIX HINTS
+    ============================================================ */
+    // What a tip or a fix says, and when a tip shows, is decided in panel/panelHints.js. This part
+    // reads the context, keeps the shared tip state in chrome.storage.local, and paints the tip in
+    // the empty chat state and the fix under an error notice.
+    let tipStateForPanelRuntime = null;
+    let tipsEnabledForPanelRuntime = true;
+    let tipsSettingLoadedForPanelRuntime = false;
+    let customInstructionsSetForPanelRuntime = false;
+    let tipsDisposedForPanelRuntime = false;
+    let tipWriteChainForPanelRuntime = Promise.resolve();
+    let tipStateStorageSyncListenerForPanelRuntime = null;
+    let tipVisibilityListenerForPanelRuntime = null;
+    let tipWhenVisiblePendingForPanelRuntime = false;
+    let tipRevealPendingForPanelRuntime = false;
+    let settingsFlashTimerForPanelRuntime = null;
+
+    function getHintsForPanelRuntime() {
+      const hintsForGet = (globalThis.ABChatContent || {}).hints;
+      return hintsForGet && typeof hintsForGet.drawTip === 'function' ? hintsForGet : null;
+    }
+
+    // { ok, state }: ok is false when the read failed, which is not the same as no state yet. A
+    // failed read must not be answered with a fresh state, or it would overwrite every dismissal.
+    function readTipStateForPanelRuntime() {
+      return new Promise(function (resolveForRead) {
+        const hintsForRead = getHintsForPanelRuntime();
+        if (!hintsForRead) { resolveForRead({ ok: false, state: null }); return; }
+        try {
+          chrome.storage.local.get([hintsForRead.STATE_KEY], function (itemsForRead) {
+            if (chrome.runtime.lastError) { resolveForRead({ ok: false, state: null }); return; }
+            resolveForRead({ ok: true, state: hintsForRead.normalizeState(itemsForRead && itemsForRead[hintsForRead.STATE_KEY]) });
+          });
+        } catch (errForRead) {
+          resolveForRead({ ok: false, state: null });
+        }
+      });
+    }
+
+    // A user who had finished the tour before tips existed gets no quiet first day.
+    function readTourDoneForTipsForPanelRuntime() {
+      return new Promise(function (resolveForTour) {
+        try {
+          chrome.storage.sync.get(['abchat_tour_done'], function (itemsForTour) {
+            if (chrome.runtime.lastError) { resolveForTour(false); return; }
+            resolveForTour(Boolean(itemsForTour && itemsForTour.abchat_tour_done));
+          });
+        } catch (errForTour) {
+          resolveForTour(false);
+        }
+      });
+    }
+
+    function writeTipStateForPanelRuntime(stateForWrite) {
+      const hintsForWrite = getHintsForPanelRuntime();
+      tipStateForPanelRuntime = stateForWrite;
+      return new Promise(function (resolveForWrite) {
+        if (!hintsForWrite) { resolveForWrite(); return; }
+        try {
+          chrome.storage.local.set({ [hintsForWrite.STATE_KEY]: stateForWrite }, function () {
+            void chrome.runtime.lastError;
+            resolveForWrite();
+          });
+        } catch (errForWrite) {
+          resolveForWrite();
+        }
+      });
+    }
+
+    // Read, change, write, one at a time in this tab. Every change starts from what is stored, so a
+    // dismissal or a draw in another tab is never written over. transformForUpdate(state, hints)
+    // returns the next state, or the same object for no change. Resolves to the state, or null when
+    // the store could not be read.
+    function updateTipStateForPanelRuntime(transformForUpdate) {
+      tipWriteChainForPanelRuntime = tipWriteChainForPanelRuntime.then(async function () {
+        const hintsForUpdate = getHintsForPanelRuntime();
+        if (!hintsForUpdate) return null;
+        const readForUpdate = await readTipStateForPanelRuntime();
+        if (!readForUpdate.ok) return null;
+        let baseForUpdate = readForUpdate.state;
+        const isNewForUpdate = !baseForUpdate;
+        if (isNewForUpdate) {
+          baseForUpdate = hintsForUpdate.createState(Date.now(), await readTourDoneForTipsForPanelRuntime());
+        }
+        const nextForUpdate = transformForUpdate ? transformForUpdate(baseForUpdate, hintsForUpdate) : baseForUpdate;
+        const resultForUpdate = nextForUpdate || baseForUpdate;
+        if (isNewForUpdate || resultForUpdate !== baseForUpdate) {
+          await writeTipStateForPanelRuntime(resultForUpdate);
+        } else {
+          tipStateForPanelRuntime = resultForUpdate;
+        }
+        return resultForUpdate;
+      }).catch(function () { return null; });
+      return tipWriteChainForPanelRuntime;
+    }
+
+    function ensureTipStateForPanelRuntime() {
+      if (tipStateForPanelRuntime) return Promise.resolve(tipStateForPanelRuntime);
+      return updateTipStateForPanelRuntime(null);
+    }
+
+    // The shortcut as this platform shows it (⌘J, Alt+J), or '' when it is off.
+    function panelShortcutLabelForTipsForPanelRuntime() {
+      const rulesForTipLabel = panelShortcutRulesForPanelRuntime();
+      if (!rulesForTipLabel) return '';
+      try {
+        const platformKeyForTipLabel = rulesForTipLabel.platformKeyFor(navigator);
+        const valueForTipLabel = rulesForTipLabel.resolve(panelShortcutStoredForPanelRuntime, platformKeyForTipLabel);
+        if (valueForTipLabel === rulesForTipLabel.OFF_VALUE) return '';
+        return String(rulesForTipLabel.label(rulesForTipLabel.parse(valueForTipLabel), platformKeyForTipLabel) || '');
+      } catch (errForTipLabel) {
+        return '';
+      }
+    }
+
+    function buildTipContextForPanelRuntime() {
+      const chatSelectForTipCtx = root.getElementById('chat-model-select');
+      const effortWrapForTipCtx = root.getElementById('effort-wrap');
+      const shortcutLabelForTipCtx = panelShortcutLabelForTipsForPanelRuntime();
+      return {
+        tipsEnabled: tipsEnabledForPanelRuntime && tipsSettingLoadedForPanelRuntime,
+        now: Date.now(),
+        shortcut: Boolean(shortcutLabelForTipCtx),
+        shortcutLabel: shortcutLabelForTipCtx,
+        vision: !isModelKnownNonVisionForPanelRuntime(chatSelectForTipCtx ? chatSelectForTipCtx.value : ''),
+        effort: Boolean(effortWrapForTipCtx && !effortWrapForTipCtx.classList.contains('hidden')),
+        customInstructionsSet: customInstructionsSetForPanelRuntime,
+        clipDays: clipRetentionDaysForPanelRuntime
+      };
+    }
+
+    // A tip is drawn only where the user can see it: the empty chat state laid out, in a tab in view,
+    // with no tour or key screen over it. The panel prewarms in background tabs, which must not draw.
+    function isEmptyStateInViewForPanelRuntime() {
+      const emptyStateForView = root.getElementById('chat-empty-state');
+      if (!emptyStateForView || emptyStateForView.classList.contains('hidden')) return false;
+      if (document.visibilityState !== 'visible') return false;
+      const panelUiForView = (globalThis.ABChatContent || {}).ui && globalThis.ABChatContent.ui.panel;
+      if (!panelUiForView || typeof panelUiForView.isPanelOpen !== 'function' || !panelUiForView.isPanelOpen()) return false;
+      if (featureTourOverlayForPanelRuntime && !featureTourOverlayForPanelRuntime.classList.contains('hidden')) return false;
+      if (apiKeyOnboardingOverlayForPanelRuntime && !apiKeyOnboardingOverlayForPanelRuntime.classList.contains('hidden')) return false;
+      return emptyStateForView.getClientRects().length > 0;
+    }
+
+    // A tip or fix button: an existing data-action with its data-* fields, or a link for a page on
+    // openrouter.ai. tipIdForButton marks a tip's own button, which closes the tip when used.
+    function hintButtonHtmlForPanelRuntime(buttonForHtml, classNameForHtml, tipIdForButton) {
+      if (!buttonForHtml) return '';
+      if (buttonForHtml.href) {
+        return '<a class="' + classNameForHtml + '" href="' + escHtml(buttonForHtml.href) + '" target="_blank" rel="noopener noreferrer">'
+          + escHtml(buttonForHtml.label) + '</a>';
+      }
+      let attrsForButton = ' data-action="' + escHtml(buttonForHtml.action) + '"';
+      const dataForButton = buttonForHtml.data && typeof buttonForHtml.data === 'object' ? buttonForHtml.data : {};
+      Object.keys(dataForButton).forEach(function (keyForData) {
+        if (/^[a-z]+$/.test(keyForData)) attrsForButton += ' data-' + keyForData + '="' + escHtml(String(dataForButton[keyForData])) + '"';
+      });
+      if (tipIdForButton) attrsForButton += ' data-tip-id="' + escHtml(tipIdForButton) + '"';
+      return '<button type="button" class="' + classNameForHtml + '"' + attrsForButton + '>' + escHtml(buttonForHtml.label) + '</button>';
+    }
+
+    // The fix shown under an error notice, or '' for a notice with no kind or a kind with no fix.
+    // Not behind the tips setting.
+    function fixHintHtmlForPanelRuntime(kindForFix) {
+      const hintsForFix = getHintsForPanelRuntime();
+      const fixForHtml = hintsForFix && kindForFix ? hintsForFix.fixHintForKind(kindForFix) : null;
+      if (!fixForHtml) return '';
+      const buttonsForFix = Array.isArray(fixForHtml.buttons) ? fixForHtml.buttons : [];
+      return '<div class="msg-fix-hint" role="note">' +
+        '<div class="msg-fix-hint-text">' + escHtml(fixForHtml.text) + '</div>' +
+        (buttonsForFix.length
+          ? '<div class="msg-fix-hint-actions">' + buttonsForFix.map(function (buttonForFix) {
+              return hintButtonHtmlForPanelRuntime(buttonForFix, 'msg-fix-hint-btn', '');
+            }).join('') + '</div>'
+          : '') +
+      '</div>';
+    }
+
+    function paintTipSlotForPanelRuntime(tipForPaint, ctxForPaint) {
+      const slotForPaint = root.getElementById('chat-empty-tip');
+      const hintsForPaint = getHintsForPanelRuntime();
+      if (!slotForPaint) return;
+      if (!tipForPaint || !hintsForPaint) {
+        slotForPaint.classList.add('hidden');
+        slotForPaint.innerHTML = '';
+        slotForPaint.removeAttribute('data-tip-id');
+        return;
+      }
+      const textForPaint = hintsForPaint.tipText(tipForPaint, ctxForPaint);
+      const keyForPaint = tipForPaint.id + '\n' + textForPaint;
+      if (slotForPaint.dataset.paintKey === keyForPaint && !slotForPaint.classList.contains('hidden')) return;
+      slotForPaint.innerHTML =
+        '<div class="ecs-tip-head">' +
+          '<span class="ecs-tip-icon" aria-hidden="true">' + (ic.lightbulb13 || '') + '</span>' +
+          '<span class="ecs-tip-label">Tip</span>' +
+          '<button type="button" class="ecs-tip-close" data-action="dismiss-tip" data-tip-id="' + escHtml(tipForPaint.id) + '" title="Don\'t show this tip again" aria-label="Don\'t show this tip again">' + (ic.x10 || '&times;') + '</button>' +
+        '</div>' +
+        '<div class="ecs-tip-text">' + escHtml(textForPaint) + '</div>' +
+        '<div class="ecs-tip-foot">' +
+          hintButtonHtmlForPanelRuntime(tipForPaint.button, 'ecs-tip-action', tipForPaint.id) +
+          '<button type="button" class="ecs-tip-off" data-action="turn-off-tips">Turn off tips</button>' +
+        '</div>';
+      slotForPaint.dataset.tipId = tipForPaint.id;
+      slotForPaint.dataset.paintKey = keyForPaint;
+      slotForPaint.classList.remove('hidden');
+    }
+
+    // In a short panel (a 720px-tall window, a phone) the tip can land under the composer, where it
+    // would count as shown without being seen. The messages area scrolls, so it moves up just enough
+    // to show the tip whole, and never so far that the tip's own top goes out of view. A tip painted
+    // while the panel is closed in this tab has no layout yet, so that waits for the panel to open.
+    function revealTipSlotForPanelRuntime() {
+      const slotForReveal = root.getElementById('chat-empty-tip');
+      if (!slotForReveal || slotForReveal.classList.contains('hidden')) return;
+      if (!slotForReveal.getClientRects().length) {
+        revealTipWhenPanelOpensForPanelRuntime();
+        return;
+      }
+      const scrollerForReveal = slotForReveal.closest('.messages-area');
+      if (!scrollerForReveal) return;
+      const tipRectForReveal = slotForReveal.getBoundingClientRect();
+      const areaRectForReveal = scrollerForReveal.getBoundingClientRect();
+      const marginForReveal = 12;
+      const overForReveal = tipRectForReveal.bottom + marginForReveal - areaRectForReveal.bottom;
+      const roomAboveForReveal = tipRectForReveal.top - marginForReveal - areaRectForReveal.top;
+      const byForReveal = Math.min(overForReveal, roomAboveForReveal);
+      if (byForReveal > 0) scrollerForReveal.scrollTop += byForReveal;
+    }
+
+    // With the panel open but a chat on screen, the empty state is not laid out either. Showing it
+    // again renders the tip slot, which reveals it then, so only a closed panel needs to wait.
+    function revealTipWhenPanelOpensForPanelRuntime() {
+      if (tipRevealPendingForPanelRuntime) return;
+      const panelUiForReveal = (globalThis.ABChatContent || {}).ui && globalThis.ABChatContent.ui.panel;
+      if (!panelUiForReveal || typeof panelUiForReveal.whenVisible !== 'function') return;
+      if (typeof panelUiForReveal.isPanelOpen === 'function' && panelUiForReveal.isPanelOpen()) return;
+      tipRevealPendingForPanelRuntime = true;
+      panelUiForReveal.whenVisible(function () {
+        tipRevealPendingForPanelRuntime = false;
+        if (tipsDisposedForPanelRuntime) return;
+        const slotForOpen = root.getElementById('chat-empty-tip');
+        if (slotForOpen && slotForOpen.getClientRects().length) revealTipSlotForPanelRuntime();
+      });
+    }
+
+    // Shows the current tip, and draws a new one when mayDraw is set, the empty state is in view, and
+    // the rules allow it. With the panel closed in this tab, the draw waits for it to open.
+    async function renderTipSlotForPanelRuntime(optionsForRender) {
+      if (tipsDisposedForPanelRuntime) return;
+      const mayDrawForRender = Boolean(optionsForRender && optionsForRender.mayDraw);
+      const hintsForRender = getHintsForPanelRuntime();
+      if (!hintsForRender || !root.getElementById('chat-empty-tip')) return;
+      let stateForRender = await ensureTipStateForPanelRuntime();
+      if (tipsDisposedForPanelRuntime) return;
+      if (!stateForRender) { paintTipSlotForPanelRuntime(null); return; }
+      let ctxForRender = buildTipContextForPanelRuntime();
+      let tipForRender = hintsForRender.visibleTip(stateForRender, ctxForRender);
+      if (!tipForRender && mayDrawForRender && hintsForRender.mayDraw(stateForRender, ctxForRender)) {
+        if (isEmptyStateInViewForPanelRuntime()) {
+          const drawnStateForRender = await updateTipStateForPanelRuntime(function (baseForDraw, hintsForDraw) {
+            return hintsForDraw.drawTip(baseForDraw, buildTipContextForPanelRuntime()).state;
+          });
+          if (tipsDisposedForPanelRuntime) return;
+          if (drawnStateForRender) {
+            stateForRender = drawnStateForRender;
+            ctxForRender = buildTipContextForPanelRuntime();
+            tipForRender = hintsForRender.visibleTip(stateForRender, ctxForRender);
+          }
+        } else {
+          waitForPanelVisibleToDrawTipForPanelRuntime();
+        }
+      }
+      paintTipSlotForPanelRuntime(tipForRender, ctxForRender);
+      revealTipSlotForPanelRuntime();
+    }
+
+    function waitForPanelVisibleToDrawTipForPanelRuntime() {
+      if (tipWhenVisiblePendingForPanelRuntime) return;
+      const panelUiForWait = (globalThis.ABChatContent || {}).ui && globalThis.ABChatContent.ui.panel;
+      if (!panelUiForWait || typeof panelUiForWait.whenVisible !== 'function') return;
+      if (typeof panelUiForWait.isPanelOpen === 'function' && panelUiForWait.isPanelOpen()) return;
+      tipWhenVisiblePendingForPanelRuntime = true;
+      panelUiForWait.whenVisible(function () {
+        tipWhenVisiblePendingForPanelRuntime = false;
+        if (tipsDisposedForPanelRuntime) return;
+        renderTipSlotForPanelRuntime({ mayDraw: true });
+      });
+    }
+
+    // The user left the empty state for a chat while a tip was on screen there: they sent a message
+    // from it, or clicked a chat in the list. That tip has been seen, so the next new chat may draw
+    // another. Only those two actions count. A chat the panel opens on its own (a list refresh, a
+    // chat picked in another tab) used to count as well, and spent the day's tips unseen.
+    function consumeTipForPanelRuntime() {
+      const slotForConsume = root.getElementById('chat-empty-tip');
+      const emptyStateForConsume = root.getElementById('chat-empty-state');
+      if (!slotForConsume || slotForConsume.classList.contains('hidden') || !slotForConsume.dataset.tipId) return;
+      if (!emptyStateForConsume || emptyStateForConsume.classList.contains('hidden') || !emptyStateForConsume.getClientRects().length) return;
+      updateTipStateForPanelRuntime(function (baseForConsume, hintsForConsume) {
+        return hintsForConsume.consume(baseForConsume);
+      });
+    }
+
+    // A feature was used, so its tip retires. One flag per feature, written once.
+    function noteFeatureUseForPanelRuntime(featureForUse) {
+      if (!featureForUse) return;
+      if (tipStateForPanelRuntime && tipStateForPanelRuntime.used && tipStateForPanelRuntime.used[featureForUse]) return;
+      updateTipStateForPanelRuntime(function (baseForUse, hintsForUse) {
+        return hintsForUse.markUsed(baseForUse, featureForUse);
+      });
+    }
+    _exposedNoteFeatureUseForPanelRuntime = noteFeatureUseForPanelRuntime;
+
+    // Every delegated click passes through here before its case runs: a click on a feature's
+    // control marks it used, and a tip's own button closes that tip.
+    function noteHintClickForPanelRuntime(actionForClick, targetForClick) {
+      const hintsForClick = getHintsForPanelRuntime();
+      if (!hintsForClick) return;
+      const featureForClick = hintsForClick.featureForAction(actionForClick);
+      const tipIdForClick = targetForClick && targetForClick.dataset && actionForClick !== 'dismiss-tip'
+        ? (targetForClick.dataset.tipId || '')
+        : '';
+      if (!tipIdForClick) {
+        noteFeatureUseForPanelRuntime(featureForClick);
+        return;
+      }
+      updateTipStateForPanelRuntime(function (baseForClick, hintsForTipClick) {
+        const usedForClick = featureForClick ? hintsForTipClick.markUsed(baseForClick, featureForClick) : baseForClick;
+        return hintsForTipClick.dismiss(usedForClick, tipIdForClick);
+      }).then(function () { renderTipSlotForPanelRuntime({ mayDraw: false }); });
+    }
+
+    function dismissTipForPanelRuntime(tipIdForDismiss) {
+      if (!tipIdForDismiss) return;
+      updateTipStateForPanelRuntime(function (baseForDismiss, hintsForDismiss) {
+        return hintsForDismiss.dismiss(baseForDismiss, tipIdForDismiss);
+      }).then(function () { renderTipSlotForPanelRuntime({ mayDraw: false }); });
+    }
+
+    async function saveShowTipsSettingForPanelRuntime(checkedForTips) {
+      const storageManagerForTips = (globalThis.ABChatShared || {}).storageManager;
+      if (!storageManagerForTips) return;
+      tipsEnabledForPanelRuntime = Boolean(checkedForTips);
+      renderTipSlotForPanelRuntime({ mayDraw: false });
+      await storageManagerForTips.saveSettings({ showTips: Boolean(checkedForTips) });
+    }
+
+    async function turnOffTipsForPanelRuntime() {
+      await saveShowTipsSettingForPanelRuntime(false);
+      const toastForTipsOff = ABChatContent && ABChatContent.ui && ABChatContent.ui.toast;
+      if (toastForTipsOff && typeof toastForTipsOff.show === 'function') {
+        toastForTipsOff.show('Tips are off. Turn them back on in Settings, under Behaviour.', { durationMs: 4000 });
+      }
+    }
+
+    // Brings back every dismissed or retired tip, with no quiet day and a fresh daily count.
+    function resetTipsForPanelRuntime() {
+      const resultForReset = root.getElementById('settings-tips-result');
+      updateTipStateForPanelRuntime(function (baseForReset, hintsForReset) {
+        return hintsForReset.createState(0, true);
+      }).then(function (stateForReset) {
+        if (!resultForReset) return;
+        resultForReset.textContent = stateForReset
+          ? (tipsEnabledForPanelRuntime ? 'Tips will show again in new chats.' : 'Done. Turn on Show tips to see them.')
+          : 'Could not reset tips. Try again.';
+      });
+    }
+
+    // Opens Settings at one field: a tip's or a fix's button for a setting.
+    function openSettingsAtForPanelRuntime(targetIdForOpen) {
+      setTab('settings');
+      const targetForOpen = targetIdForOpen ? root.getElementById(targetIdForOpen) : null;
+      if (!targetForOpen) return;
+      const rowForOpen = targetForOpen.closest('.stg-row') || targetForOpen;
+      requestAnimationFrame(function () {
+        try { rowForOpen.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (errForScroll) {}
+        rowForOpen.classList.add('stg-row-flash');
+        if (settingsFlashTimerForPanelRuntime) clearTimeout(settingsFlashTimerForPanelRuntime);
+        settingsFlashTimerForPanelRuntime = setTimeout(function () {
+          settingsFlashTimerForPanelRuntime = null;
+          rowForOpen.classList.remove('stg-row-flash');
+        }, 1600);
+      });
+    }
+
+    // A fix's button for a chat too long for the model. The panel runs "/compact" itself.
+    function insertCompactCommandForPanelRuntime() {
+      const textareaForCompact = root.querySelector('.chat-textarea');
+      if (!textareaForCompact || textareaForCompact.disabled) return;
+      textareaForCompact.value = '/' + getCompactCommandSlugForPanelRuntime();
+      updateAutoExpandForTextareaForPanelRuntime(textareaForCompact);
+      textareaForCompact.dispatchEvent(new Event('input', { bubbles: true }));
+      textareaForCompact.focus();
+    }
+
+    // Another tab dismissed, drew or consumed a tip, or used a feature: repaint from the new state.
+    function bindTipStateStorageSyncForPanelRuntime() {
+      try {
+        if (tipStateStorageSyncListenerForPanelRuntime) {
+          chrome.storage.onChanged.removeListener(tipStateStorageSyncListenerForPanelRuntime);
+          tipStateStorageSyncListenerForPanelRuntime = null;
+        }
+        const capturedGenForTipState = window.abchatListenerGeneration || 0;
+        tipStateStorageSyncListenerForPanelRuntime = function tipStateStorageSyncHandlerForPanelRuntime(changes, area) {
+          if ((window.abchatListenerGeneration || 0) !== capturedGenForTipState) {
+            chrome.storage.onChanged.removeListener(tipStateStorageSyncListenerForPanelRuntime);
+            tipStateStorageSyncListenerForPanelRuntime = null;
+            return;
+          }
+          const hintsForSync = getHintsForPanelRuntime();
+          if (area !== 'local' || !hintsForSync || !changes[hintsForSync.STATE_KEY]) return;
+          const newValueForSync = changes[hintsForSync.STATE_KEY].newValue;
+          tipStateForPanelRuntime = newValueForSync ? hintsForSync.normalizeState(newValueForSync) : null;
+          renderTipSlotForPanelRuntime({ mayDraw: false });
+        };
+        chrome.storage.onChanged.addListener(tipStateStorageSyncListenerForPanelRuntime);
+      } catch (errForTipStateBind) {}
+    }
+
+    // Coming back to a tab whose panel shows the empty state may draw a tip there.
+    function bindTipVisibilityForPanelRuntime() {
+      if (tipVisibilityListenerForPanelRuntime) {
+        document.removeEventListener('visibilitychange', tipVisibilityListenerForPanelRuntime);
+        tipVisibilityListenerForPanelRuntime = null;
+      }
+      const capturedGenForTipVisibility = window.abchatListenerGeneration || 0;
+      tipVisibilityListenerForPanelRuntime = function tipVisibilityHandlerForPanelRuntime() {
+        let isStaleForTipVisibility = (window.abchatListenerGeneration || 0) !== capturedGenForTipVisibility;
+        try {
+          if (!chrome.runtime || !chrome.runtime.id) isStaleForTipVisibility = true;
+        } catch (errForRuntimeId) {
+          isStaleForTipVisibility = true;
+        }
+        if (isStaleForTipVisibility || tipsDisposedForPanelRuntime) {
+          document.removeEventListener('visibilitychange', tipVisibilityListenerForPanelRuntime);
+          tipVisibilityListenerForPanelRuntime = null;
+          return;
+        }
+        if (document.visibilityState === 'visible') renderTipSlotForPanelRuntime({ mayDraw: true });
+      };
+      document.addEventListener('visibilitychange', tipVisibilityListenerForPanelRuntime);
     }
 
     async function saveApiKeyFromOnboardingForPanelRuntime() {
@@ -3359,6 +3814,17 @@
         asstMergeBuffer = [];
       }
 
+      // An error notice shows its fix only while nothing was sent after it, so an error the user
+      // has since got past does not keep its advice in the chat.
+      let lastUserIndexForFixHint = -1;
+      for (let kForFixHint = messages.length - 1; kForFixHint >= 0; kForFixHint--) {
+        const msgForFixHint = messages[kForFixHint];
+        if (msgForFixHint && msgForFixHint.role === 'user' && !msgForFixHint.systemNotice) {
+          lastUserIndexForFixHint = kForFixHint;
+          break;
+        }
+      }
+
       while (i < messages.length) {
         const msg = messages[i];
 
@@ -3443,6 +3909,7 @@
               '<div class="msg-wrap">' +
                 '<div class="msg-bubble asst msg-system-notice">' +
                   '<div class="msg-text"><em>' + escHtml(mdText) + '</em></div>' +
+                  (i > lastUserIndexForFixHint ? fixHintHtmlForPanelRuntime(msg.errorKind) : '') +
                 '</div>' +
               '</div>';
             i++;
@@ -5890,6 +6357,7 @@
 
       root.getElementById('chat-empty-state').classList.toggle('hidden', show);
       root.getElementById('chat-messages-content').classList.toggle('hidden', !show);
+      if (!show) renderTipSlotForPanelRuntime({ mayDraw: true });
       if (show) {
         renderMermaidWhenVisibleForContainerForPanelRuntime(
           root.getElementById('chat-messages-content'),
@@ -13880,6 +14348,7 @@
     }
 
     function openInlineChat() {
+      noteFeatureUseForPanelRuntime('quick-question');
       S.inlineMessages = [];
       S.inlineChatId = null;
       const conv = root.getElementById('im-conversation');
@@ -17621,12 +18090,13 @@
       liveTurnBubblesForPanelRuntime.delete(chatId);
     }
 
-    function appendSystemMsgToContainerForPanelRuntime(text) {
+    // errorKindForAppend: the kind the agent loop gave a failed request, which adds that error's fix.
+    function appendSystemMsgToContainerForPanelRuntime(text, errorKindForAppend) {
       const container = root.getElementById('chat-messages-content');
       if (!container) return;
       const el = document.createElement('div');
       el.className = 'msg-wrap';
-      el.innerHTML = '<div class="msg-bubble asst msg-system-notice"><div class="msg-text"><em>' + escHtml(text) + '</em></div></div>';
+      el.innerHTML = '<div class="msg-bubble asst msg-system-notice"><div class="msg-text"><em>' + escHtml(text) + '</em></div>' + fixHintHtmlForPanelRuntime(errorKindForAppend) + '</div>';
       container.appendChild(el);
       maybeScrollChatToBottomForPanelRuntime();
     }
@@ -19713,8 +20183,16 @@
       if (!isResendForPanelRuntime && !text) return;
       // Before the draft lock is taken, so clearing the command goes through the ordinary save.
       if (!isResendForPanelRuntime && isCompactCommandForPanelRuntime(text)) {
+        noteFeatureUseForPanelRuntime('compact');
         await runCompactCommandForPanelRuntime(chatTaForSend);
         return;
+      }
+      // Sent from the empty state: the tip there has been seen, so the next new chat may draw another.
+      if (!isResendForPanelRuntime) consumeTipForPanelRuntime();
+      // A message starting with /remember saves a memory; any other /word runs a skill. Either way
+      // the user knows the feature, so its tip retires.
+      if (!isResendForPanelRuntime && /^\/[a-z0-9-]+(\s|$)/i.test(text)) {
+        noteFeatureUseForPanelRuntime(/^\/remember(\s|$)/i.test(text) ? 'remember' : 'skills');
       }
       const draftScopeForSend = isResendForPanelRuntime
         ? null
@@ -20546,6 +21024,14 @@
       const keptShotsToggleForBehaviour = root.getElementById('settings-kept-shots-toggle');
       if (keptShotsToggleForBehaviour) keptShotsToggleForBehaviour.checked = settingsForBehaviour.keepDebugScreenshots === true;
       paintPanelShortcutSettingForPanelRuntime(settingsForBehaviour.panelShortcut);
+      tipsEnabledForPanelRuntime = settingsForBehaviour.showTips !== false;
+      customInstructionsSetForPanelRuntime = Boolean(String(settingsForBehaviour.agentRules || '').trim());
+      const showTipsToggleForBehaviour = root.getElementById('settings-show-tips-toggle');
+      if (showTipsToggleForBehaviour) showTipsToggleForBehaviour.checked = tipsEnabledForPanelRuntime;
+      // The first load may draw: until it lands, the setting is unknown and no tip shows.
+      const isFirstTipsLoadForBehaviour = !tipsSettingLoadedForPanelRuntime;
+      tipsSettingLoadedForPanelRuntime = true;
+      renderTipSlotForPanelRuntime({ mayDraw: isFirstTipsLoadForBehaviour });
       ttsEngineForPanelRuntime = settingsForBehaviour.ttsEngine === 'openrouter' ? 'openrouter' : 'browser';
       const ttsEngineSelectForBehaviour = root.getElementById('settings-tts-engine-select');
       if (ttsEngineSelectForBehaviour) ttsEngineSelectForBehaviour.value = ttsEngineForPanelRuntime;
@@ -23914,7 +24400,14 @@
           const tgtForRuntime = evtForRuntime.target.closest('[data-action]');
           if (!tgtForRuntime) return;
           const action = tgtForRuntime.dataset.action;
+          noteHintClickForPanelRuntime(action, tgtForRuntime);
           switch (action) {
+            case 'dismiss-tip':          dismissTipForPanelRuntime(tgtForRuntime.dataset.tipId || ''); break;
+            case 'turn-off-tips':        turnOffTipsForPanelRuntime(); break;
+            case 'reset-tips':           resetTipsForPanelRuntime(); break;
+            case 'replay-tour':          showFeatureTourForPanelRuntime(); break;
+            case 'open-settings-at':     openSettingsAtForPanelRuntime(tgtForRuntime.dataset.target || ''); break;
+            case 'insert-compact-command': insertCompactCommandForPanelRuntime(); break;
             case 'set-tab':              setTab(tgtForRuntime.dataset.tab); if (tgtForRuntime.dataset.tab === 'logs') { apiLogsPageForPanelRuntime = 0; loadApiLogsViewForPanelRuntime(); } else if (tgtForRuntime.dataset.tab === 'page-action-logs') { paLogsPageForPanelRuntime = 0; loadPageActionLogsViewForPanelRuntime(); } break;
             case 'save-api-key-onboarding': saveApiKeyFromOnboardingForPanelRuntime(); break;
             case 'tour-next': {
@@ -23948,6 +24441,7 @@
             case 'set-note-type':        setNoteType(tgtForRuntime.dataset.noteType); break;
             case 'select-chat':
               if (chatSelectModeForPanelRuntime) { toggleChatSelectByRowForPanelRuntime(tgtForRuntime); break; }
+              consumeTipForPanelRuntime();
               selectChat(Number(tgtForRuntime.dataset.chatId));
               break;
             case 'toggle-chat-select-mode': toggleChatSelectModeForPanelRuntime(); break;
@@ -24447,6 +24941,7 @@
             case 'save-alert-sound':               saveAlertSoundForPanelRuntime(tgtForRuntime.checked); break;
             case 'toggle-page-context':            savePageContextEnabledForPanelRuntime(tgtForRuntime.checked); break;
             case 'toggle-long-prompt-cache':       saveLongPromptCacheForPanelRuntime(tgtForRuntime.checked); break;
+            case 'toggle-show-tips':               saveShowTipsSettingForPanelRuntime(tgtForRuntime.checked); break;
             case 'toggle-site-notes':              saveSiteNotesSettingForPanelRuntime(tgtForRuntime.checked); break;
             case 'toggle-keep-screenshots':        saveKeepScreenshotsSettingForPanelRuntime(tgtForRuntime.checked); break;
             case 'toggle-automation':              handleAutomationToggleForPanelRuntime(tgtForRuntime.checked); break;
@@ -24739,6 +25234,8 @@
       bindProfileFieldsStorageSyncForPanelRuntime();
       bindPageContextStorageSyncForPanelRuntime();
       bindSyncSettingsStorageSyncForPanelRuntime();
+      bindTipStateStorageSyncForPanelRuntime();
+      bindTipVisibilityForPanelRuntime();
       bindLocalModelKeysStorageSyncForPanelRuntime();
       initModelSelectsForPanelRuntime();
       // Retention days must be read before the sweep so it uses the user's setting rather
@@ -25477,7 +25974,10 @@
     _exposedAddInputChipForPanelRuntime = addInputChipForPanelRuntime;
     _exposedGetPendingBlobIdsForPanelRuntime = getPendingBlobIdsForPanelRuntime;
     _exposedSaveClipForPanelRuntime = saveClipForPanelRuntime;
-    _exposedSaveTextClipForPanelRuntime = saveTextClipFromContextMenuForPanelRuntime;
+    _exposedSaveTextClipForPanelRuntime = function saveTextClipWithTipForPanelRuntime(textForClipTip) {
+      noteFeatureUseForPanelRuntime('clips');
+      return saveTextClipFromContextMenuForPanelRuntime(textForClipTip);
+    };
     _exposedSetTabForPanelRuntime = setTab;
     _exposedRefreshStoreForPanelRuntime = scheduleStoreRefreshForPanelRuntime;
     // Drain any refresh signals that arrived before the runtime was ready
@@ -25490,7 +25990,10 @@
       _pendingRefreshStoresForPanelRuntime.clear();
     }
     _exposedAddImageChipFromContextMenuForPanelRuntime = addImageChipFromContextMenuForPanelRuntime;
-    _exposedAddTextChipFromContextMenuForPanelRuntime = addTextChipFromContextMenuForPanelRuntime;
+    _exposedAddTextChipFromContextMenuForPanelRuntime = function addTextChipWithTipForPanelRuntime(textForChipTip) {
+      noteFeatureUseForPanelRuntime('add-selection');
+      return addTextChipFromContextMenuForPanelRuntime(textForChipTip);
+    };
     _exposedSetSidebarCollapsedForPanelRuntime = setSidebarCollapsedForMirrorForPanelRuntime;
     _exposedSetNotesSidebarCollapsedForPanelRuntime = setNotesSidebarCollapsedForMirrorForPanelRuntime;
     _exposedSetActiveChatForPanelRuntime = setActiveChatForMirrorForPanelRuntime;
@@ -25536,6 +26039,19 @@
     // Cancels this runtime's timers and listeners so they cannot fire against the old shadow DOM
     // after a re-injection. It has to live in here to reach them; the exported teardown relays to it.
     _exposedTeardownForPanelRuntime = function teardownForPanelRuntime() {
+      tipsDisposedForPanelRuntime = true;
+      if (tipStateStorageSyncListenerForPanelRuntime) {
+        try { chrome.storage.onChanged.removeListener(tipStateStorageSyncListenerForPanelRuntime); } catch (e) {}
+        tipStateStorageSyncListenerForPanelRuntime = null;
+      }
+      if (tipVisibilityListenerForPanelRuntime) {
+        document.removeEventListener('visibilitychange', tipVisibilityListenerForPanelRuntime);
+        tipVisibilityListenerForPanelRuntime = null;
+      }
+      if (settingsFlashTimerForPanelRuntime) {
+        clearTimeout(settingsFlashTimerForPanelRuntime);
+        settingsFlashTimerForPanelRuntime = null;
+      }
       if (draftSaveTimerForPanelRuntime) {
         clearTimeout(draftSaveTimerForPanelRuntime);
         draftSaveTimerForPanelRuntime = null;
@@ -25780,6 +26296,9 @@
     // will leak across extension reloads and may interact with the new panel instance.
     teardown: function teardownRelayForPanelRuntime() {
       if (_exposedTeardownForPanelRuntime) _exposedTeardownForPanelRuntime();
+    },
+    noteFeatureUse: function noteFeatureUseRelayForPanelRuntime(featureForRelay) {
+      if (_exposedNoteFeatureUseForPanelRuntime) _exposedNoteFeatureUseForPanelRuntime(featureForRelay);
     }
   };
 

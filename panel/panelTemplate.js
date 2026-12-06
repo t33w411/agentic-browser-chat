@@ -154,6 +154,9 @@
                 <button class="ecs-prompt-btn" data-action="use-prompt">Explain this to me</button>
                 <button class="ecs-prompt-btn" data-action="use-prompt">Help me with this task/question</button>
               </div>
+              <!-- One tip about a feature, filled by renderTipSlotForPanelRuntime from
+                   panel/panelHints.js. Empty and hidden when there is no tip to show. -->
+              <div class="ecs-tip hidden" id="chat-empty-tip" role="note"></div>
             </div>
 
             <!-- Messages: populated by renderChatMessages() when a chat is selected -->
@@ -749,6 +752,18 @@
                 <span>Minutes before due date (default)</span>
               </div>
               <input class="stg-input" type="number" id="settings-reminder-lead-time" data-action="save-reminder-lead-time" value="15" min="0" max="1440" style="max-width:80px">
+            </div>
+            <div class="stg-row">
+              <div class="stg-label">
+                <strong>Show tips</strong>
+                <span>A short tip in new chats about something the extension can do, up to 3 a day. Fixes shown under an error stay on.</span>
+              </div>
+              <label class="ts"><input type="checkbox" id="settings-show-tips-toggle" data-action="toggle-show-tips" checked><span class="ts-slider"></span></label>
+            </div>
+            <div class="stg-data-row">
+              <button class="btn-ghost btn-sm" data-action="reset-tips">Show all tips again</button>
+              <button class="btn-ghost btn-sm" data-action="replay-tour">Replay tour</button>
+              <span class="stg-field-saved-msg" id="settings-tips-result" role="status"></span>
             </div>
           </div>
 

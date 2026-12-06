@@ -112,7 +112,7 @@ Attach context to a chat via the **`+`** button in the input area:
 | **Browser tab content** | Pick another open tab; its content gets flattened and attached |
 | **Note** | Attach an existing note as context |
 | **Chat summary** | Attach a summary of another chat |
-| **Spreadsheet from clipboard** | Paste tabular data from your clipboard and treat it as a spreadsheet attachment |
+| **Spreadsheet in page** | Copy cells from a spreadsheet open in the page, then pick this to attach them as a spreadsheet |
 
 Inside the **Notes** editor, you can also attach files to the note itself (the same file types as chat input).
 
@@ -235,7 +235,7 @@ The chat surface renders model output with:
 - Syntax highlighting for code via `highlight.js`.
 - Mermaid diagrams inline.
 - LaTeX / math via MathJax with the TeX-SVG output.
-- A multi-slide onboarding carousel introduces these features on first run (the screenshots above are taken from it).
+- A multi-slide onboarding carousel introduces these features on first run (the screenshots above are taken from it). Settings › Behaviour › **Replay tour** opens it again.
 
 ## Install
 
@@ -300,6 +300,7 @@ All configuration lives in the panel's **Settings** tab. There is no separate op
 | **Manage Skills** | Create, edit, and delete the agent's skills (reusable `/command` instructions). The button shows the current skill count. |
 | **Manage Memory** | Create, edit, and delete memory entries (facts the agent keeps across chats). The button shows the current entry count. |
 | **Alert sound** | Toggles a sound effect for task reminders and agent confirmation prompts. |
+| **Show tips** (Behaviour) | A short tip in new chats about something the extension can do, at most 3 a day, each retired after 4 shows or once you use what it describes. Close one with its ×, or turn them all off from the tip itself. **Show all tips again** brings back closed and retired tips. **Replay tour** opens the welcome tour. Dismissals are kept per device. Fixes shown under errors are not tips and stay on. |
 | **Reminder lead time** | Default minutes before `dueAt` to fire a reminder (0 to 1440). |
 | **Print PDFs with Chrome** (Documents) | Lets the agent print the PDFs it makes with Chrome's print engine, which embeds real fonts and handles every language. The first PDF asks once. While a PDF prints, Chrome shows its "started debugging this browser" banner for a moment, and font files are downloaded from cdn.jsdelivr.net. Off means the built-in PDF writer. |
 | **Storage used** | Live estimate of how much browser storage the extension is consuming. |
@@ -397,10 +398,12 @@ agentic-browser-chat/
 │   ├── panelRuntime.js        # All UI logic, tab routing, data-action delegation
 │   ├── panelStateSync.js      # Cross-tab state sync
 │   ├── panelIcons.js          # Icon SVGs
+│   ├── panelHints.js          # Tips and error fixes: the catalog and the rules for showing them (pure, unit-tested)
 │   ├── images/                # Static images used inside the panel
 │   └── panel.css
 ├── agent/                     # The LLM agent loop
 │   ├── client.js              # Provider-agnostic HTTP client
+│   ├── apiErrorKinds.js       # Names the kind of a failed request, so the panel can show its fix (pure, unit-tested)
 │   ├── contextBuilder.js      # Builds the system prompt + message list per turn
 │   ├── tools.js               # Tool definitions (schemas)
 │   ├── toolExec.js            # Executes tool calls in the page/extension
@@ -509,7 +512,8 @@ A few patterns that will save you time:
 |---|---|
 | Panel doesn't open | Reload the extension at `chrome://extensions`, then reload the page. After extension code changes, both reloads are required. |
 | "Extension context invalidated" errors after reload | Expected once after extension reload; reload the page to re-inject content scripts. |
-| LLM call fails with 401 | OpenRouter API key missing or invalid. Re-enter it in Settings. |
+| LLM call fails with 401 | OpenRouter API key missing or invalid. Re-enter it in Settings. The error in the chat has an **Open API settings** button that goes straight to the key. |
+| An error in the chat | Errors with a known cause (no credits, a refused key, a free model's data policy or rate limit, a busy or missing model, a chat too long for the model, a refused message) show the fix under the error, with a button for it: Add credits, Choose model, Open API settings, Privacy settings, or Insert /compact. Only the newest error shows its fix. |
 | Agent says "URL not allowed" when asked to fetch a page | Expected behavior. `web_fetch` only accepts URLs that already appeared in the conversation or in prior tool results. Ask the agent to `web_search` first, or paste the URL into the chat. |
 | Task reminder didn't fire | Chrome may have suspended the service worker. The next browser activity will restore alarms; OS-level notification permissions also matter. |
 

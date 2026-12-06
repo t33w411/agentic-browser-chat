@@ -54,6 +54,9 @@
       // read again by the store at each write.
       keepDebugScreenshots: false,
       ttsEngine: "browser",
+      // Tips in the empty chat state (panel/panelHints.js). Fixes shown under an error notice ignore
+      // it: someone who turns tips off still needs to know how to get past an error.
+      showTips: true,
       // The keyboard shortcut that opens and closes the panel, one value per platform.
       panelShortcut: mergePanelShortcutForStorage(null, null)
     };
@@ -249,6 +252,11 @@
         safePatchSettingsForStorage.ttsEngine === "openrouter"
           ? safePatchSettingsForStorage.ttsEngine
           : safeBaseSettingsForStorage.ttsEngine,
+      showTips: mergeBooleanForStorage(
+        safeBaseSettingsForStorage.showTips,
+        safePatchSettingsForStorage.showTips,
+        true
+      ),
       panelShortcut: mergePanelShortcutForStorage(
         safeBaseSettingsForStorage.panelShortcut,
         safePatchSettingsForStorage.panelShortcut

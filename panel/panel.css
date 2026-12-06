@@ -1226,6 +1226,23 @@
   color: var(--abchat-text-muted);
 }
 .msg-bubble.asst.msg-system-notice .msg-text { color: var(--abchat-text-muted); }
+/* The fix under an error notice (panel/panelHints.js), shown until the user sends again. */
+.msg-system-notice .msg-fix-hint {
+  margin-top: 8px; padding-top: 8px;
+  border-top: 1px dashed var(--abchat-border-med);
+}
+.msg-fix-hint-text { font-size: 12.5px; line-height: 1.5; color: var(--abchat-text-secondary); overflow-wrap: anywhere; }
+.msg-fix-hint-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+.msg-fix-hint-btn {
+  display: inline-flex; align-items: center; min-width: 0; max-width: 100%;
+  padding: 4px 10px;
+  border: 1px solid var(--abchat-border-med); border-radius: var(--abchat-r-sm);
+  background: var(--abchat-bg-panel); color: var(--abchat-text-primary);
+  font-family: var(--abchat-font); font-size: 12px; font-weight: 500; line-height: 1.35;
+  text-decoration: none; cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.msg-fix-hint-btn:hover { background: var(--abchat-bg-hover); }
 
 /* While a run is in flight for the active chat, hide the mutating per-message
    options (Edit rewrites history, Hide changes pair visibility). Copy stays. */
@@ -4054,6 +4071,55 @@ img.ecs-icon {
 }
 .ecs-prompt-btn:hover { background: var(--abchat-bg-hover); border-color: var(--abchat-border-med); color: var(--abchat-text-primary); }
 
+/* The tip under the suggested prompts (panel/panelHints.js). Same width as the prompts, text left. */
+.ecs-tip {
+  width: 100%; max-width: 280px; margin-top: 8px; box-sizing: border-box;
+  padding: 9px 10px 8px 11px;
+  border: 1px solid var(--abchat-border); border-radius: var(--abchat-r-md);
+  background: var(--abchat-bg-panel);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  text-align: left;
+}
+.ecs-tip-head { display: flex; align-items: center; gap: 6px; }
+.ecs-tip-icon { display: inline-flex; flex: 0 0 auto; color: var(--abchat-text-accent); }
+.ecs-tip-label {
+  flex: 1 1 auto; min-width: 0;
+  font-size: 11px; font-weight: 600; letter-spacing: 0.02em; text-transform: uppercase;
+  color: var(--abchat-text-muted);
+}
+.ecs-tip-close {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; margin: -3px -4px -3px 0; padding: 0;
+  border: none; border-radius: var(--abchat-r-sm); background: transparent;
+  color: var(--abchat-text-muted); cursor: pointer;
+}
+.ecs-tip-close:hover { background: var(--abchat-bg-hover); color: var(--abchat-text-primary); }
+.ecs-tip-text {
+  margin-top: 5px;
+  font-size: 12.5px; line-height: 1.5; color: var(--abchat-text-secondary);
+  overflow-wrap: anywhere;
+}
+.ecs-tip-foot {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
+  margin-top: 7px;
+}
+.ecs-tip-action {
+  flex: 0 1 auto; min-width: 0; max-width: 100%;
+  padding: 4px 9px;
+  border: 1px solid var(--abchat-border-med); border-radius: var(--abchat-r-sm);
+  background: var(--abchat-bg-sidebar); color: var(--abchat-text-primary);
+  font-family: var(--abchat-font); font-size: 12px; font-weight: 500; line-height: 1.35;
+  cursor: pointer; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ecs-tip-action:hover { background: var(--abchat-bg-hover); }
+.ecs-tip-off {
+  margin-left: auto; padding: 2px 0;
+  border: none; background: transparent; color: var(--abchat-text-muted);
+  font-family: var(--abchat-font); font-size: 11.5px; cursor: pointer;
+  text-decoration: underline; text-underline-offset: 2px; text-decoration-color: transparent;
+}
+.ecs-tip-off:hover { color: var(--abchat-text-secondary); text-decoration-color: currentColor; }
+
 /* Shared empty state for note/task editor pane (expanded mode, nothing selected) */
 .pane-empty-state {
   flex: 1; display: flex; flex-direction: column;
@@ -5116,3 +5182,13 @@ mark.abcs-hl-current { background: #f59e0b; color: #1f2937; box-shadow: 0 0 0 1p
 .msg-incomplete-note { display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; padding: 2px 8px; font-size: 11px; font-weight: 500; line-height: 1.4; color: #92400e; background: #fef3c7; border: 1px solid #fde68a; border-radius: 999px; font-family: var(--abchat-font); }
 .msg-incomplete-note::before { content: "\26A0"; font-size: 11px; line-height: 1; }
 .panel-host[data-theme="dark"] .msg-incomplete-note { color: #fcd34d; background: rgba(245, 158, 11, 0.12); border-color: rgba(245, 158, 11, 0.35); }
+
+/* A settings row opened from a tip or a fix's button is marked briefly so the eye finds it. */
+.stg-row.stg-row-flash { animation: abchat-stg-row-flash 1.6s ease-out; }
+@keyframes abchat-stg-row-flash {
+  0%, 30% { background: var(--abchat-bg-active); }
+  100% { background: transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stg-row.stg-row-flash { animation: none; outline: 2px solid var(--abchat-border-med); outline-offset: -2px; }
+}

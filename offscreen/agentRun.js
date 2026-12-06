@@ -1140,17 +1140,24 @@
     // painted over milliseconds after it appears and the run looks like it simply stopped.
     // Persisting it as a systemNotice message keeps it in the timeline; contextBuilder skips
     // systemNotice messages, so it never re-enters the model's context.
-    async function emitAndPersistSystemNoticeForRun(noticeTextForRun) {
+    // errorKindForNotice names a failed request's kind (agent/apiErrorKinds.js), saved on the notice
+    // so the chat shows that error's fix under it, live and after a reload.
+    async function emitAndPersistSystemNoticeForRun(noticeTextForRun, errorKindForNotice) {
       var trimmedNoticeForRun = String(noticeTextForRun || '').trim();
       if (!trimmedNoticeForRun) return;
-      emitForAgentRun('stream_system_notice', chatId, { text: trimmedNoticeForRun });
+      var kindForNotice = typeof errorKindForNotice === 'string' ? errorKindForNotice : '';
+      var noticePayloadForRun = { text: trimmedNoticeForRun };
+      if (kindForNotice) noticePayloadForRun.errorKind = kindForNotice;
+      emitForAgentRun('stream_system_notice', chatId, noticePayloadForRun);
       try {
-        var noticeRecordForRun = await repoForRun.createMessage(chatId, {
+        var noticeInputForRun = {
           role: 'assistant',
           content: trimmedNoticeForRun,
           md: trimmedNoticeForRun,
           systemNotice: true
-        }, { touchChat: false });
+        };
+        if (kindForNotice) noticeInputForRun.errorKind = kindForNotice;
+        var noticeRecordForRun = await repoForRun.createMessage(chatId, noticeInputForRun, { touchChat: false });
         if (noticeRecordForRun) messagesForRun.push(noticeRecordForRun);
         persistedSystemNoticeCountForRun++;
       } catch (noticePersistErrForRun) { /* the emitted notice is still on screen for this tab */ }
@@ -2559,7 +2566,16 @@
         if (friendlyErrForRun.length > ERROR_NOTICE_MAX_CHARS_FOR_AGENT_RUN) {
           friendlyErrForRun = friendlyErrForRun.slice(0, ERROR_NOTICE_MAX_CHARS_FOR_AGENT_RUN) + '...';
         }
-        await emitAndPersistSystemNoticeForRun('Error: ' + friendlyErrForRun);
+        var apiErrorKindsForRun = (globalScopeForAgentRun.ABChatAgent || {}).apiErrorKinds;
+        var errorKindForRun = apiErrorKindsForRun && typeof apiErrorKindsForRun.classify === 'function'
+          ? apiErrorKindsForRun.classify({
+              status: sendErrForRun && sendErrForRun.status,
+              body: sendErrForRun && sendErrForRun.bodyText,
+              isCreditsError: Boolean(sendErrForRun && sendErrForRun.isCreditsError),
+              model: model
+            })
+          : '';
+        await emitAndPersistSystemNoticeForRun('Error: ' + friendlyErrForRun, errorKindForRun);
       }
     } finally {
       // Pictures queued or in a request that never got an answer were not seen.

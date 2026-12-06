@@ -116,6 +116,13 @@
     const openCountForOpen = shortcutOpenCountForFloatingPanel;
     const openedAtForOpen = Date.now();
     setFloatingPanelOpenStateForFloatingPanel(true);
+    // The user knows the shortcut, so its tip retires (panel/panelHints.js).
+    const panelRuntimeForShortcutTip = contentNamespaceForFloatingPanel.ui && contentNamespaceForFloatingPanel.ui.panelRuntime;
+    if (panelRuntimeForShortcutTip && typeof panelRuntimeForShortcutTip.noteFeatureUse === "function") {
+      try {
+        panelRuntimeForShortcutTip.noteFeatureUse("shortcut");
+      } catch (errorForShortcutTip) {}
+    }
     const panelUiForOpen = panelUiForFloatingPanel();
     if (!panelUiForOpen || typeof panelUiForOpen.whenVisible !== "function") return;
     panelUiForOpen.whenVisible(function () {

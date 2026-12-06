@@ -175,6 +175,9 @@
   icons.bookmarkFilled12 = svgForPanelIcon(12, 2.2, bookmarkPaths, '', 'currentColor', 'currentColor');
   icons.bookmark16 = svgForPanelIcon(16, 2, bookmarkPaths);
   icons.bookmark32 = svgForPanelIcon(32, 1.5, bookmarkPaths);
+  // The tip card in the empty chat state.
+  var lightbulbPaths = '<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/>';
+  icons.lightbulb13 = svgForPanelIcon(13, 2, lightbulbPaths);
 
   ns.icons = icons;
   globalScope.ABChatContent = ns;

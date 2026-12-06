@@ -275,6 +275,14 @@
     return /^[a-z][a-z0-9_-]{0,23}$/.test(textForEffort) ? textForEffort : '';
   }
 
+  // An error notice's kind, such as "key-refused", or ''. The list of kinds lives in
+  // agent/apiErrorKinds.js, which the worker does not load, so this only keeps junk out; the panel
+  // shows nothing for a kind it has no hint for.
+  function normalizeErrorKindForPanelDataRepo(valueForErrorKind) {
+    var textForErrorKind = typeof valueForErrorKind === 'string' ? valueForErrorKind.trim() : '';
+    return /^[a-z][a-z0-9-]{0,39}$/.test(textForErrorKind) ? textForErrorKind : '';
+  }
+
   // A user message that ended a guided step carries the comparison the agent loop turns into a note
   // on it. The shape is agent/pageGuideRules.js's, which the worker imports before this file. null on
   // every other message, and on a record that is not a step's.
@@ -317,6 +325,9 @@
         : [],
       incomplete: Boolean(inputForPanelDataRepo.incomplete),
       systemNotice: Boolean(inputForPanelDataRepo.systemNotice),
+      // On an error notice, the failed request's kind (agent/apiErrorKinds.js). The panel shows that
+      // error's fix under the notice from it; a copy that drops it loses the fix on reload.
+      errorKind: normalizeErrorKindForPanelDataRepo(inputForPanelDataRepo.errorKind),
       displayOnly: Boolean(inputForPanelDataRepo.displayOnly),
       // A user message sent with Deep research on. The agent loop reads it from here.
       research: inputForPanelDataRepo.research === true,

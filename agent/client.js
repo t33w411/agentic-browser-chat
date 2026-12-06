@@ -233,9 +233,15 @@
         if (responseForClient.status === 402) {
           const creditsErr = new Error("Your OpenRouter account is out of credits. Please top up at openrouter.ai to continue.");
           creditsErr.isCreditsError = true;
+          creditsErr.status = 402;
           throw creditsErr;
         }
-        throw new Error("OpenRouter error " + responseForClient.status + ": " + errBodyForClient.slice(0, 300));
+        // status and bodyText let the loop name the error's kind (agent/apiErrorKinds.js) for the
+        // fix shown under the notice. The message keeps its form, since the API log shows it.
+        const statusErrForClient = new Error("OpenRouter error " + responseForClient.status + ": " + errBodyForClient.slice(0, 300));
+        statusErrForClient.status = responseForClient.status;
+        statusErrForClient.bodyText = errBodyForClient.slice(0, 2000);
+        throw statusErrForClient;
       }
     }
 

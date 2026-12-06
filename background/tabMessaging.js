@@ -66,6 +66,7 @@
     "panel/panelSpeechChunk.js",
     "panel/panelGeneratedFiles.js",
     "panel/panelHtmlPreview.js",
+    "panel/panelHints.js",
     "agent/apiLogger.js",
     "agent/apiLogTurns.js",
     "agent/pageActionLogger.js",
