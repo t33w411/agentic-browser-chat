@@ -1186,6 +1186,38 @@ test('a run counts its value however the page spaces or punctuates it, and never
   assert.strictEqual(rules.countText('a b a b', 'a b'), 2, 'a proof with no values counts as before');
 });
 
+// Checked against the rules before this test, which made "new" a {key} in "A {text1} item was
+// added": a run tagging "urgent" then waited for "A urgent item was added", which the page never
+// shows.
+function typedThenSaid(typed, said) {
+  return [
+    { id: 1, role: 'user', content: 'Tag this item ' + typed },
+    { id: 2, role: 'assistant', content: '', tool_calls: [call('o', 'page_observe', {})] },
+    toolMessage(3, 'o', { ok: true, page: { url: 'https://shop.test/list' }, items: [{ ref: 4, role: 'textbox', name: 'Tag' }, { ref: 5, role: 'button', name: 'Add tag' }] }),
+    { id: 4, role: 'assistant', content: '', tool_calls: [call('t', 'page_act', { action: 'type', ref: 4, text: typed })] },
+    toolMessage(5, 't', { ok: true, effect: 'typed into field' }),
+    { id: 6, role: 'assistant', content: '', tool_calls: [call('c', 'page_act', { action: 'click', ref: 5 })] },
+    toolMessage(7, 'c', { ok: true, effect: 'clicked (synthetic); page reacted', messages: [{ text: said }] }),
+    { id: 8, role: 'assistant', content: 'Done.' }
+  ];
+}
+
+test('a short typed word with no digit is cut out of the proof, since the page may use it by chance', function () {
+  const proofOf = function (typed, said) { return rules.stepsFromRun(typedThenSaid(typed, said), 8).steps[1].expect; };
+  const chance = proofOf('new', 'A new item was added');
+  assert.deepStrictEqual(chance, { textAppears: 'item was added' });
+  assert.strictEqual(rules.countText('Tag saved. A new item was added', chance.textAppears), 1, 'a run tagging another word still finds it');
+  assert.deepStrictEqual(proofOf('Ada', 'Welcome, Ada!'), { textAppears: 'Welcome' }, 'a short value the page did echo is cut too, so another name still passes');
+  assert.deepStrictEqual(proofOf('Lagos', 'Weather in Lagos'), { textAppears: 'Weather in {text1}' }, 'a value of 4 characters or more is asked for');
+  assert.deepStrictEqual(proofOf('B12', 'Seat B12 booked'), { textAppears: 'Seat {text1} booked' }, 'a short value with a digit is asked for');
+  assert.strictEqual(proofOf('Bob', 'Hi Bob'), undefined, 'with the word cut, "Hi" names nothing');
+  const old = rules.validateMacro(validMacro({ format: 5, inputs: [{ key: 'tag', label: 'Tag', default: 'new' }], steps: [
+    { action: 'type', target: { name: 'Tag' }, value: { input: 'tag' } },
+    { action: 'click', target: { name: 'Add tag' }, expect: { textAppears: 'A new item was added' } }
+  ] }));
+  assert.deepStrictEqual(old.macro.steps[1].expect, { textAppears: 'A new item was added' }, 'an older proof keeps a short word as written');
+});
+
 test('a long message becomes a proof cut at a word, with no dots the page never shows', function () {
   const text = 'Thanks, your request to change the phone number on this account has been received and will be processed shortly';
   const expect = rules.stepsFromRun(savedAsRun(text), 12).steps[2].expect;
@@ -1253,4 +1285,157 @@ test('in Update macro, a proof names the question its value went back to, or the
   assert.strictEqual(kept.macro.steps[1].value, '0803 555 0199');
   assert.deepStrictEqual(kept.macro.inputs, []);
   assert.deepStrictEqual(kept.macro.steps[2].expect, { textAppears: 'Number saved: 0803 555 0199' });
+});
+
+// ---- A request that names a macro asks before a click that sends ----
+// Checked against the rules before this, which had no askFirstForMacroRequest: a model asked for a
+// macro of a pizza order form submitted the order for real, since only draft_macro's result told it
+// to ask. The label test fails against a converter that keeps the form's colon.
+
+test('a run asks first when its request names a macro, but not for a hand-off or for the answer to its question', function () {
+  const ask = rules.askFirstForMacroRequest;
+  const user = function (id, content, extra) { return Object.assign({ id: id, role: 'user', content: content }, extra || {}); };
+  assert.strictEqual(ask([user(1, 'Make me a macro that fills in this order form and submits it')]), true);
+  assert.strictEqual(ask([user(1, 'Save my phone as 0803 555 0199 and make it a MACRO.')]), true);
+  assert.strictEqual(ask([user(1, 'Fill in this order form and submit it')]), false, 'a request with no macro does as it is told');
+  assert.strictEqual(ask([user(1, 'Read up on macroeconomics')]), false, 'only the word itself');
+  assert.strictEqual(ask([user(1, 'I ran my macro "Order pizza" on this page, and it stopped at step 2 of 3.', { macroRepair: { macroId: 3, failedIndex: 1 } })]), false, 'a hand-off finishes a macro that already asked');
+  const refused = { ok: false, macro_ask_first: true, error: 'Nothing was sent. "Submit order" sends, saves, pays or deletes...' };
+  const asked = [
+    user(1, 'Make me a macro that fills in this order form and submits it'),
+    { id: 2, role: 'assistant', content: '', tool_calls: [call('s', 'page_act', { action: 'click', ref: 9 })] },
+    toolMessage(3, 's', refused),
+    { id: 4, role: 'assistant', content: 'Shall I submit the order for real?' }
+  ];
+  assert.strictEqual(ask(asked.concat([user(5, 'yes, submit it and then make the macro')])), false, 'the answer to the question, even one naming the macro, may submit');
+  assert.strictEqual(ask(asked.concat([user(5, 'yes'), { id: 6, role: 'assistant', content: 'Done.' }, user(7, 'now make another macro that cancels it')])), true, 'a later request asks again');
+  assert.strictEqual(ask([user(1, 'make me a macro of this'), user(2, 'A note the app added', { systemNotice: true })]), true, 'a notice is not the request');
+  assert.strictEqual(ask([]), false);
+});
+
+test('a value asked each run is named without the form label\'s colon', function () {
+  const messages = typedThenSaid('Ada Lovelace', 'Saved');
+  messages[2] = toolMessage(3, 'o', { ok: true, page: { url: 'https://shop.test/list' }, items: [{ ref: 4, role: 'textbox', name: 'Customer name:' }, { ref: 5, role: 'button', name: 'Add tag' }] });
+  const built = rules.stepsFromRun(messages, 8);
+  assert.deepStrictEqual(built.inputs, [{ key: 'text1', label: 'Customer name', default: 'Ada Lovelace' }]);
+  assert.strictEqual(built.steps[0].target.name, 'Customer name:', 'the step still finds the field by its whole name');
+});
+
+test('the commit words page_act falls back on in a frame are the macro rules\' own', function () {
+  const toolSource = fs.readFileSync(path.join(__dirname, '..', 'agent', 'toolExec.js'), 'utf8');
+  const fallback = toolSource.match(/MACRO_COMMIT_FALLBACK_RE_FOR_TOOL_EXEC = \/\\b\(([^)]+)\)\\b\/i/);
+  const rulesSource = fs.readFileSync(path.join(__dirname, '..', 'agent', 'macroRules.js'), 'utf8');
+  const own = rulesSource.match(/COMMIT_NAME_RE_FOR_MACRO_RULES = \/\\b\(([^)]+)\)\\b\/i/);
+  assert.ok(fallback && own, 'one of the word lists was not found');
+  assert.deepStrictEqual(fallback[1].split('|').sort(), own[1].split('|').sort());
+});
+
+// ---- A click the tab held back still becomes the macro's step ----
+// Checked against the converter before this, which dropped a held-back click as a failure: asked
+// for a macro that fills a pizza order form and submits it, the draft stopped at the toppings. The
+// address proof test fails against the converter before it, which gave "/post" for a page that went
+// there from "/forms/post", a proof that passed with the page never moving.
+
+function pizzaRun(afterSubmit, heldBackExtra) {
+  const items = [
+    { ref: 1, role: 'textbox', name: 'Customer name:' },
+    { ref: 5, role: 'radio', name: 'Medium' },
+    { ref: 13, role: 'button', name: 'Submit order' }
+  ];
+  const heldBack = Object.assign({ ok: false, macro_ask_first: true, error: 'Nothing was sent. "Submit order" sends, saves, pays or deletes...' }, heldBackExtra || {});
+  return [
+    { id: 1, role: 'user', content: 'Make me a macro that fills in this pizza order form for Ada Lovelace and submits the order.' },
+    { id: 2, role: 'assistant', content: '', tool_calls: [call('o', 'page_observe', {})] },
+    toolMessage(3, 'o', { ok: true, page: { url: 'https://httpbin.org/forms/post' }, items: items }),
+    { id: 4, role: 'assistant', content: '', tool_calls: [call('f', 'page_act', { action: 'fill', fields: [{ ref: 1, text: 'Ada Lovelace' }] })] },
+    toolMessage(5, 'f', { ok: true, action: 'fill', effect: 'filled 1 field', items: items }),
+    { id: 6, role: 'assistant', content: '', tool_calls: [call('m', 'page_act', { action: 'click', ref: 5 })] },
+    toolMessage(7, 'm', { ok: true, effect: 'clicked (synthetic); page reacted. Its checked state went from false to true, so it is now on.', items: items }),
+    { id: 8, role: 'assistant', content: '', tool_calls: [call('s', 'page_act', { action: 'click', ref: 13 })] },
+    toolMessage(9, 's', heldBack)
+  ].concat(afterSubmit || []).concat([{ id: 99, role: 'assistant', content: '', tool_calls: [call('d', 'draft_macro', { starts_at: 'Make me a macro' })] }]);
+}
+
+const macroOfDraft = function (draft) {
+  return rules.validateMacro({ format: rules.FORMAT, title: draft.title, slug: 'pizza', origin: draft.origin, startUrl: draft.startUrl, inputs: draft.inputs, steps: draft.steps });
+};
+
+test('a submit held back because the user asked for a macro is kept as a step that asks first, its proof the form\'s address', function () {
+  const draft = rules.draftFromChat(pizzaRun([], { form_goes_to: 'https://httpbin.org/post' }), 99, { startsAt: 'Make me a macro' });
+  assert.strictEqual(draft.ok, true, draft.error);
+  assert.deepStrictEqual(draft.steps.map(function (step) { return step.action + ' ' + step.target.name; }), ['type Customer name:', 'click Medium', 'click Submit order']);
+  assert.deepStrictEqual(draft.steps[2], { action: 'click', target: { name: 'Submit order', role: 'button' }, commit: true, expect: { urlIncludes: 'httpbin.org/post' } },
+    'the host and path, since "/post" is already in "/forms/post"');
+  assert.strictEqual(draft.problems.length, 1);
+  assert.strictEqual(draft.problems[0].step, 3);
+  assert.match(draft.problems[0].text, /^Not done while the macro was made, since "Submit order" sends, saves, pays or deletes\. Its proof is the page going to the address the form sends to\./);
+  const saved = macroOfDraft(draft);
+  assert.strictEqual(saved.ok, true, saved.errors.join('; '));
+  assert.strictEqual(rules.stepNeedsYes(saved.macro.steps[2], 'Place it'), true, 'it asks even when the button is renamed');
+  assert.strictEqual(rules.expectMet(saved.macro.steps[2].expect, { act: { ok: true, effect: 'clicked', page: { url: 'https://httpbin.org/forms/post' } } }), false, 'a page that never moved fails it');
+  assert.strictEqual(rules.expectMet(saved.macro.steps[2].expect, { act: { ok: true, navigated: true, page: { url: 'https://httpbin.org/post' } } }), true);
+  const leftOut = rules.draftFromChat(pizzaRun([], { form_goes_to: 'https://httpbin.org/post' }), 99, { startsAt: 'Make me a macro', leaveOut: [3] });
+  assert.deepStrictEqual(leftOut.problems, [], 'leaving it out takes its problem too');
+});
+
+test('a held-back click with no form address is kept, and Save waits for its proof', function () {
+  const draft = rules.draftFromChat(pizzaRun(), 99, { startsAt: 'Make me a macro' });
+  assert.strictEqual(draft.ok, true, draft.error);
+  assert.deepStrictEqual(draft.steps[2], { action: 'click', target: { name: 'Submit order', role: 'button' }, commit: true });
+  assert.match(draft.problems[0].text, /It has no proof of what the page shows after it, and a step that sends needs one before the macro can be saved\./);
+  const saved = macroOfDraft(draft);
+  assert.strictEqual(saved.ok, false, 'a step that sends with no proof is clicked again on a slow page');
+  assert.ok(saved.errors.some(function (error) { return /Step 3 sends, saves, pays or deletes, so it needs proof/.test(error); }), saved.errors.join('; '));
+  const formToItself = rules.draftFromChat(pizzaRun([], { form_goes_to: 'https://httpbin.org/forms/post' }), 99, { startsAt: 'Make me a macro' });
+  assert.strictEqual(formToItself.steps[2].expect, undefined, 'a form that sends to its own page gives no proof');
+});
+
+test('the same click held back twice is one step', function () {
+  const again = [
+    { id: 10, role: 'assistant', content: '', tool_calls: [call('s2', 'page_act', { action: 'click', ref: 13, confirm: true })] },
+    toolMessage(11, 's2', { ok: false, macro_ask_first: true, error: 'Nothing was sent.' })
+  ];
+  const draft = rules.draftFromChat(pizzaRun(again), 99, { startsAt: 'Make me a macro' });
+  assert.strictEqual(draft.steps.filter(function (step) { return step.target.name === 'Submit order'; }).length, 1);
+  assert.strictEqual(draft.problems.length, 1);
+});
+
+test('after the user\'s yes, the click done for real takes the held-back one\'s place', function () {
+  const yes = [
+    { id: 10, role: 'assistant', content: 'The form is filled. Shall I submit the order for real?' },
+    { id: 11, role: 'user', content: 'yes' },
+    { id: 12, role: 'assistant', content: '', tool_calls: [call('r', 'page_act', { action: 'click', ref: 13 })] },
+    toolMessage(13, 'r', { ok: true, effect: 'clicked (synthetic); page reacted', navigated: true, page: { url: 'https://httpbin.org/post' } })
+  ];
+  const draft = rules.draftFromChat(pizzaRun(yes), 99, { startsAt: 'Make me a macro' });
+  assert.strictEqual(draft.ok, true, draft.error);
+  assert.deepStrictEqual(draft.steps[2].expect, { urlIncludes: 'httpbin.org/post' }, 'the real click\'s proof, not "/post", which "/forms/post" holds');
+  const submits = draft.steps.filter(function (step) { return step.target.name === 'Submit order'; });
+  assert.strictEqual(submits.length, 1, 'one Submit order, not two');
+  assert.strictEqual(draft.steps.indexOf(submits[0]), 2);
+  assert.strictEqual(submits[0].commit, true);
+  assert.ok(!draft.problems.some(function (problem) { return /Not done while the macro was made/.test(problem.text); }), JSON.stringify(draft.problems));
+});
+
+test('a held-back Enter keeps its field, and a navigation ends the wait for the real one', function () {
+  const items = [{ ref: 1, role: 'searchbox', name: 'Search' }, { ref: 2, role: 'link', name: 'Next page' }, { ref: 3, role: 'button', name: 'Submit order' }];
+  const messages = [
+    { id: 1, role: 'user', content: 'make a macro that searches and submits' },
+    { id: 2, role: 'assistant', content: '', tool_calls: [call('o', 'page_observe', {})] },
+    toolMessage(3, 'o', { ok: true, page: { url: 'https://shop.test/' }, items: items }),
+    { id: 4, role: 'assistant', content: '', tool_calls: [call('e', 'page_act', { action: 'press', ref: 1, keys: 'Enter' })] },
+    toolMessage(5, 'e', { ok: false, macro_ask_first: true, error: 'Nothing was sent.' }),
+    { id: 6, role: 'assistant', content: '', tool_calls: [call('s', 'page_act', { action: 'click', ref: 3 })] },
+    toolMessage(7, 's', { ok: false, macro_ask_first: true, error: 'Nothing was sent.' }),
+    { id: 8, role: 'assistant', content: '', tool_calls: [call('n', 'page_act', { action: 'click', ref: 2 })] },
+    toolMessage(9, 'n', { ok: true, effect: 'clicked (synthetic); page reacted', navigated: true, page: { url: 'https://shop.test/2' }, items: items }),
+    { id: 10, role: 'assistant', content: '', tool_calls: [call('s2', 'page_act', { action: 'click', ref: 3 })] },
+    toolMessage(11, 's2', { ok: true, effect: 'clicked (synthetic); page reacted', messages: [{ text: 'Order placed' }] }),
+    { id: 12, role: 'assistant', content: 'Done.' }
+  ];
+  const built = rules.stepsFromRun(messages, 12);
+  assert.deepStrictEqual(built.steps[0], { action: 'press', target: { name: 'Search', role: 'searchbox' }, keys: 'Enter', commit: true });
+  assert.match(built.problems[0].text, /since pressing Enter in "Search" sends/);
+  assert.deepStrictEqual(built.steps.map(function (step) { return step.action + ' ' + step.target.name; }),
+    ['press Search', 'click Submit order', 'click Next page', 'click Submit order'], 'a Submit order on another page is another step');
 });

@@ -6079,6 +6079,10 @@
   }
 
   async function performRefClickForToolExec(elForClick, descriptorForClick, argsForClick, contextForClick) {
+    if (argsForClick.button !== 'right') {
+      var askFirstForClick = macroAskFirstRefusalForToolExec(argsForClick, elForClick, true, '');
+      if (askFirstForClick) return askFirstForClick;
+    }
     var destructiveForClick = describesDestructiveTargetForToolExec(describeElementForPageActForToolExec(elForClick), elForClick, true);
     if (destructiveForClick && argsForClick.confirm !== true) {
       return { ok: false, error: 'Refusing to click "' + destructiveForClick + '": it reads as a destructive action, and nothing was dispatched. If the user asked to do exactly this, re-issue with confirm: true.' };
@@ -6642,6 +6646,10 @@
     // reads as a delete needs confirm as a click does. Without it a model told a delete showed no
     // change yet could send it again by pressing Enter. With no ref the key goes to whatever holds
     // focus, which after a trusted click is the button that was clicked, so that is checked instead.
+    if (isActivationKeyChordForToolExec(argsForPress.keys)) {
+      var askFirstForPress = macroAskFirstRefusalForToolExec(argsForPress, elForPress || resolveActiveElementForToolExec(), !!elForPress, argsForPress.keys);
+      if (askFirstForPress) return askFirstForPress;
+    }
     if (argsForPress.confirm !== true && isActivationKeyChordForToolExec(argsForPress.keys)) {
       var pressTargetForPress = elForPress || resolveActiveElementForToolExec();
       var destructiveForPress = '';
@@ -7421,6 +7429,14 @@
     if (effectForAct && effectForAct.consent_required && actionForAct !== 'fill') {
       if (messageWatchForAct) messageWatchForAct.stop();
       return returnActForToolExec({ ok: false, consent_required: true, error: effectForAct.error || 'This action needs advanced automation; a permission prompt was opened. Approve it, then retry.' });
+    }
+    // Nothing was dispatched, and macro_ask_first must reach the saved result: the loop reads it
+    // there to know the user's next message answers the question.
+    if (effectForAct && effectForAct.macro_ask_first === true) {
+      if (messageWatchForAct) messageWatchForAct.stop();
+      var askFirstResultForAct = { ok: false, macro_ask_first: true, error: effectForAct.error };
+      if (effectForAct.form_goes_to) askFirstResultForAct.form_goes_to = effectForAct.form_goes_to;
+      return returnActForToolExec(askFirstResultForAct);
     }
 
     // Extra settle for a commit-like click that had a dialog open: the action's own quiet window
@@ -16253,6 +16269,102 @@ self.onmessage = function (e) {
       return hintForGuard + ' icon';
     }
     return '';
+  }
+
+  // The words that make a macro step ask first (isCommitName in agent/macroRules.js), for a frame
+  // copy of this file, which loads without the macro rules. tests/macroRules.test.js checks the
+  // two lists hold the same words.
+  var MACRO_COMMIT_FALLBACK_RE_FOR_TOOL_EXEC = /\b(delete|remove|deactivate|disable|revoke|terminate|unsubscribe|discard|erase|destroy|purge|wipe|permanently|send|submit|save|pay|purchase|buy|order|checkout|post|publish|confirm|transfer|book|reserve|approve|subscribe|donate)\b/i;
+
+  // The name of a button that reads as sending, saving, paying or deleting, or ''. Reads the
+  // observe name and hint, as the destructive check does, with the macro rules' words. A field is
+  // never one, since clicking "Order notes" only focuses it, and nor is a link to another address,
+  // since "Order history" only opens a page.
+  function macroCommitNameOfControlForToolExec(controlForCommit) {
+    if (!controlForCommit || !controlForCommit.tagName) return '';
+    if (/^(SELECT|TEXTAREA)$/.test(controlForCommit.tagName)) return '';
+    if (controlForCommit.tagName === 'INPUT' && !/^(submit|button|image)$/i.test(controlForCommit.type || '')) return '';
+    var roleForCommit = String(controlForCommit.getAttribute('role') || '').toLowerCase();
+    if (controlForCommit.isContentEditable || /^(textbox|searchbox|combobox|checkbox|radio|switch|option|menuitemcheckbox|menuitemradio|tab|slider|spinbutton)$/.test(roleForCommit)) return '';
+    if (controlForCommit.tagName === 'A' && controlForCommit.getAttribute('role') !== 'button') {
+      var hrefForCommit = String(controlForCommit.getAttribute('href') || '').trim();
+      if (hrefForCommit && hrefForCommit.charAt(0) !== '#' && !/^javascript:/i.test(hrefForCommit)) return '';
+    }
+    var itemForCommit = null;
+    try { itemForCommit = buildObserveItemForToolExec(controlForCommit, 'clickables', 0, true); } catch (eItemForCommit) { return ''; }
+    var nameForCommit = String(itemForCommit.name || '').replace(/\s+/g, ' ').trim();
+    var hintForCommit = String(itemForCommit.hint || '');
+    var rulesForCommit = macroRulesForToolExec();
+    var isCommitForCommit = rulesForCommit && typeof rulesForCommit.isCommitName === 'function'
+      ? rulesForCommit.isCommitName(nameForCommit, hintForCommit)
+      : ((nameForCommit && nameForCommit.length <= 40 && MACRO_COMMIT_FALLBACK_RE_FOR_TOOL_EXEC.test(nameForCommit))
+        || (!nameForCommit && MACRO_COMMIT_FALLBACK_RE_FOR_TOOL_EXEC.test(hintForCommit)));
+    if (!isCommitForCommit) return '';
+    return nameForCommit || (hintForCommit + ' icon');
+  }
+
+  // Where submitting a form would take the page, as an absolute address: the button's formaction or
+  // the form's action. '' when the control submits no form, the form names no address (it sends to
+  // the page it is on), opens another window, or runs script. The macro converter makes it the proof
+  // of a held-back submit, since nothing was sent to show one.
+  function macroFormGoesToForToolExec(submitForGoes, formForGoes) {
+    try {
+      var formForTarget = formForGoes || (submitForGoes && submitForGoes.form) || null;
+      if (!formForTarget || typeof formForTarget.getAttribute !== 'function') return '';
+      if (submitForGoes && submitForGoes.tagName === 'BUTTON' && String(submitForGoes.type || '').toLowerCase() !== 'submit') return '';
+      if (submitForGoes && submitForGoes.tagName === 'INPUT' && !/^(submit|image)$/i.test(submitForGoes.type || '')) return '';
+      var ownForGoes = !!(submitForGoes && submitForGoes.hasAttribute && submitForGoes.hasAttribute('formaction'));
+      var attrForGoes = String((ownForGoes ? submitForGoes.getAttribute('formaction') : formForTarget.getAttribute('action')) || '').trim();
+      if (!attrForGoes || attrForGoes.charAt(0) === '#' || /^javascript:/i.test(attrForGoes)) return '';
+      var windowForGoes = String((submitForGoes && submitForGoes.getAttribute && submitForGoes.getAttribute('formtarget')) || formForTarget.getAttribute('target') || '').trim().toLowerCase();
+      if (windowForGoes && windowForGoes !== '_self') return '';
+      var methodForGoes = String((submitForGoes && submitForGoes.getAttribute && submitForGoes.getAttribute('formmethod')) || formForTarget.getAttribute('method') || '').trim().toLowerCase();
+      if (methodForGoes === 'dialog') return '';
+      return String(new URL(attrForGoes, document.baseURI).href);
+    } catch (eGoesForAsk) {
+      return '';
+    }
+  }
+
+  // A turn whose request names a macro must not send, save, pay or delete for real on the agent's
+  // own say, since the user may want only the macro. The loop marks its page_act calls with
+  // _macroAskFirst (never the model), and a click, or an Enter or Space press, on a control that
+  // reads as a commit is refused whatever confirm says. So is Enter in a text field of a form whose
+  // submit button reads as one, since that submits the form. The macro converter keeps the refused
+  // click as a step that asks first, so the draft still ends where the user asked. The user's answer
+  // starts a turn the loop does not mark. Returns the refusal, or null.
+  function macroAskFirstRefusalForToolExec(argsForAsk, elForAsk, isControlForAsk, keysForAsk) {
+    if (!argsForAsk || argsForAsk._macroAskFirst !== true || !elForAsk || elForAsk.nodeType !== 1) return null;
+    var controlForAsk = elForAsk;
+    if (!isControlForAsk) {
+      try { controlForAsk = elForAsk.closest ? elForAsk.closest(HEADING_CONTROL_SELECTOR_FOR_OBSERVE) : null; } catch (eClosestForAsk) { controlForAsk = null; }
+    }
+    var nameForAsk = controlForAsk ? macroCommitNameOfControlForToolExec(controlForAsk) : '';
+    var submitForAsk = nameForAsk ? controlForAsk : null;
+    var formForAsk = null;
+    var baseKeyForAsk = String(keysForAsk || '').split('+').pop().trim().toLowerCase();
+    if (!nameForAsk && baseKeyForAsk === 'enter' && elForAsk.tagName === 'INPUT' && !/^(submit|button|image|reset|checkbox|radio)$/i.test(elForAsk.type || '')) {
+      formForAsk = elForAsk.form || (elForAsk.closest ? elForAsk.closest('form') : null);
+      var submitsForAsk = [];
+      try { submitsForAsk = formForAsk ? Array.prototype.slice.call(formForAsk.querySelectorAll('button:not([type]), button[type="submit"], input[type="submit"], input[type="image"]')) : []; } catch (eSubmitsForAsk) { submitsForAsk = []; }
+      for (var sIdxForAsk = 0; sIdxForAsk < submitsForAsk.length && !nameForAsk; sIdxForAsk++) {
+        nameForAsk = macroCommitNameOfControlForToolExec(submitsForAsk[sIdxForAsk]);
+        if (nameForAsk) submitForAsk = submitsForAsk[sIdxForAsk];
+      }
+    }
+    if (!nameForAsk) return null;
+    var goesToForAsk = macroFormGoesToForToolExec(submitForAsk, formForAsk);
+    var refusalForAsk = {
+      ok: false,
+      macro_ask_first: true,
+      error: 'Nothing was sent. "' + nameForAsk + '" sends, saves, pays or deletes, and the user asked for a macro, so they may not want it done for real. The macro keeps this step all the same, and asks the user before it on every run. ' +
+        (goesToForAsk
+          ? 'Its proof that it worked is the page going to the address the form sends to. '
+          : 'It has no proof yet of what the page shows after it, and the macro cannot be saved without one, so tell the user that doing it once for real gives it one; otherwise they add the proof on the review screen. ') +
+        'If this was the last step of the task, call draft_macro now, then ask the user whether to do it for real this time, and end your turn. If more steps follow it, ask first and end your turn. The answer starts a new turn where you can do it.'
+    };
+    if (goesToForAsk) refusalForAsk.form_goes_to = goesToForAsk;
+    return refusalForAsk;
   }
 
   // Returns the matched destructive label when the target descriptor's own label/text

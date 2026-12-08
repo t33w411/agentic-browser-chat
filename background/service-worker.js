@@ -1241,6 +1241,8 @@ function updateStreamSnapshotForServiceWorker(eventForSnapshot, chatIdForSnapsho
     // tool_calls comes once per iteration on the originator; we replace
     // entirely so the snapshot mirrors the current iteration's chip row.
     snapshotForUpdate.toolCalls = payloadForSnapshot.toolCalls;
+    // The names behind the calls' refs, so a page that catches up mid-run labels the steps too.
+    snapshotForUpdate.refNames = payloadForSnapshot.refNames && typeof payloadForSnapshot.refNames === "object" ? payloadForSnapshot.refNames : {};
     snapshotForUpdate.toolStatuses = {};
     return;
   }
@@ -5921,7 +5923,8 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
     acquireOffscreenKeepAliveForServiceWorker();
     const valuesForMacroStart = messageForServiceWorker.values && typeof messageForServiceWorker.values === "object" ? messageForServiceWorker.values : {};
     const failStartForMacro = function (reasonForFail) {
-      const updateForFail = { runId: runIdForMacroStart, macroId: macroIdForStart, state: "failed", final: true, reason: reasonForFail, steps: [] };
+      const nowForFail = new Date().toISOString();
+      const updateForFail = { runId: runIdForMacroStart, macroId: macroIdForStart, state: "failed", final: true, reason: reasonForFail, steps: [], startedAt: nowForFail, finishedAt: nowForFail };
       macroRunSnapshotsForServiceWorker.set(tabIdForMacroStart, updateForFail);
       sendMacroUpdateToTabForServiceWorker(tabIdForMacroStart, updateForFail);
       endMacroRunForServiceWorker(tabIdForMacroStart, runIdForMacroStart);
@@ -5958,8 +5961,29 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
   if (messageForServiceWorker.action === "macroRunStop") {
     const tabIdForMacroStop = senderForServiceWorker && senderForServiceWorker.tab ? senderForServiceWorker.tab.id : null;
     if (typeof tabIdForMacroStop !== "number") return false;
-    sendResponseForServiceWorker({ ok: stopMacroRunOnTabForServiceWorker(tabIdForMacroStop) });
-    return false;
+    if (stopMacroRunOnTabForServiceWorker(tabIdForMacroStop)) {
+      sendResponseForServiceWorker({ ok: true });
+      return false;
+    }
+    // No run in the map: the worker restarted and lost it, or the card is from before its run
+    // ended. The runner stops the card's run only if it is going in this tab, and says whether it
+    // was. Without this, Stop did nothing for a run that outlived the map.
+    const runIdForLostStop = String(messageForServiceWorker.runId || "");
+    if (!runIdForLostStop) {
+      sendResponseForServiceWorker({ ok: false });
+      return false;
+    }
+    try {
+      chrome.runtime.sendMessage({ action: "macroRunCancel", runId: runIdForLostStop, tabId: tabIdForMacroStop }, function (replyForLostStop) {
+        const stoppedForLostStop = !chrome.runtime.lastError && Boolean(replyForLostStop && replyForLostStop.stopped === true);
+        if (stoppedForLostStop) forwardPageToolCancelForServiceWorker(null, runIdForLostStop, [tabIdForMacroStop]);
+        sendResponseForServiceWorker({ ok: stoppedForLostStop });
+      });
+    } catch (eLostStop) {
+      sendResponseForServiceWorker({ ok: false });
+      return false;
+    }
+    return true;
   }
 
   // The user's answer to "this step sends, saves, pays or deletes", from the run's own tab only.
@@ -5981,6 +6005,18 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
   if (messageForServiceWorker.action === "macroRunSnapshot") {
     const tabIdForMacroSnapshot = senderForServiceWorker && senderForServiceWorker.tab ? senderForServiceWorker.tab.id : null;
     sendResponseForServiceWorker({ ok: true, update: typeof tabIdForMacroSnapshot === "number" ? (macroRunSnapshotsForServiceWorker.get(tabIdForMacroSnapshot) || null) : null });
+    return false;
+  }
+
+  // The panel closed a finished run's card. Without the snapshot, the next page this tab loads does
+  // not show the card again; a run still going keeps its snapshot, since a new page needs it.
+  if (messageForServiceWorker.action === "macroRunDismiss") {
+    const tabIdForMacroDismiss = senderForServiceWorker && senderForServiceWorker.tab ? senderForServiceWorker.tab.id : null;
+    const snapshotForDismiss = typeof tabIdForMacroDismiss === "number" ? macroRunSnapshotsForServiceWorker.get(tabIdForMacroDismiss) : null;
+    if (snapshotForDismiss && snapshotForDismiss.final === true && String(snapshotForDismiss.runId || "") === String(messageForServiceWorker.runId || "")) {
+      macroRunSnapshotsForServiceWorker.delete(tabIdForMacroDismiss);
+    }
+    sendResponseForServiceWorker({ ok: true });
     return false;
   }
 
@@ -6181,6 +6217,10 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
               event: messageForServiceWorker.event,
               chatId: messageForServiceWorker.chatId,
               originatorTabId: originatorTabIdForOsb,
+              // The tab the run was started from. A panel remembers that it sent a request only
+              // until its page loads again, as it does when the agent submits a form, so the
+              // review screen for a drafted macro reads this instead.
+              fromThisTab: typeof originatorTabIdForOsb === "number" && tabForOsb.id === originatorTabIdForOsb,
               payload: messageForServiceWorker.payload || null
             }, { frameId: 0 },
             function () { void chrome.runtime.lastError; }

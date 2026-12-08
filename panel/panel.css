@@ -3734,6 +3734,25 @@ a.log-sources-title:hover { text-decoration: underline; }
 .macro-run-stop { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .macro-run-stop svg { display: block; }
 .macro-run-close { flex-shrink: 0; width: 24px; height: 24px; }
+/* A finished run: what passed, when, how long, and its steps folded behind "Show steps". */
+.macro-run-summary {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px;
+  font-size: 12.5px; line-height: 1.45; color: var(--abchat-text-secondary);
+}
+.macro-run-summary-text { color: var(--abchat-text-primary); }
+.macro-run-when, .macro-run-took { white-space: nowrap; color: var(--abchat-text-muted); }
+.macro-run-steps-toggle {
+  margin-left: auto; padding: 0; border: 0; background: none; cursor: pointer;
+  color: var(--abchat-accent); font-family: var(--abchat-font); font-size: 12.5px; white-space: nowrap;
+}
+.macro-run-steps-toggle:hover { text-decoration: underline; }
+.macro-run-card.steps-folded .macro-run-steps { display: none; }
+/* Off the Macros tab, a finished run leaves nothing, or for a failure one line with Details. */
+.macro-run-details { display: none; flex-shrink: 0; }
+.macro-run-card.is-away.is-final:not(.is-failed) { display: none; }
+.macro-run-card.is-away { gap: 0; padding: 6px 8px 6px 10px; }
+.macro-run-card.is-away > :not(.macro-run-head) { display: none; }
+.macro-run-card.is-away .macro-run-details { display: inline-flex; }
 .macro-run-steps {
   display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none;
   max-height: 168px; overflow-y: auto; scrollbar-width: thin;

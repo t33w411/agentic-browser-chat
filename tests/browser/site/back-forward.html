@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Order form</title>
+<!-- The backForward suite's first page: a form whose submit loads back-forward-done.html, so Back
+     and Forward move between two pages Chrome keeps in its back/forward cache. -->
+<style>
+  body { font: 15px system-ui, sans-serif; margin: 0; color: #111827; background: #f8fafc; }
+  main { max-width: 520px; padding: 24px; }
+  form { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+  input { padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font: inherit; min-width: 0; width: 100%; box-sizing: border-box; }
+  button { padding: 8px 14px; border-radius: 8px; border: 1px solid #1f2937; background: #111827; color: #fff; font: inherit; cursor: pointer; }
+</style>
+</head>
+<body>
+  <main>
+    <h1>Order form</h1>
+    <form id="order-form" action="back-forward-done.html" method="get">
+      <label for="customer">Customer name</label>
+      <input id="customer" name="customer" type="text" autocomplete="off">
+      <button type="submit">Place order</button>
+      <p id="sending" role="status"></p>
+    </form>
+  </main>
+<script>
+  // Shows a line as the form submits, as order forms do, so the agent's click shows a change at once.
+  document.getElementById('order-form').addEventListener('submit', function () {
+    document.getElementById('sending').textContent = 'Placing your order...';
+  });
+</script>
+</body>
+</html>

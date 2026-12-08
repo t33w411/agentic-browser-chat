@@ -226,7 +226,9 @@
       wrongSite: runForEmit.wrongSite || null,
       handoff: runForEmit.handoff || '',
       repair: runForEmit.repair || null,
-      startedAt: runForEmit.startedAt
+      startedAt: runForEmit.startedAt,
+      // When it ended, for the card's "Today 8:22 PM"; the same time the run record saves.
+      finishedAt: runForEmit.finishedAt || ''
     };
     try {
       chrome.runtime.sendMessage({ action: 'macroRunProgress', tabId: runForEmit.tabId, update: updateForEmit }, function () { void chrome.runtime.lastError; });
@@ -743,12 +745,13 @@
       }
       run.question = null;
       run.final = true;
+      run.finishedAt = new Date().toISOString();
       if (macro && repo && typeof repo.addMacroRun === 'function') {
         try {
           await repo.addMacroRun({
             macroId: run.macroId,
             startedAt: run.startedAt,
-            finishedAt: new Date().toISOString(),
+            finishedAt: run.finishedAt,
             status: run.state === 'done' ? 'ok' : (run.state === 'stopped' ? 'stopped' : 'failed'),
             failedStep: run.failedIndex,
             reason: run.reason || '',
@@ -775,10 +778,16 @@
     }
     if (msgForMacroRun.action === 'macroRunCancel') {
       var runForCancel = runsForMacroRun.get(String(msgForMacroRun.runId || ''));
+      // A stop the worker could not find in its map names the tab it came from, and only a run in
+      // that tab stops.
+      if (runForCancel && msgForMacroRun.tabId != null && Number(msgForMacroRun.tabId) !== runForCancel.tabId) runForCancel = null;
+      var stoppedForCancel = false;
       if (runForCancel && !runForCancel.controller.signal.aborted) {
         if (!runForCancel.stopReason) runForCancel.stopReason = 'Stopped.';
         runForCancel.controller.abort();
+        stoppedForCancel = true;
       }
+      try { sendResponseForMacroRun({ ok: true, stopped: stoppedForCancel }); } catch (errForCancelReply) { /* the worker is gone */ }
       return false;
     }
     if (msgForMacroRun.action === 'macroRunAnswerDeliver') {

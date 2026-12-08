@@ -874,6 +874,12 @@
         delete argsForExec._guideMe;
         if (contextForExec && contextForExec.guideMe === true) argsForExec._guideMe = true;
       }
+      // Likewise page_act learns that this turn makes a macro and must ask before a commit click.
+      if (nameForExec === 'page_act') {
+        argsForExec = Object.assign({}, argsForExec || {});
+        delete argsForExec._macroAskFirst;
+        if (contextForExec && contextForExec.macroAskFirst === true) argsForExec._macroAskFirst = true;
+      }
       var pageResultForExec = await delegatePageToolForAgentRun(nameForExec, argsForExec, contextForExec.chatId, {
         runId: contextForExec.runId,
         toolCallId: contextForExec.toolCallId,
@@ -1526,6 +1532,9 @@
     var researchToolChoiceRefusedForRun = false;
     // Guide me, read from the latest user message once the chat has loaded (see below).
     var guideMeRunForRun = false;
+    // A request that names a macro: page_act asks before a click that sends, saves, pays or
+    // deletes (askFirstForMacroRequest), read once the chat has loaded.
+    var macroAskFirstForRun = false;
 
     // The app's notes for one user message: the tab it was sent from, the Deep research instructions
     // when it was sent with research on, and the Guide me note when it was sent with the chat's Guide
@@ -1600,6 +1609,9 @@
         }
         guideMeRunForRun = latestUserForGuideMe.guideMe === true;
       }
+      var macroRulesForAskFirst = agentNsForRun.macroRules;
+      macroAskFirstForRun = !!(macroRulesForAskFirst && typeof macroRulesForAskFirst.askFirstForMacroRequest === 'function'
+        && macroRulesForAskFirst.askFirstForMacroRequest(messagesForRun));
 
       // A reply that asked Deep research questions makes the next message their answer, sent with or
       // without the composer's switch: saved here with research and researchAnswer, before the first
@@ -2067,7 +2079,16 @@
           break;
         }
 
-        emitForAgentRun('stream_tool_steps', chatId, { toolCalls: toolCallsForLoop });
+        // The names behind each call's refs travel beside the calls, never in their saved arguments,
+        // so every tab can label the step and the request is unchanged.
+        var refNamesForSteps = {};
+        try {
+          var siteNotesRulesForSteps = getAgentNsForAgentRun().siteNotesRules;
+          if (siteNotesRulesForSteps && typeof siteNotesRulesForSteps.refNamesOfCalls === 'function') {
+            refNamesForSteps = siteNotesRulesForSteps.refNamesOfCalls(toolCallsForLoop, messagesForRun);
+          }
+        } catch (errRefNamesForSteps) { refNamesForSteps = {}; }
+        emitForAgentRun('stream_tool_steps', chatId, { toolCalls: toolCallsForLoop, refNames: refNamesForSteps });
 
         // Acquire the run-scoped CDP lease before the trusted page tools (page_act, page_spreadsheet).
         // The lease is acquired on the CURRENT target tab (which a mid-run switch_tab/create_tab
@@ -2192,7 +2213,8 @@
               viewBudget: viewBudgetForRun,
               viewSources: viewSourcesForRun,
               // page_guide keeps the card up between steps when Guide me is on.
-              guideMe: guideMeRunForRun
+              guideMe: guideMeRunForRun,
+              macroAskFirst: macroAskFirstForRun
             });
           });
         });

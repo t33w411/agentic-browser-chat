@@ -889,7 +889,9 @@
   // it with that run's value (fillProof) before anything is measured, so the step waits for the
   // number typed this time. Cutting the value out instead is weaker: a status line the page
   // rewrites in place still holds "Phone number saved as" after the click, so the count never
-  // rises. Spaces, dashes, dots, brackets, underscores and plus signs in a value do not matter,
+  // rises. But a short word with no digit is cut out, never made {key}: "new" typed into a field is
+  // as likely to be the "new" in "A new item was added" by chance, and as {key} that proof would
+  // wait on every later run for a word the page never shows. Cut, the proof holds either way. Spaces, dashes, dots, brackets, underscores and plus signs in a value do not matter,
   // either when the converter finds it or when a run counts it, since a page often writes a number
   // its own way: typed "08035550142", shown "0803 555 0142". A value is never found inside a longer
   // word or number, and values under 2 characters are left, as in titles. Braces in a proof saved
@@ -950,20 +952,33 @@
       .slice().sort(function (a, b) { return squashValueForMacroRules(b.default).length - squashValueForMacroRules(a.default).length; });
   }
 
-  // Proof text with each value the page showed, in any form, turned into {key}.
+  // A value unlikely to be in a page's own words: one with a digit, or of at least 4 characters
+  // besides spaces and dashes. Anything shorter ("new", "red", "Ada") turns up by chance.
+  function valueIsDistinctiveForMacroRules(valueForDistinct) {
+    const squashed = squashValueForMacroRules(valueForDistinct);
+    return /\p{N}/u.test(squashed) || Array.from(squashed).length >= 4;
+  }
+
+  // Proof text with each distinctive value the page showed, in any form, turned into {key}.
   // inputs: [{ key, default }].
   function proofWithKeysForMacroRules(textForKeys, inputsForKeys) {
     let out = String(textForKeys == null ? '' : textForKeys);
-    proofInputsForMacroRules(inputsForKeys).forEach(function (input) { out = out.replace(looseValueReForMacroRules(input.default, 'giu'), '{' + input.key + '}'); });
+    proofInputsForMacroRules(inputsForKeys).forEach(function (input) {
+      if (valueIsDistinctiveForMacroRules(input.default)) out = out.replace(looseValueReForMacroRules(input.default, 'giu'), '{' + input.key + '}');
+    });
     return out;
   }
 
-  // Proof text with the values typed so far as {key}. inputs: [{ key, default }], the default being
-  // what was typed. Returns the text unchanged when it holds no value, and '' when what is left
-  // besides the values names nothing.
+  // Proof text with the values typed so far taken out: a distinctive one as {key}, a short one cut
+  // out, keeping the longest part of the text around it. inputs: [{ key, default }], the default
+  // being what was typed. Returns the text unchanged when it holds no value, and '' when what is
+  // left besides the values names nothing.
   function proofFromTextForMacroRules(textForProof, inputsForProof) {
     const text = String(textForProof == null ? '' : textForProof);
-    const out = proofWithKeysForMacroRules(text, inputsForProof);
+    let out = proofWithKeysForMacroRules(text, inputsForProof);
+    const short = proofInputsForMacroRules(inputsForProof).filter(function (input) { return !valueIsDistinctiveForMacroRules(input.default); })
+      .map(function (input) { return looseValueReForMacroRules(input.default); });
+    if (short.some(function (pattern) { return pattern.test(out); })) out = longestPieceForMacroRules(out, short);
     if (out === text) return text;
     return proofHasWordsForMacroRules(out) ? out.replace(/\s+/g, ' ').trim() : '';
   }
@@ -1123,6 +1138,23 @@
     });
   }
 
+  // A proof that the page went to landedUrl: its path, or its host and path when the address it
+  // left already held the path. urlIncludes passes on any address holding the text, so "/post",
+  // landed on from "/forms/post", passed with the page never moving. null when even the host and
+  // path were in the old address. keptPath: the landed path with any typed value taken out.
+  function addressProofForMacroRules(landedUrlForProof, keptPathForProof, beforeUrlForProof) {
+    if (!keptPathForProof || keptPathForProof === '/') return null;
+    const cap = LIMITS_FOR_MACRO_RULES.expectChars;
+    const beforeText = String(beforeUrlForProof || '').toLowerCase();
+    const pathProof = clipProofForMacroRules(keptPathForProof, cap);
+    if (pathProof && beforeText.indexOf(pathProof.toLowerCase()) === -1) return { urlIncludes: pathProof };
+    let host = '';
+    try { host = new URL(String(landedUrlForProof || '')).host; } catch (err) { host = ''; }
+    const hostProof = host ? clipProofForMacroRules(host + keptPathForProof, cap) : '';
+    if (hostProof && beforeText.indexOf(hostProof.toLowerCase()) === -1) return { urlIncludes: hostProof };
+    return null;
+  }
+
   // The proof a finished page_act shows, as an expect, or null when it shows nothing specific.
   // inputs: the values typed so far, [{ key, default }], taken out of the proof
   // (proofFromText), so it holds on a run given other values.
@@ -1130,14 +1162,12 @@
     const act = actForExpect || {};
     const inputs = Array.isArray(inputsForExpect) ? inputsForExpect : [];
     if (act.navigated === true) {
-      const landedPath = pathOfForMacroRules(urlOfActForMacroRules(act));
+      const landedUrl = urlOfActForMacroRules(act);
+      const landedPath = pathOfForMacroRules(landedUrl);
       const beforePath = pathOfForMacroRules(beforeUrlForExpect);
       if (landedPath && landedPath !== '/' && landedPath !== beforePath) {
-        const keptPath = proofPathForMacroRules(landedPath, inputs);
         // With the value gone, a part of the address the page was already on proves nothing.
-        if (keptPath && (keptPath === landedPath || beforePath.indexOf(keptPath) === -1)) {
-          return { urlIncludes: clipProofForMacroRules(keptPath, LIMITS_FOR_MACRO_RULES.expectChars) };
-        }
+        return addressProofForMacroRules(landedUrl, proofPathForMacroRules(landedPath, inputs), beforeUrlForExpect);
       }
       return null;
     }
@@ -1327,6 +1357,39 @@
       && !messageForCheck.displayOnly && !messageForCheck.systemNotice;
   }
 
+  function userTextForMacroRules(messageForText) {
+    const content = messageForText && (messageForText.md || messageForText.content);
+    if (Array.isArray(content)) {
+      return content.map(function (part) { return part && typeof part.text === 'string' ? part.text : ''; }).join(' ');
+    }
+    return String(content == null ? '' : content);
+  }
+
+  // Whether the run answering the latest user message must ask before a click that sends, saves,
+  // pays or deletes. It must when the request names a macro: the user may want only the macro, not
+  // the order or the post, and a model told so in draft_macro's result still submitted. The loop
+  // marks the run's page_act calls, and the tab refuses such a click whatever confirm says. Not
+  // for a hand-off ("Let the agent finish", which carries macroRepair), whose macro asked before
+  // its own commits, and not for the user's answer: a turn the tab stopped holds a page_act result
+  // with macro_ask_first, and the message after it is the answer, even one that names the macro.
+  function askFirstForMacroRequestForMacroRules(messagesForAsk) {
+    const messages = Array.isArray(messagesForAsk) ? messagesForAsk : [];
+    let latest = -1;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (isRealUserMessageForMacroRules(messages[i])) { latest = i; break; }
+    }
+    if (latest === -1) return false;
+    const request = messages[latest];
+    if (request.macroRepair) return false;
+    if (!/\bmacros?\b/i.test(userTextForMacroRules(request))) return false;
+    for (let i = latest - 1; i >= 0; i--) {
+      const message = messages[i];
+      if (isRealUserMessageForMacroRules(message)) break;
+      if (message && message.role === 'tool' && /"macro_ask_first"\s*:\s*true/.test(String(message.content || ''))) return false;
+    }
+    return true;
+  }
+
   // The instruction an ai step gets when the converter makes one: the user's request, which named
   // what the note should be ("save a summary of the transcript as a note").
   function aiPromptFromRequestForMacroRules(requestForPrompt) {
@@ -1460,10 +1523,38 @@
       const key = 'text' + typedCount;
       out.inputs.push({
         key: key,
-        label: clipForMacroRules((controlForTyped && controlForTyped.name) || ('Text ' + typedCount), LIMITS_FOR_MACRO_RULES.inputLabelChars),
+        // A form's label often ends in a colon ("Customer name:"), which reads badly as a question.
+        label: clipForMacroRules(String((controlForTyped && controlForTyped.name) || '').replace(/\s*[:：]\s*$/, '') || ('Text ' + typedCount), LIMITS_FOR_MACRO_RULES.inputLabelChars),
         default: String(textForTyped == null ? '' : textForTyped).slice(0, LIMITS_FOR_MACRO_RULES.valueChars)
       });
       return { input: key };
+    };
+    // Clicks and keys the tab held back because the request named a macro (macro_ask_first). Each
+    // is kept as a step until the same action is done for real on the same control, after the
+    // user's yes, which takes its place. Forgotten after a navigation, like the controls.
+    let heldBackSteps = [];
+    const sameActionForHeldBack = function (heldStep, doneStep) {
+      if (heldStep.action !== doneStep.action || String(heldStep.keys || '') !== String(doneStep.keys || '')) return false;
+      const held = heldStep.target || {};
+      const done = doneStep.target || {};
+      return String(held.name || '') === String(done.name || '') && String(held.hint || '') === String(done.hint || '')
+        && String(held.role || '') === String(done.role || '');
+    };
+    const dropHeldBackLike = function (doneStep) {
+      for (let h = heldBackSteps.length - 1; h >= 0; h--) {
+        if (!sameActionForHeldBack(heldBackSteps[h], doneStep)) continue;
+        const index = out.steps.indexOf(heldBackSteps[h]);
+        heldBackSteps.splice(h, 1);
+        if (index === -1) return;
+        const number = index + 1;
+        out.steps.splice(index, 1);
+        // As leave_out does: the step's own problem goes, and later problems move up one.
+        out.problems = out.problems.filter(function (problem) { return !(problem.own && problem.step === number); }).map(function (problem) {
+          return problem.step > number ? Object.assign({}, problem, { step: problem.step - 1 }) : problem;
+        });
+        if (lastRead && lastRead.at > index) lastRead.at--;
+        return;
+      }
     };
     for (let m = userIndex + 1; m <= endIndex; m++) {
       const message = messages[m];
@@ -1559,10 +1650,13 @@
         }
         if (toolName === 'page_act') {
           const action = String(args.action || '').toLowerCase();
-          const dead = result.ok === false || result.cancelled === true || result.consent_required === true
+          // Held back, nothing was sent, but it is the step the user asked the macro to take, often
+          // its last ("...and submits the order"). Dropped as a failure, the macro stopped short of it.
+          const heldBack = result.macro_ask_first === true && (action === 'click' || action === 'press');
+          const dead = !heldBack && (result.ok === false || result.cancelled === true || result.consent_required === true
             || result.stale_ref === true || result.skipped === true
             || (NO_CHANGE_RE_FOR_MACRO_RULES.test(String(result.effect || '')) && result.navigated !== true
-              && !(Array.isArray(result.opened_tabs) && result.opened_tabs.length));
+              && !(Array.isArray(result.opened_tabs) && result.opened_tabs.length)));
           if (!dead && action !== 'scroll') {
             if (!out.startUrl && beforeUrl) out.startUrl = beforeUrl;
             if (action === 'drag') {
@@ -1590,15 +1684,39 @@
                 if (action === 'type') step.value = addTyped(found.control, args.text);
                 if (action === 'select') step.value = String(args.option || '');
                 if (action === 'press') step.keys = String(args.keys || '');
-                const expect = expectFromActForMacroRules(result, beforeUrl, out.inputs);
-                if (expect) step.expect = expect;
                 const control = found.control || {};
-                if (action === 'click' && control.name && EXPANDER_NAME_RE_FOR_MACRO_RULES.test(control.name.trim())) step.optional = true;
-                if (stepNeedsYesForMacroRules(step, control.name, control.hint)) {
+                if (heldBack && heldBackSteps.some(function (held) { return sameActionForHeldBack(held, step); })) {
+                  // The agent tried the same click again and was held back again: one step.
+                } else if (heldBack) {
+                  // It asks before it on every run, whatever its control reads as later. The page never
+                  // showed what it does, so its only proof is the address a form says it sends to
+                  // (form_goes_to, from the tab). Without one, Save refuses it until the user adds
+                  // one: a step that sends with no proof is clicked again on a slow page.
                   step.commit = true;
-                  if (!expect) addProblem('This step sends, saves, pays or deletes. Add the proof that it worked before saving.', true);
+                  const formProof = typeof result.form_goes_to === 'string' && result.form_goes_to
+                    ? expectFromActForMacroRules({ navigated: true, url: result.form_goes_to }, beforeUrl, out.inputs)
+                    : null;
+                  if (formProof) step.expect = formProof;
+                  const controlName = control.name || control.hint || '';
+                  const subject = action === 'press'
+                    ? 'pressing ' + clipForMacroRules(step.keys, 20) + (controlName ? ' in ' + quoteForMacroRules(controlName, 40) : '')
+                    : (controlName ? quoteForMacroRules(controlName, 40) : 'this click');
+                  addProblem('Not done while the macro was made, since ' + subject + ' sends, saves, pays or deletes. ' + (formProof
+                    ? 'Its proof is the page going to the address the form sends to. Nobody has seen this step work yet, so watch the first run.'
+                    : 'It has no proof of what the page shows after it, and a step that sends needs one before the macro can be saved. Add one here, or ask the agent to do it once for real.'), true);
+                  out.steps.push(step);
+                  heldBackSteps.push(step);
+                } else {
+                  dropHeldBackLike(step);
+                  const expect = expectFromActForMacroRules(result, beforeUrl, out.inputs);
+                  if (expect) step.expect = expect;
+                  if (action === 'click' && control.name && EXPANDER_NAME_RE_FOR_MACRO_RULES.test(control.name.trim())) step.optional = true;
+                  if (stepNeedsYesForMacroRules(step, control.name, control.hint)) {
+                    step.commit = true;
+                    if (!expect) addProblem('This step sends, saves, pays or deletes. Add the proof that it worked before saving.', true);
+                  }
+                  if (action !== 'select' || step.value) out.steps.push(step);
                 }
-                if (action !== 'select' || step.value) out.steps.push(step);
               }
             }
             if (Array.isArray(result.opened_tabs) && result.opened_tabs.length) {
@@ -1607,7 +1725,7 @@
             }
           }
         }
-        if (result.navigated === true) controls = {};
+        if (result.navigated === true) { controls = {}; heldBackSteps = []; }
         const found = controlsOfResultForMacroRules(result);
         Object.keys(found).forEach(function (ref) { controls[ref] = found[ref]; });
         const urlNow = urlOfActForMacroRules(result);
@@ -2131,6 +2249,7 @@
     fillProof: fillProofForMacroRules,
     proofKeysToNames: proofKeysToNamesForMacroRules,
     proofNamesToKeys: proofNamesToKeysForMacroRules,
+    askFirstForMacroRequest: askFirstForMacroRequestForMacroRules,
     draftFromChat: draftFromChatForMacroRules,
     draftCall: draftCallForMacroRules,
     draftReport: draftReportForMacroRules

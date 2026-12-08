@@ -354,3 +354,56 @@ test('a store that does not answer costs the note, never the tool call', async f
   assert.strictEqual(saved.ok, true);
   assert.strictEqual(saved.site_notes, undefined);
 });
+
+// ---- Names behind a round's refs, for the step labels every tab shows ----
+// A page loaded mid-run, or another tab on the chat, labelled a click "Clicking" with no name,
+// since only the tab that started the run could look a ref up, and only on its own page. Checked
+// against the code before this change: refNamesOfCalls did not exist, so each test below fails.
+
+const callForNamesTest = (id, name, args) => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+const resultForNamesTest = (id, body) => ({ role: 'tool', tool_call_id: id, content: JSON.stringify(body) });
+
+test('a ref is named from the newest result that lists it, for every call that points at it', function () {
+  const messages = [
+    resultForNamesTest('o1', { ok: true, items: [{ ref: 4, role: 'button', name: 'Save draft' }] }),
+    { role: 'assistant', content: '', tool_calls: [callForNamesTest('o2', 'page_observe', {})] },
+    resultForNamesTest('o2', { ok: true, items: [{ ref: 4, role: 'button', name: 'Place order' }, { ref: 5, role: 'link', name: 'Help' }] })
+  ];
+  const names = rules.refNamesOfCalls([
+    callForNamesTest('c1', 'page_act', { action: 'click', ref: 4 }),
+    callForNamesTest('c2', 'page_guide', { ref: 4, text: 'This sends it' })
+  ], messages);
+  assert.deepStrictEqual(names, { c1: { 4: 'Place order' }, c2: { 4: 'Place order' } });
+});
+
+test('a drag names both ends, and a navigated result\'s landed page counts', function () {
+  const messages = [
+    resultForNamesTest('a1', { ok: true, navigated: true, landed_page: { page: { url: 'https://x.test/board' }, items: [{ ref: 7, role: 'listitem', name: 'Card A' }, { ref: 9, role: 'list', name: 'Done' }] } })
+  ];
+  const names = rules.refNamesOfCalls([callForNamesTest('d1', 'page_act', { action: 'drag', ref: 7, to_ref: 9 })], messages);
+  assert.deepStrictEqual(names, { d1: { 7: 'Card A', 9: 'Done' } });
+});
+
+test('calls with no ref, bad arguments or a ref no result names are left out, and a bad result is skipped', function () {
+  const messages = [
+    { role: 'user', content: '{"ref":3,"name":"Not a result"}' },
+    resultForNamesTest('o1', { ok: true, items: [{ ref: 12, role: 'button', name: 'Twelve' }, { ref: 3, role: 'button', name: '' }] }),
+    { role: 'tool', tool_call_id: 'x', content: '{"ref":3, not json' }
+  ];
+  const names = rules.refNamesOfCalls([
+    callForNamesTest('n1', 'page_read', { mode: 'content' }),
+    { id: 'n2', type: 'function', function: { name: 'page_act', arguments: '{bad json' } },
+    callForNamesTest('n3', 'page_act', { action: 'click', ref: 1 }),
+    callForNamesTest('n4', 'page_act', { action: 'click', ref: 3 }),
+    callForNamesTest('n5', 'page_act', { action: 'click', ref: 'abc' })
+  ], messages);
+  assert.deepStrictEqual(names, {});
+});
+
+test('the scan reads at most maxResults tool results, newest first', function () {
+  const messages = [resultForNamesTest('old', { ok: true, items: [{ ref: 2, role: 'button', name: 'Old name' }] })];
+  for (let i = 0; i < 5; i++) messages.push(resultForNamesTest('r' + i, { ok: true, text: 'nothing listed here' }));
+  const call = [callForNamesTest('c1', 'page_act', { action: 'click', ref: 2 })];
+  assert.deepStrictEqual(rules.refNamesOfCalls(call, messages, 5), {});
+  assert.deepStrictEqual(rules.refNamesOfCalls(call, messages, 6), { c1: { 2: 'Old name' } });
+});

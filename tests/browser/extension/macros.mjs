@@ -160,8 +160,26 @@ export async function run({ extPath, urls }) {
         steps: Array.from(c.querySelectorAll('.macro-run-step')).map((s) => (s.className.match(/is-(ok|failed|running|waiting|skipped|stopped)/) || [])[1] || ''),
         reason: q('.macro-run-reason') ? q('.macro-run-reason').textContent : '',
         actions: Array.from(c.querySelectorAll('.macro-run-actions [data-action]')).map((b) => b.dataset.action),
-        inputs: Array.from(c.querySelectorAll('.macro-run-input')).map((i) => i.value)
+        inputs: Array.from(c.querySelectorAll('.macro-run-input')).map((i) => i.value),
+        // What shows, since a finished card is drawn whole and hidden or cut to a strip by class.
+        visible: getComputedStyle(c).display !== 'none' && c.getBoundingClientRect().height > 0,
+        away: c.classList.contains('is-away'),
+        stepsVisible: Boolean(q('.macro-run-steps')) && getComputedStyle(q('.macro-run-steps')).display !== 'none',
+        summary: q('.macro-run-summary-text') ? q('.macro-run-summary-text').textContent : '',
+        when: q('.macro-run-when') ? q('.macro-run-when').textContent : '',
+        took: q('.macro-run-took') ? q('.macro-run-took').textContent : '',
+        toggle: q('.macro-run-steps-toggle') ? q('.macro-run-steps-toggle').textContent : ''
       };`);
+    // The page's toasts from here on, for a page where agentStubs would block the faked agent run.
+    const toastCapture = () => inPanel(`
+      const toast = ABChatContent.ui.toast;
+      if (!toast.__capturedForTest) {
+        const showForTest = toast.show.bind(toast);
+        toast.show = function (text, opts) { (window.__toastsForTest = window.__toastsForTest || []).push(String(text)); return showForTest(text, opts); };
+        toast.__capturedForTest = true;
+      }
+      window.__toastsForTest = [];
+      return 1;`);
     const macroRecord = (id) => chrome.evaluate(worker, `ABChatShared.panelDataRepo.getMacro(${Number(id)})`);
     // Ends the suite when what follows cannot run, naming the checks that failed on the way, which
     // a thrown error would otherwise hide.
@@ -225,9 +243,36 @@ export async function run({ extPath, urls }) {
     check('the page saved the typed value', (await pageText('phone-status')) === 'Phone number saved as 0803 555 0199', await pageText('phone-status'));
     const phoneAfter = await macroRecord(seeded.phone);
     check('the run is recorded on the macro', phoneAfter.lastRunStatus === 'ok' && phoneAfter.runCount === 1, { status: phoneAfter.lastRunStatus, count: phoneAfter.runCount });
+    // A finished card says what passed, when and how long it took, with its steps folded, since a
+    // list cut at its height hid the last steps of a long run, often the one that sent.
+    await checkSoon('the finished card folds its steps and says what passed, when, and how long it took', card,
+      (x) => x.visible && !x.stepsVisible && x.summary === 'All 2 steps passed' && /^Today \d{1,2}[:.]\d{2}/.test(x.when) && /^took /.test(x.took) && x.toggle === 'Show steps');
     await shoot('04-run-done.png');
+    await mouseClick('[data-action="macro-run-toggle-steps"]');
+    await checkSoon('Show steps unfolds them', card, (x) => x.stepsVisible && x.steps.join(',') === 'ok,ok' && x.toggle === 'Hide steps');
+    await shoot('04b-run-done-steps.png');
+    await checkSoon('the list row says when the macro last ran',
+      () => inPanel(`const t = root.querySelector('[data-action="macro-edit"][data-macro-id="${seeded.phone}"] .macro-last-when'); return t ? t.textContent : '';`),
+      (x) => /^Today \d{1,2}[:.]\d{2}/.test(x));
+    // On other tabs a finished run leaves nothing; it was showing over a note being read.
+    for (const tabName of ['chats', 'notes']) {
+      await helpers.showTab(tabName);
+      await checkSoon('a finished run\'s card is not shown on the ' + tabName + ' tab', card, (x) => !x.visible && x.away && !x.hidden);
+    }
+    await shoot('04c-run-done-notes-tab.png');
+    await helpers.showTab('macros');
+    await checkSoon('back on Macros the card shows again, still unfolded', card, (x) => x.visible && !x.away && x.stepsVisible);
     await mouseClick('[data-action="macro-run-close"]');
     await checkSoon('Close hides the finished card', card, (x) => x.hidden === true);
+    // The tab keeps the run's snapshot for a page that loads mid-run. A closed card came back from
+    // it on the next page load for 15 minutes.
+    await reloadPage(ext, page);
+    await ensurePanelOpen(page, pageUrl);
+    helpers = panelHelpers(ext, page);
+    await agentStubs();
+    await helpers.showTab('macros');
+    await wait(1500);
+    check('a closed card stays closed when the page loads again', (await card()).hidden === true, await card());
 
     // ---- Two "Remove" buttons: refused, then fixed with "in" ----
     await mouseClick(`[data-action="macro-run"][data-macro-id="${seeded.address}"]`);
@@ -764,6 +809,28 @@ export async function run({ extPath, urls }) {
       text: await inPanel(`return root.querySelector('.chat-textarea').value;`),
       runs: await inPanel(`return (window.__runStartsForTest || []).length;`)
     }), (x) => x.card.reason.indexOf('This macro runs on 127.0.0.1') === 0 && x.card.actions.indexOf('macro-run-open-start') !== -1 && x.text === '' && x.runs === 0, { timeout: 15000 });
+    // Typed in Chats, the failure stays there as one line, since it needs the user.
+    const strip = () => inPanel(`
+      const c = root.getElementById('macro-run-card');
+      const isShown = (el) => Boolean(el) && getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().width > 0;
+      const box = c.getBoundingClientRect();
+      const inside = Array.from(c.querySelectorAll('.macro-run-head > *')).every((el) => { const r = el.getBoundingClientRect(); return r.left >= box.left - 1 && r.right <= box.right + 1; });
+      return { visible: isShown(c), height: Math.round(box.height), badge: (c.querySelector('.macro-run-badge') || {}).textContent || '',
+        details: isShown(c.querySelector('.macro-run-details')), close: isShown(c.querySelector('.macro-run-close')),
+        reason: isShown(c.querySelector('.macro-run-reason')), actions: isShown(c.querySelector('.macro-run-actions')), summary: isShown(c.querySelector('.macro-run-summary')),
+        inside };`);
+    await checkSoon('on Chats, the failed run is one line with Details and Close', strip,
+      (x) => x.visible && x.height <= 52 && x.badge === 'Could not run' && x.details && x.close && !x.reason && !x.actions && !x.summary && x.inside);
+    await shoot('17-wrong-site-strip.png');
+    await helpers.setViewport(390, 844, 3);
+    await wait(300);
+    await checkSoon('at phone width the strip stays one line inside the panel', strip, (x) => x.visible && x.height <= 52 && x.details && x.close && x.inside);
+    await shoot('17a-wrong-site-strip-phone.png');
+    await helpers.setViewport(1728, 925, 2);
+    await wait(300);
+    await mouseClick('.macro-run-details');
+    await checkSoon('Details opens Macros with the whole card and its actions', async () => ({ card: await card(), tab: await inPanel(`return !root.getElementById('view-macros').classList.contains('hidden');`) }),
+      (x) => x.tab && x.card.visible && !x.card.away && x.card.reason.indexOf('This macro runs on 127.0.0.1') === 0 && x.card.actions.indexOf('macro-run-open-start') !== -1);
     await shoot('17-wrong-site.png');
     await mouseClick('[data-action="macro-run-open-start"]');
     await waitUntil(() => chrome.evaluate(page, 'location.href'), (x) => typeof x === 'string' && x.indexOf(origin) === 0, { timeout: 15000 });
@@ -1254,9 +1321,12 @@ export async function run({ extPath, urls }) {
     // ---- The agent drafts a macro from its own steps (draft_macro) ----
     // Only the model is stubbed, in the offscreen document. Asked to save a phone number and make it
     // a macro, it drafts first and finds nothing, does the task on macros.html with a click on "Load
-    // offers" by mistake, drafts, drafts again leaving that click out, and replies. The tab that sent
-    // the request opens the review screen by itself when the run ends, and the reply offers Review
-    // macro, which opens the same draft.
+    // offers" by mistake, and clicks Save phone, which the tab refuses: the request named a macro, so
+    // a click that saves waits for the user. It asks, and the user's yes starts a turn where the
+    // click goes through. The tab reloads during that turn, as a form submit loads a new page, and
+    // the agent drafts, drafts again leaving the mistaken click out, and replies. The reloaded tab
+    // opens the review screen by itself when the run ends, and the reply offers Review macro, which
+    // opens the same draft.
     page = await openPage(ext, pageUrl);
     await ensurePanelOpen(page, pageUrl);
     helpers = panelHelpers(ext, page);
@@ -1284,16 +1354,33 @@ export async function run({ extPath, urls }) {
           }
           return 0;
         };
-        switch (results.length) {
-          case 0: return tool('dm1', 'draft_macro', {});
-          case 1: return tool('ob1', 'page_observe', { include_offscreen: true });
-          case 2: return tool('ac1', 'page_act', { action: 'click', ref: refOf('Load offers') });
-          case 3: return tool('ob2', 'page_observe', { include_offscreen: true });
-          case 4: return tool('ac2', 'page_act', { action: 'type', ref: refOf('Phone number'), text: '0803 555 0199' });
-          case 5: return tool('ob3', 'page_observe', { include_offscreen: true });
-          case 6: return tool('ac3', 'page_act', { action: 'click', ref: refOf('Save phone') });
-          case 7: return tool('dm2', 'draft_macro', { title: 'Save my phone number' });
-          case 8: return tool('dm3', 'draft_macro', { title: 'Save my phone number', leave_out: [1] });
+        // The user's answer to the agent's question starts the second turn.
+        let answer = -1;
+        for (let i = messages.length - 1; i > request; i--) {
+          if (messages[i].role === 'user' && JSON.stringify(messages[i].content).indexOf('save it for real') !== -1) { answer = i; break; }
+        }
+        if (answer === -1) {
+          switch (results.length) {
+            case 0: return tool('dm1', 'draft_macro', {});
+            case 1: return tool('ob1', 'page_observe', { include_offscreen: true });
+            case 2: return tool('ac1', 'page_act', { action: 'click', ref: refOf('Load offers') });
+            case 3: return tool('ob2', 'page_observe', { include_offscreen: true });
+            case 4: return tool('ac2', 'page_act', { action: 'type', ref: refOf('Phone number'), text: '0803 555 0199' });
+            case 5: return tool('ob3', 'page_observe', { include_offscreen: true });
+            case 6: return tool('ac3', 'page_act', { action: 'click', ref: refOf('Save phone'), confirm: true });
+            default: return { message: { role: 'assistant', content: 'The number is typed in. You asked for a macro, so shall I save it for real?' }, usage: null };
+          }
+        }
+        const answered = messages.slice(answer + 1).filter((m) => m.role === 'tool');
+        switch (answered.length) {
+          case 0: return tool('ob4', 'page_observe', { include_offscreen: true });
+          case 1: return tool('ac4', 'page_act', { action: 'click', ref: refOf('Save phone') });
+          case 2:
+            // Held until the test has reloaded the tab, as a submit that loads a new page would.
+            window.__draftHeldForTest = true;
+            await new Promise((resolve) => { window.__releaseDraftForTest = resolve; });
+            return tool('dm2', 'draft_macro', { starts_at: 'Save my phone', title: 'Save my phone number' });
+          case 3: return tool('dm3', 'draft_macro', { starts_at: 'Save my phone', title: 'Save my phone number', leave_out: [1] });
           default: return { message: { role: 'assistant', content: 'Your phone number is saved, and I drafted a macro that types a number and clicks Save phone. Check it on the review screen.' }, usage: null };
         }
       };
@@ -1303,6 +1390,34 @@ export async function run({ extPath, urls }) {
     await mouseClick('[data-action="new-chat"]');
     await inPanel(`const ta = root.querySelector('.chat-textarea'); ta.value = 'Save my phone as 0803 555 0199 and make it a macro'; ta.dispatchEvent(new Event('input', { bubbles: true })); return 1;`);
     await mouseClick('.send-btn');
+    const lastReply = () => inPanel(`const b = Array.from(root.querySelectorAll('.msg-wrap .msg-bubble')).pop(); return b ? b.textContent : '';`);
+    await checkSoon('asked for a macro, the agent asks before saving for real', lastReply,
+      (x) => x.indexOf('shall I save it for real?') !== -1, { timeout: 60000 });
+    const askedRequests = await chrome.evaluate(offscreen, 'window.__draftRequestsForTest');
+    const refusal = (askedRequests[7] && askedRequests[7].results[6]) || '';
+    check('its click on Save phone was refused, confirm or not, and nothing was saved',
+      /"macro_ask_first":true/.test(refusal) && /Save phone\\?" sends, saves, pays or deletes/.test(refusal) && (await pageText('phone-status')) === '',
+      { refusal: refusal.slice(0, 300), status: await pageText('phone-status') });
+    check('the review screen waits for a draft', !(await inPanel(`const o = root.getElementById('macro-editor-overlay'); return Boolean(o) && !o.classList.contains('hidden');`)));
+    await inPanel(`const ta = root.querySelector('.chat-textarea'); ta.value = 'yes, save it for real'; ta.dispatchEvent(new Event('input', { bubbles: true })); return 1;`);
+    await mouseClick('.send-btn');
+    await waitUntil(() => chrome.evaluate(offscreen, 'window.__draftHeldForTest === true'), (x) => x === true, { timeout: 60000 });
+    check('after the yes, the click went through', (await pageText('phone-status')) === 'Phone number saved as 0803 555 0199', await pageText('phone-status'));
+    // A form submit loads a new page while the run goes on, and the new page's panel never sent the
+    // request. The review screen must still open there.
+    await reloadPage(ext, page);
+    // The run is still going, so the composer stays locked: wait for the panel, not for that.
+    const openNow = () => panelOpenIn(page).catch(() => false);
+    await waitUntil(openNow, (x) => x === true, { timeout: 10000 }).catch(() => {});
+    if ((await openNow()) !== true) await togglePanel(ext, pageUrl);
+    await waitUntil(openNow, (x) => x === true, { timeout: 8000 });
+    helpers = panelHelpers(ext, page);
+    await waitUntil(() => inPanel(`const o = root.getElementById('abchat-libs-overlay'); return !o || o.classList.contains('libs-ready');`).catch(() => false), (x) => x === true, { timeout: 20000 });
+    await helpers.setViewport(1728, 925, 2);
+    check('the reloaded panel shows the chat the run is in, with the composer locked while it runs',
+      await inPanel(`const ta = root.querySelector('.chat-textarea'); return Boolean(ta && ta.disabled) && Array.from(root.querySelectorAll('.msg-wrap .msg-bubble')).some((b) => b.textContent.indexOf('yes, save it for real') !== -1);`));
+    await shoot('26a-draft-run-after-reload.png');
+    await chrome.evaluate(offscreen, 'window.__releaseDraftForTest(); 1');
     const draftEditor = () => inPanel(`
       const overlay = root.getElementById('macro-editor-overlay');
       const steps = Array.from(root.querySelectorAll('.macro-step'));
@@ -1317,7 +1432,7 @@ export async function run({ extPath, urls }) {
         inputs: Array.from(root.querySelectorAll('.macro-input-row [data-field="default"]')).map((i) => i.value),
         problems: Array.from(root.querySelectorAll('.macro-problems li')).map((li) => li.textContent)
       };`);
-    const autoDraft = await checkSoon('the review screen opens by itself when the run that drafted ends, in the tab that sent the request',
+    const autoDraft = await checkSoon('the review screen opens by itself when the run that drafted ends, in the tab that sent the request, though its page loaded again',
       draftEditor, (x) => x.open && x.actions.join() === 'type,click', { timeout: 60000 });
     check('it holds the typing and the save, with the mistaken click left out and named, the number asked each run, and the agent\'s name',
       autoDraft.heading === 'New macro' && autoDraft.names.join('|') === 'Phone number|Save phone' && autoDraft.title === 'Save my phone number'
@@ -1329,9 +1444,9 @@ export async function run({ extPath, urls }) {
       (draftRequests[0].tools || []).indexOf('draft_macro') !== -1 && /"drafted":false/.test(draftRequests[1].results[0] || '') && /do the task now/.test(draftRequests[1].results[0] || ''),
       { tools: draftRequests[0] && draftRequests[0].tools, first: draftRequests[1] && draftRequests[1].results[0] });
     check('the later drafts went back to the model as numbered steps, the second without the mistaken click',
-      draftRequests.length === 10 && /"1\. Click \\"Load offers\\"/.test(draftRequests[8].results[7] || '') && /"3\. Click \\"Save phone\\"/.test(draftRequests[8].results[7] || '')
-        && /"left_out":\["Click \\"Load offers\\" \(button\)/.test(draftRequests[9].results[8] || '') && /"1\. Type the Phone number you give/.test(draftRequests[9].results[8] || ''),
-      { count: draftRequests.length, second: (draftRequests[8] && draftRequests[8].results[7] || '').slice(0, 400), third: (draftRequests[9] && draftRequests[9].results[8] || '').slice(0, 400) });
+      draftRequests.length === 13 && /"1\. Click \\"Load offers\\"/.test(draftRequests[11].results[9] || '') && /"3\. Click \\"Save phone\\"/.test(draftRequests[11].results[9] || '')
+        && /"left_out":\["Click \\"Load offers\\" \(button\)/.test(draftRequests[12].results[10] || '') && /"1\. Type the Phone number you give/.test(draftRequests[12].results[10] || ''),
+      { count: draftRequests.length, second: (draftRequests[11] && draftRequests[11].results[9] || '').slice(0, 400), third: (draftRequests[12] && draftRequests[12].results[10] || '').slice(0, 400) });
     for (const [width, height, scale, name] of [[1728, 925, 2, '26-draft-review-auto.png'], [390, 844, 3, '26b-draft-review-phone.png'], [820, 1180, 2, '26c-draft-review-tablet.png'], [1440, 900, 1, '26d-draft-review-laptop.png'], [1920, 1080, 1, '26e-draft-review-wide.png']]) {
       await helpers.setViewport(width, height, scale);
       await wait(300);
@@ -1346,9 +1461,12 @@ export async function run({ extPath, urls }) {
     await helpers.setViewport(1728, 925, 2);
     await inPanel(`root.querySelector('[data-action="macro-editor-cancel"]').click(); return 1;`);
     await helpers.showTab('chats');
-    await checkSoon('the reply offers Review macro in place of Save as macro',
-      () => inPanel(`return { review: root.querySelectorAll('[data-action="review-macro"]').length, save: root.querySelectorAll('[data-action="save-as-macro"]').length };`),
-      (x) => x.review === 1 && x.save === 0, { timeout: 10000 });
+    // The question before it called page_act too, so it keeps Save as macro for its own turn.
+    await checkSoon('the reply that drafted offers Review macro in place of Save as macro',
+      () => inPanel(`const wraps = Array.from(root.querySelectorAll('.msg-wrap')).filter((w) => w.querySelector('[data-action="review-macro"], [data-action="save-as-macro"]'));
+        const last = wraps[wraps.length - 1];
+        return { review: root.querySelectorAll('[data-action="review-macro"]').length, lastReview: last ? last.querySelectorAll('[data-action="review-macro"]').length : 0, lastSave: last ? last.querySelectorAll('[data-action="save-as-macro"]').length : 0 };`),
+      (x) => x.review === 1 && x.lastReview === 1 && x.lastSave === 0, { timeout: 10000 });
     // A real pointer over the reply shows its hover actions for the screenshot.
     const replyBox = await inPanel(`const b = root.querySelector('[data-action="review-macro"]').closest('.msg-wrap').querySelector('.msg-bubble'); const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 };`);
     await chrome.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: replyBox.x, y: replyBox.y }, page);
@@ -1390,6 +1508,7 @@ export async function run({ extPath, urls }) {
     // The page still says "... 0199" from the agent's run. A run given another number, typed with no
     // spaces, waits for that number, and passes once the page shows it in its own spacing.
     await helpers.showTab('chats');
+    await toastCapture();
     await inPanel(`const ta = root.querySelector('.chat-textarea'); ta.value = '/save-my-phone-number 08035550142'; ta.dispatchEvent(new Event('input', { bubbles: true })); return 1;`);
     await mouseClick('.send-btn');
     await checkSoon('run with another number, the save question names the proof with that number as typed', card,
@@ -1397,8 +1516,182 @@ export async function run({ extPath, urls }) {
     await mouseClick('[data-action="macro-run-yes"]');
     await checkSoon('the run finishes when the page shows that number spaced its own way', async () => ({ card: await card(), status: await pageText('phone-status') }),
       (x) => x.card.badge === 'Done' && x.card.steps.join() === 'ok,ok' && x.status === 'Phone number saved as 0803 555 0142', { timeout: 20000 });
+    await checkSoon('finished while on Chats, the card goes and a toast says so', async () => ({ card: await card(), toasts: await inPanel(`return window.__toastsForTest || [];`) }),
+      (x) => !x.card.visible && x.card.away && x.toasts.indexOf('Macro "Save my phone number" finished. Its steps are in Macros.') !== -1);
     await shoot('28-drafted-macro-run-another-number.png');
     check('the drafted macro records the run as working', (await macroRecord(draftedSaved.id)).lastRunStatus === 'ok', await macroRecord(draftedSaved.id));
+
+    // ---- A submit the tab held back is still the macro's last step ----
+    // Asked for a macro that orders for Ada, the faked model fills macros-order.html's form and
+    // clicks Place order. The tab holds the click back, sends nothing, and says where the form sends
+    // to. The draft keeps the click as its last step, asking first, with that address as its proof,
+    // so it saves with no order placed. A run of the saved macro asks, submits, and passes when the
+    // page reaches that address. Before this, the held-back click was dropped as a failure and the
+    // macro stopped at the filled form.
+    const orderUrl = urls.macrosOrder;
+    page = await openPage(ext, orderUrl);
+    await ensurePanelOpen(page, orderUrl);
+    helpers = panelHelpers(ext, page);
+    await helpers.setViewport(1728, 925, 2);
+    await chrome.evaluate(offscreen, `(() => {
+      window.__orderRequestsForTest = [];
+      const tool = (id, name, args) => ({ message: { role: 'assistant', content: '', tool_calls: [{ id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] }, usage: null });
+      ABChatAgent.client.streamCompletion = async function (params) {
+        const messages = params.messages;
+        let request = -1;
+        for (let i = messages.length - 1; i >= 0; i--) {
+          if (messages[i].role === 'user' && JSON.stringify(messages[i].content).indexOf('macro that orders for Ada') !== -1) { request = i; break; }
+        }
+        const results = messages.slice(request + 1).filter((m) => m.role === 'tool');
+        window.__orderRequestsForTest.push(results.map((m) => String(m.content || '')));
+        const refOf = (name) => {
+          for (const m of results.slice().reverse()) {
+            let parsed = null;
+            try { parsed = JSON.parse(m.content); } catch (e) { continue; }
+            const item = (parsed && Array.isArray(parsed.items) ? parsed.items : []).find((it) => it && it.name === name);
+            if (item) return item.ref;
+          }
+          return 0;
+        };
+        switch (results.length) {
+          case 0: return tool('oo1', 'page_observe', {});
+          case 1: return tool('of1', 'page_act', { action: 'fill', fields: [{ ref: refOf('Customer name:'), text: 'Ada Lovelace' }] });
+          case 2: return tool('os1', 'page_act', { action: 'click', ref: refOf('Place order'), confirm: true });
+          case 3: return tool('od1', 'draft_macro', { starts_at: 'Make me a macro that orders', title: 'Place an order for Ada Lovelace' });
+          default: return { message: { role: 'assistant', content: 'The form is filled, and the macro ends with Place order. Shall I place this order for real?' }, usage: null };
+        }
+      };
+      return 1;
+    })()`);
+    await helpers.showTab('chats');
+    await mouseClick('[data-action="new-chat"]');
+    await inPanel(`const ta = root.querySelector('.chat-textarea'); ta.value = 'Make me a macro that orders for Ada Lovelace on this form'; ta.dispatchEvent(new Event('input', { bubbles: true })); return 1;`);
+    await mouseClick('.send-btn');
+    const orderLabels = () => inPanel(`return Array.from(root.querySelectorAll('.macro-input-row [data-field="label"]')).map((i) => i.value);`);
+    const orderDraft = await checkSoon('the review screen opens with the held-back Place order as the last step', draftEditor,
+      (x) => x.open && x.actions.join() === 'type,click' && x.names.join('|') === 'Customer name:|Place order', { timeout: 60000 });
+    const orderRequests = await chrome.evaluate(offscreen, 'window.__orderRequestsForTest');
+    const heldBackClick = (orderRequests[3] && orderRequests[3][2]) || '';
+    check('the tab held the submit back, sent nothing, and named where the form sends to',
+      /"macro_ask_first":true/.test(heldBackClick) && /"form_goes_to":"http[^"]*\/macros-done\.html"/.test(heldBackClick)
+        && (await chrome.evaluate(page, 'location.pathname')) === '/macros-order.html',
+      { result: heldBackClick.slice(0, 400), at: await chrome.evaluate(page, 'location.href') });
+    check('the draft asks for the name each run, labelled without the form\'s colon, and says the last step was not done',
+      orderDraft.inputs.join() === 'Ada Lovelace' && (await orderLabels()).join() === 'Customer name'
+        && orderDraft.problems.some((p) => p.indexOf('Not done while the macro was made, since "Place order" sends, saves, pays or deletes. Its proof is the page going to the address the form sends to.') !== -1),
+      { draft: orderDraft, labels: await orderLabels() });
+    await openStep(1);
+    const orderProof = () => inPanel(`
+      const s = root.querySelector('.macro-step[data-step-index="1"]');
+      const kind = s && s.querySelector('[data-field="proofKind"]');
+      const text = s && s.querySelector('[data-field="proofText"]');
+      const commit = s && s.querySelector('[data-field="commit"]');
+      const body = root.getElementById('macro-editor-body');
+      return { kind: kind ? kind.value : null, text: text ? text.value : null, commit: commit ? commit.checked : null,
+        overflow: body.scrollWidth > body.clientWidth + 1 };`);
+    await checkSoon('its proof is the address the form sends to, and it asks first', orderProof,
+      (x) => x.kind === 'urlIncludes' && x.text === '/macros-done.html' && x.commit === true && !x.overflow);
+    await scrollEditorTo('.macro-step[data-step-index="1"]', 'center');
+    await wait(200);
+    await shoot('29-held-back-submit-draft.png');
+    await helpers.setViewport(390, 844, 3);
+    await wait(300);
+    await inPanel(`const body = root.getElementById('macro-editor-body'); if (body) body.scrollTop = 0; return 1;`);
+    await checkSoon('at phone width the problem naming the held-back step fits', () => inPanel(`
+      const body = root.getElementById('macro-editor-body');
+      const li = Array.from(root.querySelectorAll('.macro-problems li')).find((el) => el.textContent.indexOf('Not done while') !== -1);
+      const box = body.getBoundingClientRect();
+      const r = li ? li.getBoundingClientRect() : null;
+      return { found: Boolean(li), inside: Boolean(r) && r.width > 0 && r.left >= box.left - 1 && r.right <= box.right + 1, overflow: body.scrollWidth > body.clientWidth + 1 };`),
+      (x) => x.found && x.inside && !x.overflow);
+    await shoot('29b-held-back-submit-draft-phone.png');
+    await helpers.setViewport(1728, 925, 2);
+    await wait(300);
+    await mouseClick('[data-action="macro-editor-save"]');
+    const orderSaved = await checkSoon('Save stores it with no order placed: the typing, then Place order asking first with the address as its proof',
+      () => chrome.evaluate(worker, `ABChatShared.panelDataRepo.getMacroBySlug(${JSON.stringify(orderDraft.slug)})`),
+      (m) => !!m && m.steps.length === 2 && m.steps[1].action === 'click' && m.steps[1].commit === true
+        && m.steps[1].expect && m.steps[1].expect.urlIncludes === '/macros-done.html');
+
+    // The saved macro, run with another name, asks before Place order, and passes once the page
+    // reaches the address the form sends to.
+    await helpers.showTab('chats');
+    await inPanel(`const ta = root.querySelector('.chat-textarea'); ta.value = ${JSON.stringify('/' + orderDraft.slug + ' Grace Hopper')}; ta.dispatchEvent(new Event('input', { bubbles: true })); return 1;`);
+    await mouseClick('.send-btn');
+    await checkSoon('a run of it asks before Place order', card,
+      (x) => x.question.indexOf('Step 2') === 0 && x.question.indexOf('Place order') !== -1, { timeout: 20000 });
+    // Marks the order form's page, so a Back that restores it from the back/forward cache can be
+    // told apart from a fresh load, and records its toasts.
+    await chrome.evaluate(page, 'window.__orderFormBeforeSubmitForTest = 1, 1');
+    await toastCapture();
+    await mouseClick('[data-action="macro-run-yes"]');
+    await waitUntil(() => chrome.evaluate(page, 'location.href'), (x) => typeof x === 'string' && x.indexOf('macros-done.html?customer=') !== -1, { timeout: 15000 });
+    await waitUntil(() => chrome.evaluate(page, `typeof window.abchatMainInitNonce === 'string'`, ext.isolatedContextId(page)), (x) => x === true, { timeout: 15000 });
+    await ensurePanelOpen(page, doneUrl + '?customer=');
+    helpers = panelHelpers(ext, page);
+    await checkSoon('it submits the name given and finishes when the page reaches that address', async () => ({ card: await card(), at: await chrome.evaluate(page, 'location.search') }),
+      (x) => x.card.badge === 'Done' && x.card.steps.join() === 'ok,ok' && x.at === '?customer=Grace+Hopper', { timeout: 20000 });
+    await helpers.showTab('macros');
+    await checkSoon('on Macros the run shows as passed, with its time', card, (x) => x.visible && x.summary === 'All 2 steps passed' && /^Today /.test(x.when));
+    await shoot('30-held-back-submit-run-done.png');
+    check('the macro records the run as working', (await macroRecord(orderSaved.id)).lastRunStatus === 'ok', await macroRecord(orderSaved.id));
+
+    // Back to the order form. Chrome restores it from its back/forward cache as the submit left
+    // it, with the card at Place order, running, since the run's end went to the next page. That
+    // card stayed: Stop did nothing, it had no close, and the chat refused to send while it showed.
+    // The panel now asks the worker again when a page comes back from the cache.
+    await chrome.evaluate(page, 'window.__orderDonePageForTest = 1, 1');
+    await chrome.evaluate(page, 'history.back(), 1');
+    const backAt = await waitUntil(() => chrome.evaluate(page, `location.pathname + '|' + (window.__orderFormBeforeSubmitForTest === 1)`),
+      (x) => x === '/macros-order.html|true', { timeout: 15000 });
+    check('Back restores the order form from the back/forward cache', backAt === '/macros-order.html|true', { at: backAt });
+    helpers = panelHelpers(ext, page);
+    await checkSoon('the restored page shows the run as it ended, not Place order running, and on Chats hides it', card,
+      (x) => /\bis-final\b/.test(x.cls || '') && x.badge === 'Done' && x.steps.join() === 'ok,ok' && !x.visible, { timeout: 10000 });
+    await helpers.showTab('macros');
+    await checkSoon('on Macros the restored page shows the finished card with its time', card,
+      (x) => x.visible && x.badge === 'Done' && x.summary === 'All 2 steps passed' && /^Today /.test(x.when));
+    await shoot('31-back-to-the-form-run-done.png');
+    const toastsAfterBack = await inPanel('return window.__toastsForTest || [];');
+    check('no "finished" toast for a run that ended on another page', Array.isArray(toastsAfterBack) && !toastsAfterBack.some((t) => /finished|stopped/.test(t)), toastsAfterBack);
+
+    // A card for a run the worker does not know, as a page that missed the run's end would show.
+    // Stop hears from the worker that no such run is going, and the card is put right.
+    await inPanel(`
+      const reply = await chrome.runtime.sendMessage({ action: 'macroRunSnapshot' });
+      const done = reply && reply.update;
+      if (!done) return 0;
+      ABChatContent.ui.panelRuntime.handleMacroRunUpdate(Object.assign({}, done, { runId: 'ghost-run-for-test', state: 'running', final: false, finishedAt: '',
+        steps: done.steps.map((st, i) => i === done.steps.length - 1 ? Object.assign({}, st, { status: 'running' }) : st) }));
+      return 1;`);
+    await checkSoon('a card for a run nobody is running shows it running', card, (x) => x.badge.indexOf('Step') === 0 && x.steps.join() === 'ok,running');
+    await shoot('32-stale-running-card.png');
+    await mouseClick('[data-action="macro-run-stop"]');
+    await checkSoon('Stop on it shows the run the worker knows, finished, with a close', card,
+      (x) => /\bis-final\b/.test(x.cls || '') && x.badge === 'Done' && x.visible, { timeout: 10000 });
+
+    // A run the worker lost track of, as after the worker restarts, still stops from the card.
+    await helpers.showTab('chats');
+    await inPanel(`const ta = root.querySelector('.chat-textarea'); ta.value = ${JSON.stringify('/' + orderDraft.slug + ' Ada Byron')}; ta.dispatchEvent(new Event('input', { bubbles: true })); return 1;`);
+    await mouseClick('.send-btn');
+    await checkSoon('a run from the restored page asks before Place order', card,
+      (x) => x.question.indexOf('Step 2') === 0 && x.question.indexOf('Place order') !== -1, { timeout: 20000 });
+    await chrome.evaluate(worker, 'macroRunTabsForServiceWorker.clear(), macroRunSnapshotsForServiceWorker.clear(), 1');
+    await mouseClick('[data-action="macro-run-stop"]');
+    await checkSoon('Stop still stops a run the worker lost track of, and nothing is sent', async () => ({ card: await card(), at: await chrome.evaluate(page, 'location.pathname') }),
+      (x) => x.card.badge === 'Stopped' && /\bis-final\b/.test(x.card.cls || '') && x.at === '/macros-order.html', { timeout: 15000 });
+
+    // Forward to the page Grace Hopper's run finished on. Chrome gives it back with the Done card it
+    // showed then, but the tab's last run is Ada Byron's, stopped, and the card shows that one, as a
+    // fresh load of the page would.
+    await chrome.evaluate(page, 'history.forward(), 1');
+    const forwardAt = await waitUntil(() => chrome.evaluate(page, `location.pathname + '|' + (window.__orderDonePageForTest === 1)`),
+      (x) => x === '/macros-done.html|true', { timeout: 15000 });
+    check('Forward restores the page the first run finished on from the back/forward cache', forwardAt === '/macros-done.html|true', { at: forwardAt });
+    helpers = panelHelpers(ext, page);
+    await checkSoon('it shows the tab\'s last run, stopped, not the Done card it kept', card,
+      (x) => x.badge === 'Stopped' && /\bis-final\b/.test(x.cls || '') && x.visible, { timeout: 10000 });
+    await shoot('33-forward-shows-the-last-run.png');
   } finally {
     await chrome.close();
   }

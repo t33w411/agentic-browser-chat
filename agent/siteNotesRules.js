@@ -105,6 +105,62 @@
     return out;
   }
 
+  // The names of the controls a round of tool calls points at by ref, for the step labels every tab
+  // shows while the run goes on (Clicking 'Place order'). A tab could name a ref only from its own
+  // page's list, so a page loaded mid-run, or another tab on the chat, showed "Clicking" alone.
+  // Names come from the chat's tool results, newest first, since a ref names what the latest result
+  // listed under it. A result is parsed only when its text holds a ref still wanted, and the scan
+  // stops after maxResults tool results, so a long chat costs a few string searches per round.
+  // Returns { [toolCallId]: { [ref]: name } }, leaving out calls that name nothing.
+  const REF_FIELDS_FOR_SITE_NOTES = ['ref', 'to_ref'];
+  const REF_NAME_SCAN_RESULTS_FOR_SITE_NOTES = 40;
+  function refNamesOfCallsForSiteNotes(toolCallsForNames, messagesForNames, maxResultsForNames) {
+    const callsByRef = {};
+    (Array.isArray(toolCallsForNames) ? toolCallsForNames : []).forEach(function (call) {
+      if (!call || !call.id || !call.function) return;
+      let args = call.function.arguments;
+      if (typeof args === 'string') {
+        try { args = JSON.parse(args || '{}'); } catch (err) { return; }
+      }
+      if (!args || typeof args !== 'object') return;
+      REF_FIELDS_FOR_SITE_NOTES.forEach(function (field) {
+        const ref = Number(args[field]);
+        if (!Number.isInteger(ref) || ref <= 0) return;
+        (callsByRef[ref] = callsByRef[ref] || []).push(call.id);
+      });
+    });
+    const names = {};
+    let left = Object.keys(callsByRef).length;
+    let budget = Number(maxResultsForNames) > 0 ? Number(maxResultsForNames) : REF_NAME_SCAN_RESULTS_FOR_SITE_NOTES;
+    const messages = Array.isArray(messagesForNames) ? messagesForNames : [];
+    for (let i = messages.length - 1; i >= 0 && left > 0 && budget > 0; i--) {
+      const message = messages[i];
+      if (!message || message.role !== 'tool' || typeof message.content !== 'string') continue;
+      budget -= 1;
+      const content = message.content;
+      const holds = Object.keys(callsByRef).filter(function (ref) {
+        return !Object.prototype.hasOwnProperty.call(names, ref) && content.indexOf('"ref":' + ref) !== -1;
+      });
+      if (holds.length === 0) continue;
+      let parsed = null;
+      try { parsed = JSON.parse(content); } catch (err) { continue; }
+      const controls = controlsOfResultForSiteNotes(parsed);
+      holds.forEach(function (ref) {
+        const control = controls[ref];
+        if (!control || !control.name) return;
+        names[ref] = control.name;
+        left -= 1;
+      });
+    }
+    const out = {};
+    Object.keys(names).forEach(function (ref) {
+      callsByRef[ref].forEach(function (callId) {
+        (out[callId] = out[callId] || {})[ref] = names[ref];
+      });
+    });
+    return out;
+  }
+
   function pageUrlOfResultForSiteNotes(resultForUrl) {
     const result = resultForUrl || {};
     if (result.landed_page && result.landed_page.page && result.landed_page.page.url) return String(result.landed_page.page.url);
@@ -304,6 +360,7 @@
     pathPattern: pathPatternForSiteNotes,
     siteOf: siteOfForSiteNotes,
     controlsOfResult: controlsOfResultForSiteNotes,
+    refNamesOfCalls: refNamesOfCallsForSiteNotes,
     pageUrlOfResult: pageUrlOfResultForSiteNotes,
     outcomeOfResult: outcomeOfResultForSiteNotes,
     stepFromAct: stepFromActForSiteNotes,

@@ -32,12 +32,49 @@
     let pendingStart = null;
     let lastStart = null;
     let runCardClosedFor = '';
+    // The run whose finished card shows its steps; any other finished card keeps them folded.
+    let runStepsShownFor = '';
 
     function rules() { return (globalScope.ABChatAgent || {}).macroRules || null; }
     function repo() { return typeof deps.getRepo === 'function' ? deps.getRepo() : null; }
     function byId(id) { return root ? root.getElementById(id) : null; }
     function toast(text) { if (typeof deps.toast === 'function') deps.toast(text); }
     function hostOf(origin) { return String(origin || '').replace(/^https?:\/\//, ''); }
+    function activeTab() { return typeof deps.getTab === 'function' ? String(deps.getTab() || '') : 'macros'; }
+
+    // "Today 8:22 PM", "Yesterday 8:22 PM" or "8 Dec, 8:22 PM", in the user's time zone. Run times
+    // are stored in UTC.
+    function whenText(isoForWhen) {
+      const ms = Date.parse(isoForWhen || '');
+      if (!ms) return '';
+      const at = new Date(ms);
+      const now = new Date();
+      const time = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      if (ms >= new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) return 'Today ' + time;
+      if (ms >= new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime()) return 'Yesterday ' + time;
+      const date = at.toLocaleDateString([], at.getFullYear() === now.getFullYear()
+        ? { day: 'numeric', month: 'short' }
+        : { day: 'numeric', month: 'short', year: 'numeric' });
+      return date + ', ' + time;
+    }
+
+    function whenHtml(isoForWhen, classForWhen) {
+      const text = whenText(isoForWhen);
+      if (!text) return '';
+      return '<time class="' + classForWhen + '" datetime="' + esc(isoForWhen) + '" title="' + esc(new Date(Date.parse(isoForWhen)).toLocaleString()) + '">' + esc(text) + '</time>';
+    }
+
+    // How long a run took, waits for the user's yes included.
+    function tookText(startIso, endIso) {
+      const ms = Date.parse(endIso || '') - Date.parse(startIso || '');
+      if (!Number.isFinite(ms) || ms < 0) return '';
+      if (ms < 1000) return 'took under 1 s';
+      const seconds = Math.round(ms / 1000);
+      if (seconds < 60) return 'took ' + seconds + ' s';
+      const minutes = Math.floor(seconds / 60);
+      if (minutes < 60) return 'took ' + minutes + ' min' + (seconds % 60 ? ' ' + (seconds % 60) + ' s' : '');
+      return 'took ' + Math.floor(minutes / 60) + ' h ' + (minutes % 60) + ' min';
+    }
 
     function sendRuntime(message) {
       return new Promise(function (resolve) {
@@ -92,6 +129,7 @@
               (usesAi(row) ? metaItem('<span class="macro-ai-mark" title="An Ask AI step sends copied page text to a model on every run">Uses AI</span>') : '') +
               (onThisSite ? '' : metaItem('<span class="macro-host">' + esc(hostOf(row.origin)) + '</span>')) +
               metaItem(lastRunText(row)) +
+              (row.lastRunStatus && row.lastRunAt ? metaItem(whenHtml(row.lastRunAt, 'macro-last-when')) : '') +
             '</div>' +
           '</div>' +
           '<div class="macro-row-actions">' +
@@ -966,7 +1004,8 @@
       renderRunCard();
       const reply = await sendRuntime({ action: 'macroRunStart', macroId: Number(macroId), values: values || {}, openStart: openStart === true });
       if (!reply.ok) {
-        runUpdate = { runId: '', macroId: Number(macroId), title: '', state: 'failed', final: true, steps: [], reason: reply.error || 'The macro could not start.', failedIndex: -1 };
+        const failedAt = new Date().toISOString();
+        runUpdate = { runId: '', macroId: Number(macroId), title: '', state: 'failed', final: true, steps: [], reason: reply.error || 'The macro could not start.', failedIndex: -1, startedAt: failedAt, finishedAt: failedAt };
         renderRunCard();
         return;
       }
@@ -1065,13 +1104,30 @@
       }
       const update = runUpdate;
       const stateClass = update.final ? (update.state === 'done' ? 'is-done' : (update.state === 'stopped' ? 'is-stopped' : 'is-failed')) : 'is-running';
+      const stepsShown = !update.final || runStepsShownFor === (update.runId || 'none');
       let html = '<div class="macro-run-head">' +
         '<span class="macro-run-badge ' + stateClass + '">' + esc(runStateText(update)) + '</span>' +
         '<span class="macro-run-title">' + esc(update.title || 'Macro') + '</span>' +
         (update.final
-          ? '<button class="btn-icon macro-run-close" data-action="macro-run-close" title="Close" aria-label="Close">' + (ic.x12 || '&times;') + '</button>'
+          // Details shows only on the one-line strip a failed run leaves on other tabs.
+          ? '<button class="btn-ghost btn-sm macro-run-details" data-action="set-tab" data-tab="macros">Details</button>' +
+            '<button class="btn-icon macro-run-close" data-action="macro-run-close" title="Close" aria-label="Close">' + (ic.x12 || '&times;') + '</button>'
           : '<button class="btn-ghost btn-sm macro-run-stop" data-action="macro-run-stop">' + (ic.stopSquare13 || '') + ' Stop</button>') +
       '</div>';
+      if (update.final) {
+        const summary = runSummaryText(update);
+        const took = tookText(update.startedAt, update.finishedAt);
+        const parts = [
+          summary ? '<span class="macro-run-summary-text">' + esc(summary) + '</span>' : '',
+          whenHtml(update.finishedAt, 'macro-run-when'),
+          took ? '<span class="macro-run-took">' + esc(took) + '</span>' : ''
+        ].filter(Boolean);
+        if (update.steps.length) {
+          parts.push('<button class="macro-run-steps-toggle" data-action="macro-run-toggle-steps" aria-expanded="' + (stepsShown ? 'true' : 'false') + '">' +
+            (stepsShown ? 'Hide steps' : 'Show steps') + '</button>');
+        }
+        if (parts.length) html += '<div class="macro-run-summary">' + parts.join('') + '</div>';
+      }
       if (update.steps.length) {
         html += '<ol class="macro-run-steps">' + update.steps.map(function (step, index) {
           return '<li class="macro-run-step is-' + esc(step.status) + (index === update.current && !update.final ? ' is-current' : '') + '">' +
@@ -1100,34 +1156,88 @@
         if (lastStart && !update.wrongSite) actions.push('<button class="btn-ghost btn-sm" data-action="macro-run-again">Run again</button>');
         if (actions.length) html += '<div class="macro-run-actions">' + actions.join('') + '</div>';
       }
-      card.className = 'macro-run-card ' + stateClass;
+      // A finished card is drawn whole on every tab; is-away hides it off the Macros tab, or cuts a
+      // failed run's to its head row, so a tab change only flips the class (onTab).
+      card.className = 'macro-run-card ' + stateClass + (update.final ? ' is-final' : '') +
+        (stepsShown ? '' : ' steps-folded') + (update.final && activeTab() !== 'macros' ? ' is-away' : '');
       card.innerHTML = html;
       const stepsEl = card.querySelector('.macro-run-steps');
       const currentEl = card.querySelector('.macro-run-step.is-current') || card.querySelector('.macro-run-step.is-failed');
       if (stepsEl && currentEl) stepsEl.scrollTop = Math.max(0, currentEl.offsetTop - stepsEl.offsetTop - 24);
     }
 
-    function handleRunUpdate(update) {
+    // What a finished run's card says under its head: "All 8 steps passed", or how many passed.
+    function runSummaryText(update) {
+      const total = update.steps.length;
+      if (!total) return '';
+      const passed = update.steps.filter(function (step) { return step.status === 'ok'; }).length;
+      const skipped = update.steps.filter(function (step) { return step.status === 'skipped'; }).length;
+      const ofTotal = ' of ' + total + (total === 1 ? ' step' : ' steps');
+      if (update.state === 'done') {
+        if (!skipped) return total === 1 ? 'The step passed' : 'All ' + total + ' steps passed';
+        return passed + ofTotal + ' passed, ' + skipped + ' skipped';
+      }
+      return passed + ofTotal + ' passed';
+    }
+
+    // The panel's tab changed. A finished card is shown in full on the Macros tab only.
+    function onTab(tabForCard) {
+      const card = byId('macro-run-card');
+      if (!card || !runUpdate || !runUpdate.final) return;
+      card.classList.toggle('is-away', String(tabForCard || '') !== 'macros');
+    }
+
+    // Tells the worker the card was closed, so the next page load in this tab leaves it closed.
+    function dismissRunCard() {
+      runCardClosedFor = (runUpdate && runUpdate.runId) || 'none';
+      if (runUpdate && runUpdate.final && runUpdate.runId) sendRuntime({ action: 'macroRunDismiss', runId: runUpdate.runId });
+    }
+
+    function handleRunUpdate(update, optionsForUpdate) {
       if (!update || typeof update !== 'object') return;
+      const quiet = Boolean(optionsForUpdate && optionsForUpdate.quiet);
       const steps = Array.isArray(update.steps) ? update.steps : [];
+      // A run seen going that has just ended, while the card for it is hidden on this tab.
+      const endedNow = update.final === true && Boolean(runUpdate) && !runUpdate.final;
       runUpdate = Object.assign({}, update, { steps: steps, failedIndex: Number.isInteger(update.failedIndex) ? update.failedIndex : -1 });
       if (lastStart && update.macroId && Number(update.macroId) !== lastStart.macroId) lastStart = null;
       if (!lastStart && update.macroId) lastStart = { macroId: Number(update.macroId), values: {}, openStart: false };
       pendingStart = null;
       renderRunCard();
+      if (!quiet && endedNow && activeTab() !== 'macros' && (update.state === 'done' || update.state === 'stopped')) {
+        toast('Macro "' + (update.title || 'Macro') + '" ' + (update.state === 'done' ? 'finished' : 'stopped') + '. Its steps are in Macros.');
+      }
     }
 
-    // A panel that loads mid-run (a step loaded a new page) or soon after it picks the card up again.
+    // Draws the tab's run as the worker has it: when a panel loads mid-run (a step loaded a new
+    // page) or soon after, when a page comes back from the back/forward cache, and when Stop finds
+    // no run. The last two hold a card from before the run moved on, since its later updates went
+    // to another page; with nothing to show, that card goes, or it says a step is running forever
+    // and the chat refuses to send. No toast, since the run ended where the user could see it.
     async function restoreRunCard() {
+      const seen = runUpdate;
       const reply = await sendRuntime({ action: 'macroRunSnapshot' });
+      // An update that arrived during the wait is newer than the snapshot.
+      if (runUpdate !== seen) return;
       const update = reply && reply.ok ? reply.update : null;
-      if (!update) return;
-      if (update.final) {
-        const startedMs = Date.parse(update.startedAt || '') || 0;
-        if (!startedMs || Date.now() - startedMs > FINISHED_CARD_KEEP_MS_FOR_MACROS) return;
+      const startedMs = update ? (Date.parse(update.startedAt || '') || 0) : 0;
+      if (update && (!update.final || (startedMs && Date.now() - startedMs <= FINISHED_CARD_KEEP_MS_FOR_MACROS))) {
+        handleRunUpdate(update, { quiet: true });
+        return;
       }
-      handleRunUpdate(update);
+      if (!runUpdate) return;
+      runUpdate = null;
+      renderRunCard();
     }
+
+    // Chrome keeps a page it leaves and gives it back on Back or Forward, frozen as it was, with
+    // every update sent meanwhile lost.
+    function onPageShowForMacros(evt) {
+      if (!evt || !evt.persisted) return;
+      restoreRunCard();
+      if (activeTab() === 'macros') loadList();
+    }
+    window.addEventListener('pageshow', onPageShowForMacros);
 
     function readRunValues() {
       const values = {};
@@ -1245,7 +1355,10 @@
           renderRunCard();
           break;
         case 'macro-run-stop':
-          sendRuntime({ action: 'macroRunStop' });
+          // No run to stop means the card is from before the run moved on, so it is drawn again.
+          sendRuntime({ action: 'macroRunStop', runId: (runUpdate && runUpdate.runId) || '' }).then(function (reply) {
+            if (!reply || !reply.ok) restoreRunCard();
+          });
           break;
         case 'macro-run-yes':
         case 'macro-run-no':
@@ -1255,7 +1368,12 @@
           renderRunCard();
           break;
         case 'macro-run-close':
-          runCardClosedFor = (runUpdate && runUpdate.runId) || 'none';
+          dismissRunCard();
+          renderRunCard();
+          break;
+        case 'macro-run-toggle-steps':
+          if (!runUpdate || !runUpdate.final) return;
+          runStepsShownFor = runStepsShownFor === (runUpdate.runId || 'none') ? '' : (runUpdate.runId || 'none');
           renderRunCard();
           break;
         case 'macro-run-again':
@@ -1276,7 +1394,7 @@
         case 'macro-run-handoff':
           if (!trusted || !runUpdate || !runUpdate.handoff) return;
           if (typeof deps.handOff === 'function') deps.handOff(runUpdate.handoff, runUpdate.repair || null, runUpdate.title || '');
-          runCardClosedFor = runUpdate.runId || 'none';
+          dismissRunCard();
           renderRunCard();
           break;
         default: break;
@@ -1291,6 +1409,7 @@
     function teardown() {
       editorState = null;
       pendingStart = null;
+      window.removeEventListener('pageshow', onPageShowForMacros);
     }
 
     return {
@@ -1304,6 +1423,7 @@
       isRunActive: isRunActive,
       handleRunUpdate: handleRunUpdate,
       restoreRunCard: restoreRunCard,
+      onTab: onTab,
       closeEditor: closeEditor,
       isEditorOpen: function () { return Boolean(editorState); },
       teardown: teardown

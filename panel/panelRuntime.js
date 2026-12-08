@@ -1013,7 +1013,7 @@
             // Replay tool steps (if any) before text so the chip row sits
             // above the streaming text just like a live run.
             if (Array.isArray(snapshotForApply.toolCalls) && snapshotForApply.toolCalls.length > 0) {
-              addLiveTurnToolStepsForPanelRuntime(numericChatIdForSnapshot, snapshotForApply.toolCalls);
+              addLiveTurnToolStepsForPanelRuntime(numericChatIdForSnapshot, snapshotForApply.toolCalls, snapshotForApply.refNames);
               const statusesForApply = snapshotForApply.toolStatuses || {};
               Object.keys(statusesForApply).forEach(function (tcIdForApply) {
                 const statusEntryForApply = statusesForApply[tcIdForApply];
@@ -1043,7 +1043,8 @@
       } catch (errorForSnapshotRequest) {}
     }
 
-    function handleRemoteStreamEventForPanelRuntime(eventForRemote, chatIdForRemote, payloadForRemote) {
+    // deliveryForRemote: { fromThisTab }, true in the tab the run was started from.
+    function handleRemoteStreamEventForPanelRuntime(eventForRemote, chatIdForRemote, payloadForRemote, deliveryForRemote) {
       const numericChatIdForRemote = Number(chatIdForRemote);
       if (!Number.isFinite(numericChatIdForRemote)) return;
 
@@ -1114,7 +1115,7 @@
           ? payloadForRemote.toolCalls
           : null;
         if (toolCallsForRemote && toolCallsForRemote.length > 0) {
-          addLiveTurnToolStepsForPanelRuntime(numericChatIdForRemote, toolCallsForRemote);
+          addLiveTurnToolStepsForPanelRuntime(numericChatIdForRemote, toolCallsForRemote, payloadForRemote.refNames);
         }
         return;
       }
@@ -1242,14 +1243,56 @@
         scheduleStoreRefreshForPanelRuntime("tasks");
         scheduleStoreRefreshForPanelRuntime("questions");
         // The agent drafted a macro: the review screen opens in the tab that sent the request, while
-        // it still shows that chat. Every other tab, and this one after a reload, has Review macro
-        // under the reply. reviewDraft leaves an editor that is already open alone.
+        // it still shows that chat. The worker names that tab, since this panel forgets it sent the
+        // request when its page loads again, as it does when the agent submits a form. Every other
+        // tab has Review macro under the reply. reviewDraft leaves an editor that is already open alone.
         const macroDraftIdForEnd = payloadForRemote && Number(payloadForRemote.macroDraftMessageId);
-        if (wasInitiatorForEnd && macroDraftIdForEnd > 0 && S.activeChatId === numericChatIdForRemote && macrosUiForPanelRuntime) {
+        const fromThisTabForEnd = wasInitiatorForEnd || Boolean(deliveryForRemote && deliveryForRemote.fromThisTab === true);
+        if (fromThisTabForEnd && macroDraftIdForEnd > 0 && S.activeChatId === numericChatIdForRemote && macrosUiForPanelRuntime) {
           macrosUiForPanelRuntime.reviewDraft(numericChatIdForRemote, macroDraftIdForEnd, true);
         }
         return;
       }
+    }
+
+    // Chrome gives a page back on Back or Forward as it was when the tab left it, and every stream
+    // event sent meanwhile went to another page. A run this page shows as going may have ended
+    // there, which left its bubble streaming, Stop doing nothing and the chat box locked, or moved
+    // on without this page's bubble. The worker keeps a run's snapshot until the run ends, so no
+    // snapshot means it ended, and this page ends it as stream_end would, without focusing the
+    // chat box. Lists and settings need nothing here: storage changes made while the page was away
+    // reach it when it comes back.
+    function resyncChatRunsAfterRestoreForPanelRuntime() {
+      const chatIdsForRestore = new Set();
+      remoteStreamingChatsForPanelRuntime.forEach(function (idForRestore) { chatIdsForRestore.add(Number(idForRestore)); });
+      offscreenInitiatedChatsForPanelRuntime.forEach(function (idForRestore) { chatIdsForRestore.add(Number(idForRestore)); });
+      liveTurnBubblesForPanelRuntime.forEach(function (stateForRestore, idForRestore) { chatIdsForRestore.add(Number(idForRestore)); });
+      chatIdsForRestore.forEach(function (chatIdForRestore) {
+        if (!Number.isFinite(chatIdForRestore)) return;
+        try {
+          chrome.runtime.sendMessage({ action: "streamSnapshotRequest", chatId: chatIdForRestore }, function (responseForRestore) {
+            void chrome.runtime.lastError;
+            if (!responseForRestore || responseForRestore.ok !== true) return;
+            if (responseForRestore.snapshot) {
+              // Still going. The bubble this page kept lacks the events it missed, so it is drawn
+              // again from the snapshot.
+              removeLiveTurnBubbleForPanelRuntime(chatIdForRestore, true);
+              requestAndApplyStreamSnapshotForPanelRuntime(chatIdForRestore);
+              return;
+            }
+            const wasInitiatorForRestore = offscreenInitiatedChatsForPanelRuntime.delete(chatIdForRestore);
+            handleRemoteStreamEventForPanelRuntime("stream_end", chatIdForRestore, {}, null);
+            // stream_end skips a chat this page neither streams nor shows, which leaves its dot in
+            // the chat list.
+            if (wasInitiatorForRestore) syncMainChatListItemForPanelRuntime(chatIdForRestore);
+          });
+        } catch (errForRestore) { /* the extension was reloaded, and its new copy takes over */ }
+      });
+    }
+
+    function onPageShowForPanelRuntime(evtForPageShow) {
+      if (!evtForPageShow || !evtForPageShow.persisted) return;
+      resyncChatRunsAfterRestoreForPanelRuntime();
     }
 
     // Runs a page-DOM-bound tool on behalf of the offscreen-hosted loop, which cannot
@@ -4910,6 +4953,10 @@
       }
       if (tab === 'macros' && macrosUiForPanelRuntime) {
         macrosUiForPanelRuntime.loadList();
+      }
+      // A finished macro run's card shows in full on the Macros tab only.
+      if (macrosUiForPanelRuntime && typeof macrosUiForPanelRuntime.onTab === 'function') {
+        macrosUiForPanelRuntime.onTab(tab);
       }
       if (tab === 'memory') {
         loadMemoryViewForPanelRuntime();
@@ -17884,7 +17931,7 @@
       }
     }
 
-    function getLiveTurnToolLabelForPanelRuntime(name, args, chatIdForLiveTurnLabel) {
+    function getLiveTurnToolLabelForPanelRuntime(name, args, chatIdForLiveTurnLabel, refNamesForLabel) {
       function trunc(s, max) {
         s = String(s || '');
         return s.length > max ? s.slice(0, max) + '…' : s;
@@ -17929,13 +17976,19 @@
         var trimmedForQuotedLabel = String(nameForQuotedLabel || '').trim();
         return trimmedForQuotedLabel ? ' “' + trunc(trimmedForQuotedLabel, 20) + '”' : '';
       }
-      // Ref labels come from this tab's observe registry. Only resolve when this tab owns
-      // the run (offscreen initiator); a remote receiver's registry is a different page and
-      // would show the wrong name.
+      // A ref's name comes first from the loop, which reads it from the chat's tool results and
+      // sends it beside the calls, so every tab can show it. Without one, the name comes from this
+      // tab's observe registry, and only when this tab owns the run (offscreen initiator); a remote
+      // receiver's registry is a different page and would show the wrong name.
       var canResolveRefLabelsForLiveTurn = chatIdForLiveTurnLabel != null &&
         offscreenInitiatedChatsForPanelRuntime.has(chatIdForLiveTurnLabel);
       function quotedRefNameForLiveTurn(refForQuoted) {
-        if (!canResolveRefLabelsForLiveTurn || refForQuoted == null) return '';
+        if (refForQuoted == null) return '';
+        var sentNameForQuoted = refNamesForLabel && typeof refNamesForLabel === 'object'
+          ? String(refNamesForLabel[String(refForQuoted)] || '').trim()
+          : '';
+        if (sentNameForQuoted) return ' “' + trunc(sentNameForQuoted, 20) + '”';
+        if (!canResolveRefLabelsForLiveTurn) return '';
         var nameForQuoted = getObserveRefLabelForLiveTurn(refForQuoted);
         return nameForQuoted ? ' “' + trunc(nameForQuoted, 20) + '”' : '';
       }
@@ -18144,9 +18197,12 @@
       retryLabelElForApply.textContent = 'Retrying… (' + attemptForRetry + '/' + maxAttemptsForRetry + ')';
     }
 
-    function addLiveTurnToolStepsForPanelRuntime(chatId, toolCalls) {
+    // refNamesForSteps: { [toolCallId]: { [ref]: name } } from the loop, named from the chat's own
+    // tool results, so the labels do not depend on this page having observed the refs.
+    function addLiveTurnToolStepsForPanelRuntime(chatId, toolCalls, refNamesForSteps) {
       const state = liveTurnBubblesForPanelRuntime.get(chatId);
       if (!state || !state.wrap || !toolCalls || !toolCalls.length) return;
+      const refNamesByCall = refNamesForSteps && typeof refNamesForSteps === 'object' ? refNamesForSteps : {};
       const bubble = state.wrap.querySelector('.msg-bubble');
       if (!bubble) return;
       const existing = bubble.querySelector('.abchat-lt-tools');
@@ -18157,7 +18213,7 @@
         const toolName = (tc.function && tc.function.name) ? tc.function.name : 'tool';
         let toolArgs = {};
         try { toolArgs = JSON.parse((tc.function && tc.function.arguments) || '{}'); } catch (e) {}
-        const toolLabel = getLiveTurnToolLabelForPanelRuntime(toolName, toolArgs, chatId);
+        const toolLabel = getLiveTurnToolLabelForPanelRuntime(toolName, toolArgs, chatId, refNamesByCall[tc.id]);
         const chip = document.createElement('span');
         chip.className = 'ic abchat-lt-tool-chip';
         chip.dataset.toolCallId = tc.id || '';
@@ -24598,6 +24654,7 @@
             case 'macro-run-start': case 'macro-run-cancel-inputs': case 'macro-run-stop':
             case 'macro-run-yes': case 'macro-run-no': case 'macro-run-close': case 'macro-run-again':
             case 'macro-run-open-start': case 'macro-run-fix': case 'macro-run-handoff':
+            case 'macro-run-toggle-steps':
               if (macrosUiForPanelRuntime) macrosUiForPanelRuntime.onClick(action, tgtForRuntime, evtForRuntime);
               break;
             case 'save-as-macro':
@@ -25260,6 +25317,7 @@
             escapeHtml: escapeHtmlForPanelRuntime,
             icons: ic,
             setTab: function (tabForMacros) { setTab(tabForMacros); },
+            getTab: function () { return S.tab; },
             toast: showMacroToastForPanelRuntime,
             confirm: showConfirmPromptForPanelRuntime,
             getSkillSlugs: function () {
@@ -25271,6 +25329,7 @@
           })
         : null;
       if (macrosUiForPanelRuntime) macrosUiForPanelRuntime.restoreRunCard();
+      window.addEventListener('pageshow', onPageShowForPanelRuntime);
       bindKeyboardIsolationForPanelRuntime(root);
       bindPointerIsolationForPanelRuntime(root);
       bindEditableFocusIsolationForPanelRuntime(root);
@@ -26307,6 +26366,7 @@
     // after a re-injection. It has to live in here to reach them; the exported teardown relays to it.
     _exposedTeardownForPanelRuntime = function teardownForPanelRuntime() {
       tipsDisposedForPanelRuntime = true;
+      window.removeEventListener('pageshow', onPageShowForPanelRuntime);
       if (macrosUiForPanelRuntime) {
         try { macrosUiForPanelRuntime.teardown(); } catch (e) {}
         macrosUiForPanelRuntime = null;
@@ -26517,9 +26577,9 @@
       }
       return false;
     },
-    handleRemoteStreamEvent: function handleRemoteStreamEventRelayForPanelRuntime(eventForRelay, chatIdForRelay, payloadForRelay) {
+    handleRemoteStreamEvent: function handleRemoteStreamEventRelayForPanelRuntime(eventForRelay, chatIdForRelay, payloadForRelay, deliveryForRelay) {
       if (_exposedHandleRemoteStreamEventForPanelRuntime) {
-        _exposedHandleRemoteStreamEventForPanelRuntime(eventForRelay, chatIdForRelay, payloadForRelay);
+        _exposedHandleRemoteStreamEventForPanelRuntime(eventForRelay, chatIdForRelay, payloadForRelay, deliveryForRelay);
       }
     },
     // A macro run's progress for this tab's run card, from content/main.js.

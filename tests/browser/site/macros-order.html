@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Order</title>
+<!-- The macros suite's form page: a plain form whose submit loads macros-done.html, for a macro the
+     agent drafts whose last step sends, which the tab holds back while the macro is made. -->
+<style>
+  body { font: 15px system-ui, sans-serif; margin: 0; color: #111827; background: #f8fafc; }
+  main { max-width: 520px; padding: 24px; }
+  form { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+  input { padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font: inherit; min-width: 0; width: 100%; box-sizing: border-box; }
+  button { padding: 8px 14px; border-radius: 8px; border: 1px solid #1f2937; background: #111827; color: #fff; font: inherit; cursor: pointer; }
+</style>
+</head>
+<body>
+  <main>
+    <h1>Place an order</h1>
+    <form id="order-form" action="macros-done.html" method="get">
+      <label for="customer">Customer name:</label>
+      <input id="customer" name="customer" type="text" autocomplete="off">
+      <button type="submit">Place order</button>
+    </form>
+  </main>
+</body>
+</html>

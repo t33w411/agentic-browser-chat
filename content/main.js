@@ -510,7 +510,8 @@
         panelRuntimeNsForStreamReceive.handleRemoteStreamEvent(
           messageForContentMain.event,
           messageForContentMain.chatId,
-          messageForContentMain.payload
+          messageForContentMain.payload,
+          { fromThisTab: messageForContentMain.fromThisTab === true }
         );
       }
       return false;
