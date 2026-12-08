@@ -80,9 +80,14 @@ export async function run({ extPath, urls }) {
           return new Response(JSON.stringify({ error: { message: 'No endpoints found for this model.' } }), { status: 400, headers: { 'Content-Type': 'application/json' } });
         }
         if (mode === 'hang') {
+          // Like the real fetch, a signal stopped before the call rejects at once. A stop that
+          // lands between the run starting and its first request, which a busy machine widens,
+          // otherwise leaves the run waiting for an abort event that already fired.
           return new Promise((resolve, reject) => {
             const signal = init && init.signal;
-            if (signal) signal.addEventListener('abort', () => reject(new DOMException('The run was stopped.', 'AbortError')));
+            const stopped = () => reject(new DOMException('The run was stopped.', 'AbortError'));
+            if (signal && signal.aborted) { stopped(); return; }
+            if (signal) signal.addEventListener('abort', stopped);
           });
         }
         const line = (delta, finish) => 'data: ' + JSON.stringify({ choices: [{ delta, finish_reason: finish || null }] }) + '\\n\\n';

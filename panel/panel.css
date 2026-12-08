@@ -1551,6 +1551,16 @@ pre code:not(.hljs) { border: 0 !important; border-color: transparent !important
 .panel-host[data-theme="dark"] .composer-guide-chip { background: #172554; color: #bfdbfe; border-color: #1e40af; }
 .panel-host[data-theme="dark"] .composer-guide-chip .composer-research-chip-off:hover,
 .panel-host[data-theme="dark"] .composer-guide-chip .composer-research-chip-off:focus-visible { background: rgba(191, 219, 254, 0.16); }
+/* The macro a hand-off finishes, in the green of the macro chip on the sent message. A long macro
+   name is cut short instead of pushing the x past the panel's edge. */
+.composer-macro-chip { max-width: 100%; min-width: 0; background: #f0fdf4; color: #166534; border-color: #bbf7d0; }
+.composer-macro-chip .composer-research-chip-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; line-height: 1.3; }
+.composer-macro-chip svg, .composer-macro-chip .composer-research-chip-off { flex-shrink: 0; }
+.composer-macro-chip .composer-research-chip-off:hover,
+.composer-macro-chip .composer-research-chip-off:focus-visible { background: rgba(22, 101, 52, 0.12); }
+.panel-host[data-theme="dark"] .composer-macro-chip { background: #052e16; color: #bbf7d0; border-color: #166534; }
+.panel-host[data-theme="dark"] .composer-macro-chip .composer-research-chip-off:hover,
+.panel-host[data-theme="dark"] .composer-macro-chip .composer-research-chip-off:focus-visible { background: rgba(187, 247, 208, 0.16); }
 .ic {
   display: inline-flex; align-items: center; gap: 4px;
   padding: 3px 8px; border-radius: 99px;
@@ -1709,6 +1719,10 @@ pre code:not(.hljs) { border: 0 !important; border-color: transparent !important
 .panel-host[data-theme="dark"] .m-chip-guide { background:#172554; color:#bfdbfe; border-color:#1e40af; }
 .msg-chips .m-chip-guide { cursor: default; }
 .msg-chips .m-chip-guide:hover { filter: none; transform: none; }
+.m-chip-macro { background:#f0fdf4; color:#166534; border-color:#bbf7d0; }
+.panel-host[data-theme="dark"] .m-chip-macro { background:#052e16; color:#bbf7d0; border-color:#166534; }
+.msg-chips .m-chip-macro { cursor: default; }
+.msg-chips .m-chip-macro:hover { filter: none; transform: none; }
 
 .chat-textarea {
   width: 100%;
@@ -3475,6 +3489,301 @@ a.log-sources-title:hover { text-decoration: underline; }
   font-family: "SF Mono","Fira Code",monospace; letter-spacing: 0.02em;
 }
 .agent-editor-slug-input:focus { border: none; }
+
+/* ============================================================
+   MACROS (panel/panelMacros.js)
+============================================================ */
+#view-macros {
+  display: flex; flex-direction: column; height: 100%;
+  position: relative; overflow: hidden;
+}
+#view-macros.hidden { display: none; }
+.macro-main {
+  flex: 1; min-height: 0; overflow-y: auto; padding: 14px;
+  display: flex; flex-direction: column; gap: 12px;
+  scrollbar-width: thin; scrollbar-color: var(--abchat-border) transparent;
+}
+.macro-intro-title { font-size: 15px; font-weight: 600; color: var(--abchat-text-primary); }
+.macro-intro-text { margin: 2px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--abchat-text-muted); }
+.macro-list { display: flex; flex-direction: column; gap: 14px; }
+.macro-section {
+  display: flex; flex-direction: column; overflow: hidden;
+  border: 1px solid var(--abchat-border); border-radius: var(--abchat-r-md);
+  background: var(--abchat-bg-panel);
+}
+.macro-section-head {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+  padding: 8px 12px; border-bottom: 1px solid var(--abchat-border);
+  background: var(--abchat-bg-sidebar);
+  font-size: 11.5px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
+  color: var(--abchat-text-secondary);
+}
+.macro-section-host {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--abchat-text-muted);
+}
+.macro-section-empty { padding: 10px 12px; font-size: 12.5px; color: var(--abchat-text-muted); }
+.macro-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 12px; border-bottom: 1px solid var(--abchat-border);
+  transition: background 0.12s;
+}
+.macro-section > .macro-row:last-child { border-bottom: none; }
+.macro-row:hover { background: var(--abchat-bg-hover); }
+.macro-row-main { flex: 1; min-width: 0; cursor: pointer; display: flex; flex-direction: column; gap: 3px; }
+.macro-row-title {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 13.5px; font-weight: 500; color: var(--abchat-text-primary);
+}
+.macro-row-meta {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 2px 12px; min-width: 0;
+  overflow: hidden;
+  font-size: 12px; color: var(--abchat-text-muted);
+}
+.macro-slug { font-family: "SF Mono","Fira Code",monospace; font-weight: 600; color: var(--abchat-accent); }
+.macro-meta-item { position: relative; max-width: 100%; white-space: nowrap; }
+/* The dot sits in the gap before its item. An item that starts a wrapped line starts at the row's
+   left edge, so its dot falls outside the row, which clips it. */
+.macro-dot { position: absolute; left: -12px; width: 12px; text-align: center; opacity: 0.6; }
+.macro-host { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.macro-last-ok { color: #15803d; }
+.macro-last-failed { color: #dc2626; }
+.macro-row-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.macro-run-btn {
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  border: 1px solid var(--abchat-accent); border-radius: var(--abchat-r-sm);
+  background: var(--abchat-accent); color: #fff; cursor: pointer;
+  padding: 5px 10px; font-family: var(--abchat-font); font-size: 12px; font-weight: 500;
+}
+.macro-run-btn:hover { background: var(--abchat-accent-hover); border-color: var(--abchat-accent-hover); }
+.macro-run-btn svg { display: block; }
+.macro-del-btn { color: var(--abchat-text-muted); }
+.macro-del-btn:hover { color: #dc2626; border-color: #fca5a5; background: #fee2e2; }
+.macro-more { align-self: flex-start; margin: 8px 12px; }
+.macro-empty {
+  padding: 22px 18px; text-align: center; line-height: 1.5;
+  border: 1px dashed var(--abchat-border-med); border-radius: var(--abchat-r-md);
+  font-size: 13px; color: var(--abchat-text-muted);
+}
+.macro-empty-title { margin-bottom: 4px; font-size: 14px; font-weight: 600; color: var(--abchat-text-primary); }
+.macro-empty p { margin: 0; }
+
+.macro-editor-body { gap: 12px; }
+.macro-problems {
+  padding: 9px 12px; border: 1px solid #fcd34d; border-radius: var(--abchat-r-md);
+  background: #fffbeb; color: #92400e; font-size: 12.5px; line-height: 1.45;
+}
+.macro-problems-title { margin-bottom: 3px; font-weight: 600; }
+.macro-problems ul { margin: 0; padding-left: 18px; }
+.macro-check {
+  display: inline-flex; align-items: center; gap: 7px; cursor: pointer;
+  font-size: 12.5px; color: var(--abchat-text-secondary);
+}
+.macro-check input { margin: 0; accent-color: var(--abchat-accent); }
+.macro-check-block { display: flex; }
+.macro-sub-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--abchat-border);
+  font-size: 12px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
+  color: var(--abchat-text-secondary);
+}
+.macro-sub-head .btn-ghost { display: inline-flex; align-items: center; gap: 4px; letter-spacing: 0; text-transform: none; }
+.macro-input-row { display: flex; align-items: center; gap: 6px; }
+.macro-input-row .stg-input { flex: 1; min-width: 0; }
+.macro-input-row .btn-icon { flex-shrink: 0; }
+/* The steps as a chain: numbered cards joined by a dotted line, with a + above the first card,
+   between each pair and below the last. The chain sets its own spacing, so the body's gap stays out. */
+.macro-flow { display: flex; flex-direction: column; }
+.macro-flow-link { display: flex; flex-direction: column; align-items: center; }
+.macro-flow-link::before,
+.macro-flow-link::after { content: ''; width: 0; height: 10px; border-left: 2px dotted var(--abchat-border); }
+.macro-flow-link.is-first::before,
+.macro-flow-link.is-last::after,
+.macro-flow-link.is-only::before,
+.macro-flow-link.is-only::after { display: none; }
+.macro-flow-add {
+  display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+  width: 26px; height: 26px; padding: 0; border-radius: 999px;
+  border: 1.5px solid var(--abchat-border); background: var(--abchat-bg-panel);
+  color: var(--abchat-text-muted); cursor: pointer;
+  transition: border-color 0.15s, color 0.15s, background-color 0.15s;
+}
+.macro-flow-add:hover {
+  border-color: var(--abchat-accent); color: var(--abchat-accent);
+  background: color-mix(in srgb, var(--abchat-accent) 8%, var(--abchat-bg-panel));
+}
+.macro-flow-add:focus-visible { outline: 2px solid var(--abchat-accent); outline-offset: 2px; }
+.macro-flow-empty { margin-top: 8px; }
+
+/* A card is one line until opened, and one card is open at a time. Every field stays in the
+   markup, hidden while collapsed, because the editor reads every card back before a redraw. */
+.macro-step {
+  display: flex; flex-direction: column; gap: 9px; padding: 10px;
+  border: 1px solid var(--abchat-border); border-radius: var(--abchat-r-md);
+  background: var(--abchat-bg-panel);
+  box-shadow: 0 1px 2px rgba(15,23,42,0.04);
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.macro-step:not(.is-open):hover { border-color: var(--abchat-border-med); }
+.macro-step.is-open {
+  border-color: var(--abchat-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--abchat-accent) 18%, transparent);
+}
+.macro-step.has-error { border-color: #dc2626; }
+.macro-step.is-open.has-error { box-shadow: 0 0 0 3px color-mix(in srgb, #dc2626 18%, transparent); }
+.macro-step-head { display: flex; align-items: flex-start; gap: 8px; }
+.macro-step.is-open .macro-step-head { align-items: center; }
+.macro-step-num {
+  display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+  width: 26px; height: 26px; margin-top: 1px; border-radius: 999px;
+  border: 1.5px solid var(--abchat-border-med); background: var(--abchat-bg-panel);
+  color: var(--abchat-text-secondary); font-size: 12px; font-weight: 600;
+}
+.macro-step.is-open .macro-step-num { margin-top: 0; border-color: var(--abchat-accent); color: var(--abchat-accent); }
+.macro-step.has-error .macro-step-num { border-color: #dc2626; color: #dc2626; }
+.macro-step-summary {
+  flex: 1; min-width: 0; padding: 4px 0; border: 0; background: none; cursor: pointer; text-align: left;
+  font-family: var(--abchat-font); font-size: 13px; line-height: 1.45; color: var(--abchat-text-primary);
+}
+.macro-step-summary:focus-visible { outline: 2px solid var(--abchat-accent); outline-offset: 2px; border-radius: var(--abchat-r-sm); }
+.macro-step-summary-text {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow: hidden; overflow-wrap: anywhere;
+}
+.macro-step-action { flex: 1; min-width: 0; max-width: 200px; }
+.macro-step .macro-change-mark { margin-top: 5px; }
+.macro-step.is-open .macro-change-mark { margin-top: 0; }
+.macro-step-tools { display: flex; gap: 4px; margin-left: auto; flex-shrink: 0; }
+.macro-step-tools .btn-icon:disabled { opacity: 0.35; cursor: default; }
+.macro-step-body { display: flex; flex-direction: column; gap: 9px; }
+.macro-step:not(.is-open) .macro-step-action,
+.macro-step:not(.is-open) .macro-step-edit-tool,
+.macro-step:not(.is-open) .macro-step-body,
+.macro-step.is-open .macro-step-summary { display: none; }
+.macro-step-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.macro-field {
+  display: flex; flex-direction: column; gap: 4px; min-width: 0;
+  font-size: 11.5px; color: var(--abchat-text-muted);
+}
+.macro-field > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.macro-field .stg-input { width: 100%; min-width: 0; box-sizing: border-box; }
+.macro-field-wide { grid-column: 1 / -1; }
+.macro-step-checks { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.macro-step-hint { font-size: 12px; line-height: 1.45; color: var(--abchat-text-muted); }
+.macro-note-body {
+  min-height: 64px; resize: vertical; line-height: 1.45;
+  font-family: "SF Mono", "Fira Code", monospace; font-size: 12.5px;
+}
+.macro-ai-prompt { min-height: 64px; resize: vertical; line-height: 1.45; }
+/* "Uses AI" in a list row: an Ask AI step sends page text to a model on every run. */
+.macro-ai-mark {
+  padding: 0 6px; border: 1px solid #ddd6fe; border-radius: 999px;
+  background: #f5f3ff; color: #6d28d9; font-size: 11px; font-weight: 500;
+}
+.panel-host[data-theme="dark"] .macro-ai-mark { background: #2e1065; color: #ddd6fe; border-color: #5b21b6; }
+/* Update macro's marks on a step it added or changed. */
+.macro-change-mark {
+  flex-shrink: 0; padding: 1px 7px; border: 1px solid; border-radius: 999px;
+  font-size: 11px; font-weight: 600; line-height: 1.5;
+}
+.macro-change-mark.is-new { background: #f0fdf4; color: #166534; border-color: #bbf7d0; }
+.macro-change-mark.is-changed { background: #fffbeb; color: #92400e; border-color: #fcd34d; }
+.panel-host[data-theme="dark"] .macro-change-mark.is-new { background: #052e16; color: #bbf7d0; border-color: #166534; }
+.panel-host[data-theme="dark"] .macro-change-mark.is-changed { background: #3a2a08; color: #fcd34d; border-color: #8a6a12; }
+.macro-repair {
+  padding: 9px 12px; border: 1px solid #bfdbfe; border-radius: var(--abchat-r-md);
+  background: #eff6ff; color: #1e3a8a; font-size: 12.5px; line-height: 1.45;
+}
+.panel-host[data-theme="dark"] .macro-repair { background: #172554; color: #bfdbfe; border-color: #1e40af; }
+.macro-repair-title { font-weight: 500; }
+.macro-repair-removed { margin-top: 6px; }
+.macro-repair-removed ul { margin: 2px 0 0; padding-left: 18px; }
+.macro-suggest {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 9px;
+  border-radius: var(--abchat-r-sm); background: var(--abchat-bg-sidebar);
+  font-size: 12px; color: var(--abchat-text-secondary);
+}
+.macro-chip {
+  padding: 2px 10px; border: 1px solid var(--abchat-border-med); border-radius: 999px;
+  background: var(--abchat-bg-panel); color: var(--abchat-text-primary); cursor: pointer;
+  font-family: var(--abchat-font); font-size: 12px;
+}
+.macro-chip:hover { border-color: var(--abchat-accent); color: var(--abchat-accent); }
+
+.macro-run-card {
+  display: flex; flex-direction: column; gap: 8px; flex-shrink: 0;
+  max-height: 45%; overflow: hidden; margin: 8px 10px 0; padding: 10px 12px;
+  border: 1px solid var(--abchat-border); border-radius: var(--abchat-r-md);
+  background: var(--abchat-bg-panel);
+  box-shadow: 0 1px 2px rgba(0,0,0,0.05), 0 4px 12px rgba(0,0,0,0.06);
+}
+.macro-run-card.hidden { display: none; }
+.macro-run-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.macro-run-title {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 13px; font-weight: 600; color: var(--abchat-text-primary);
+}
+.macro-run-badge {
+  flex-shrink: 0; padding: 2px 8px; border-radius: 999px; white-space: nowrap;
+  background: var(--abchat-bg-hover); color: var(--abchat-text-secondary);
+  font-size: 11px; font-weight: 600;
+}
+.macro-run-badge.is-running { background: color-mix(in srgb, var(--abchat-accent) 14%, transparent); color: var(--abchat-accent); }
+.macro-run-badge.is-done { background: rgba(22,163,74,0.12); color: #15803d; }
+.macro-run-badge.is-failed { background: rgba(220,38,38,0.1); color: #dc2626; }
+.macro-run-stop { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.macro-run-stop svg { display: block; }
+.macro-run-close { flex-shrink: 0; width: 24px; height: 24px; }
+.macro-run-steps {
+  display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none;
+  max-height: 168px; overflow-y: auto; scrollbar-width: thin;
+}
+.macro-run-step {
+  display: flex; align-items: flex-start; gap: 8px; padding: 4px 6px;
+  border-radius: var(--abchat-r-sm); font-size: 12.5px; line-height: 1.4;
+  color: var(--abchat-text-secondary);
+}
+.macro-run-step.is-current { background: var(--abchat-bg-hover); color: var(--abchat-text-primary); }
+.macro-run-step.is-waiting { color: var(--abchat-text-muted); }
+.macro-run-step.is-failed { color: #dc2626; }
+.macro-run-mark {
+  display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+  width: 16px; height: 16px; margin-top: 1px; border: 1px solid var(--abchat-border);
+  border-radius: 999px; font-size: 11px;
+}
+.macro-run-mark svg { width: 10px; height: 10px; }
+.macro-run-step.is-ok .macro-run-mark { border-color: #16a34a; background: #16a34a; color: #fff; }
+.macro-run-step.is-failed .macro-run-mark { border-color: #dc2626; background: #dc2626; color: #fff; }
+.macro-run-step.is-running .macro-run-mark { border-color: transparent; }
+.macro-run-step.is-skipped .macro-run-mark { color: var(--abchat-text-muted); }
+.macro-run-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.macro-run-detail { display: block; font-size: 11.5px; color: var(--abchat-text-muted); }
+.macro-spin {
+  width: 10px; height: 10px; box-sizing: border-box; border-radius: 999px;
+  border: 2px solid var(--abchat-accent); border-right-color: transparent;
+  animation: abchat-macro-spin 0.8s linear infinite;
+}
+@keyframes abchat-macro-spin { to { transform: rotate(360deg); } }
+.macro-run-question {
+  display: flex; flex-direction: column; gap: 8px; padding: 9px 10px;
+  border: 1px solid #fcd34d; border-radius: var(--abchat-r-sm); background: #fffbeb;
+}
+.macro-run-question-text { font-size: 12.5px; line-height: 1.45; color: #92400e; overflow-wrap: anywhere; }
+.macro-run-reason { font-size: 12.5px; line-height: 1.45; color: var(--abchat-text-secondary); overflow-wrap: anywhere; }
+.macro-run-card.is-failed .macro-run-reason { color: #b91c1c; }
+.macro-run-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.macro-run-inputs { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
+.macro-run-inputs .stg-input { width: 100%; min-width: 0; box-sizing: border-box; }
+.panel-host[data-theme="dark"] .macro-problems,
+.panel-host[data-theme="dark"] .macro-run-question { border-color: rgba(245,158,11,0.45); background: rgba(245,158,11,0.12); color: #fcd34d; }
+.panel-host[data-theme="dark"] .macro-run-question-text { color: #fcd34d; }
+.panel-host[data-theme="dark"] .macro-last-ok,
+.panel-host[data-theme="dark"] .macro-run-badge.is-done { color: #4ade80; }
+.panel-host[data-theme="dark"] .macro-last-failed,
+.panel-host[data-theme="dark"] .macro-run-badge.is-failed,
+.panel-host[data-theme="dark"] .macro-run-step.is-failed,
+.panel-host[data-theme="dark"] .macro-run-card.is-failed .macro-run-reason { color: #f87171; }
+.panel-host[data-theme="dark"] .macro-del-btn:hover { background: rgba(220,38,38,0.15); border-color: rgba(248,113,113,0.5); color: #f87171; }
 
 /* ============================================================
    INLINE CHAT MODAL

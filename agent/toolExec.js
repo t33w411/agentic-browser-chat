@@ -881,7 +881,7 @@
     var isCompleted = typeof args.is_completed === 'boolean' ? args.is_completed : null;
 
     if (type === 'note' && args.noteType === 'clip') {
-      return { ok: false, error: 'Clips cannot be created with write; they are snapshots captured from a page by the user. Write a note instead.' };
+      return { ok: false, error: 'Clips cannot be created with write: a clip is an exact copy of a page, never text you type. To save page content as a clip, use page_save with save_as "clip". Text you wrote yourself, such as a summary, goes in a note.' };
     }
     if (type === 'note' && args.noteType !== undefined && args.noteType !== null && ['user', 'agent'].indexOf(args.noteType) === -1) {
       return { ok: false, error: 'Invalid noteType "' + args.noteType + '"; valid values are: user, agent' };
@@ -6091,6 +6091,16 @@
       (!!destructiveForClick || looksLikeCommitClickForToolExec('click', descriptorForClick, elForClick));
     var isToggleClickForClick = !wantRightForClick && !destructiveForClick && looksLikeToggleControlForToolExec(elForClick, descriptorForClick);
     var stateBeforeForClick = controlStateSignatureForToolExec(elForClick);
+    // A macro step with proof sends _trustedRetry. 'later': a click that shows nothing yet is left
+    // alone, since the step waits for its proof and a slow page would be clicked twice. 'now': the
+    // runner's wait saw nothing change at all, so the click it held back is sent, trusted only.
+    var retryModeForClick = argsForClick._trustedRetry === 'later' || argsForClick._trustedRetry === 'now' ? argsForClick._trustedRetry : '';
+    if (retryModeForClick === 'now') {
+      if (destructiveForClick || wantRightForClick) {
+        return { ok: true, summary: 'not clicked a second time' };
+      }
+      return trustedClickAfterSyntheticForToolExec(elForClick, descriptorForClick, argsForClick, contextForClick, false, stateBeforeForClick);
+    }
     var synthForClick = await dispatchSyntheticClickForRefToolExec(elForClick, wantRightForClick, isCommitClickForClick,
       !wantRightForClick && !!destructiveForClick, isToggleClickForClick);
     if (synthForClick.blocked) return { ok: false, error: synthForClick.error };
@@ -6110,6 +6120,22 @@
     if (!elLooksClickableWidgetForToolExec(elForClick, descriptorForClick)) {
       return { ok: true, summary: 'clicked (synthetic); no observable change' };
     }
+    if (retryModeForClick === 'later') {
+      var rulesForMark = macroRulesForToolExec();
+      return {
+        ok: true,
+        summary: 'clicked (synthetic); no change yet',
+        trusted_retry_pending: true,
+        page_mark: rulesForMark ? rulesForMark.pageMark(macroPageTextForToolExec()) : ''
+      };
+    }
+    return trustedClickAfterSyntheticForToolExec(elForClick, descriptorForClick, argsForClick, contextForClick, wantRightForClick, stateBeforeForClick);
+  }
+
+  // The trusted click that follows a synthetic click the page showed nothing for: at once for the
+  // agent, or when a macro's proof wait saw nothing change. stateBefore is the control's state before
+  // this call, to tell whether it took the first click while the permission prompt was open.
+  async function trustedClickAfterSyntheticForToolExec(elForClick, descriptorForClick, argsForClick, contextForClick, wantRightForClick, stateBeforeForClick) {
     var reachForClick = ensureTrustedTargetReachableForToolExec(elForClick);
     if (!reachForClick.ok) {
       return { ok: false, error: 'Synthetic click produced no observable change. ' + reachForClick.error };
@@ -7554,6 +7580,10 @@
       resultForAct.partial = effectForAct.partial === true;
     }
     if (!okForAct && effectForAct && effectForAct.error) resultForAct.error = effectForAct.error;
+    if (effectForAct && effectForAct.trusted_retry_pending === true) {
+      resultForAct.trusted_retry_pending = true;
+      resultForAct.page_mark = String(effectForAct.page_mark || '');
+    }
     // A commit click that left its dialog open, with nothing said, is the step where a model either
     // clicks again or reports a save that did not happen. The agent loop reads this flag, takes it
     // off before anything is saved, and shows the model the screen (agent/pageLookRules.js).
@@ -17403,6 +17433,8 @@ self.onmessage = function (e) {
       case 'page_observe':          return pageObserveToolForToolExec(args);
       case 'page_act':              return pageActRefToolForToolExec(args, context);
       case 'page_read':             return pageReadToolForToolExec(args, context);
+      case 'page_save':             return pageSaveToolForToolExec(args, context);
+      case 'draft_macro':           return draftMacroToolForToolExec(args, context);
       case 'page_spreadsheet':      return runLoggedPageMutatorForToolExec('page_spreadsheet', args, context, pageSpreadsheetToolForToolExec);
       case 'page_guide':            return pageGuideToolForToolExec(args, context);
       case 'page_layout':
@@ -17433,6 +17465,870 @@ self.onmessage = function (e) {
       case 'get_environment':       return getEnvironmentToolForToolExec();
       default:                      return { ok: false, error: 'Unknown tool: ' + name };
     }
+  }
+
+  // ---- Macros: the find and wait steps a macro run sends to the tab ----
+  // offscreen/macroRun.js runs a macro with no model. For each step it asks this tab to find the
+  // step's control by name (__macro_find__), then acts on the ref it gets back through page_act,
+  // then asks this tab to wait for the step's proof (__macro_wait__). The decisions are pure rules in
+  // agent/macroRules.js; this part only reads the page.
+
+  var MACRO_RESCAN_MS_FOR_TOOL_EXEC = 300;
+  var MACRO_WAIT_TICK_MS_FOR_TOOL_EXEC = 250;
+
+  function macroRulesForToolExec() {
+    var rulesForMacro = (globalThis.ABChatAgent || {}).macroRules;
+    return (rulesForMacro && typeof rulesForMacro.pickTargets === 'function') ? rulesForMacro : null;
+  }
+
+  // The page's text as the user reads it. Our own UI sits in shadow roots, which innerText leaves out.
+  function macroPageTextForToolExec() {
+    try { return (document.body && document.body.innerText) || ''; } catch (eTextForMacro) { return ''; }
+  }
+
+  // What a step's proof is measured against: the counts of its proof text, the open dialogs, the
+  // address. valueParts comes with a proof the runner filled with this run's values, so a value is
+  // counted however the page spaces or punctuates it.
+  function macroCountsForToolExec(expectForCounts, rulesForCounts) {
+    var expectForCount = expectForCounts || {};
+    var textForCounts = (expectForCount.textAppears || expectForCount.textGone) ? macroPageTextForToolExec() : '';
+    var partsForCounts = Array.isArray(expectForCount.valueParts) ? expectForCount.valueParts : null;
+    var dialogsForCounts = 0;
+    try { dialogsForCounts = openDialogElementsForObserve().length; } catch (eDialogsForCounts) { dialogsForCounts = 0; }
+    return {
+      appears: expectForCount.textAppears ? rulesForCounts.countText(textForCounts, expectForCount.textAppears, partsForCounts) : 0,
+      gone: expectForCount.textGone ? rulesForCounts.countText(textForCounts, expectForCount.textGone, partsForCounts) : 0,
+      dialogs: dialogsForCounts,
+      url: String(location.href || '')
+    };
+  }
+
+  // Resolves soon after the page changes or after ms, whichever is first, or at once when stopped.
+  // A page that never stops changing (a clock, an animation) still resolves at ms, since the cap has
+  // its own timer that a change never resets.
+  function macroPauseForToolExec(msForPause, signalForPause) {
+    return new Promise(function (resolveForPause) {
+      var doneForPause = false;
+      var observerForPause = null;
+      var capTimerForPause = null;
+      var settleTimerForPause = null;
+      var startedForPause = Date.now();
+      var finishForPause = function () {
+        if (doneForPause) return;
+        doneForPause = true;
+        if (observerForPause) { try { observerForPause.disconnect(); } catch (eDisconnectForPause) { /* gone */ } }
+        if (capTimerForPause) clearTimeout(capTimerForPause);
+        if (settleTimerForPause) clearTimeout(settleTimerForPause);
+        if (signalForPause) { try { signalForPause.removeEventListener('abort', finishForPause); } catch (eRemoveForPause) { /* none */ } }
+        resolveForPause();
+      };
+      if (signalForPause && signalForPause.aborted) { finishForPause(); return; }
+      if (signalForPause) signalForPause.addEventListener('abort', finishForPause, { once: true });
+      capTimerForPause = setTimeout(finishForPause, msForPause);
+      try {
+        observerForPause = new MutationObserver(function () {
+          // Let a burst of changes land, and scan at most every 150ms however busy the page is.
+          if (settleTimerForPause) return;
+          settleTimerForPause = setTimeout(finishForPause, Math.max(60, 150 - (Date.now() - startedForPause)));
+        });
+        observerForPause.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true });
+      } catch (eObserveForPause) { observerForPause = null; }
+    });
+  }
+
+  // The page's visible controls with the names page_observe gives them.
+  function macroControlsForToolExec() {
+    var outForControls = [];
+    var candidatesForControls = gatherObserveCandidatesForToolExec();
+    for (var cIdxForControls = 0; cIdxForControls < candidatesForControls.length; cIdxForControls++) {
+      var candForControls = candidatesForControls[cIdxForControls];
+      var elForControls = candForControls && candForControls.el;
+      if (!elForControls || !elForControls.isConnected) continue;
+      try {
+        if (elForControls.closest && elForControls.closest('[id^="abchat-"]')) continue;
+      } catch (eClosestForControls) { /* keep */ }
+      if (!isElementVisibleForPageQuery(elForControls)) continue;
+      var itemForControls = null;
+      try { itemForControls = buildObserveItemForToolExec(elForControls, candForControls.category, 0, isElementInViewportForPageQuery(elForControls)); } catch (eItemForControls) { itemForControls = null; }
+      if (!itemForControls) continue;
+      outForControls.push({
+        el: elForControls,
+        category: candForControls.category,
+        name: itemForControls.name || '',
+        role: itemForControls.role || '',
+        hint: itemForControls.hint || ''
+      });
+    }
+    return { controls: outForControls, candidates: candidatesForControls };
+  }
+
+  // The names of the regions and dialogs around each control, outermost first.
+  function macroRegionsForToolExec(entriesForRegions, allCandidatesForRegions) {
+    var regionRulesForMacro = observeRegionRulesForToolExec();
+    if (!regionRulesForMacro) return;
+    var ctxForRegions = buildRegionContextForObserve(allCandidatesForRegions || []);
+    entriesForRegions.forEach(function (entryForRegions) {
+      var namesForRegions = [];
+      try {
+        regionChainForObserve(entryForRegions.el, null, ctxForRegions, regionRulesForMacro).forEach(function (regionElForMacro) {
+          var infoForMacro = regionInfoForObserve(regionElForMacro, ctxForRegions, regionRulesForMacro);
+          var nameForMacroRegion = infoForMacro ? regionNameForObserve(regionElForMacro, infoForMacro, ctxForRegions) : '';
+          if (nameForMacroRegion) namesForRegions.push(nameForMacroRegion);
+        });
+      } catch (eChainForMacro) { /* no regions */ }
+      entryForRegions.regions = namesForRegions;
+    });
+  }
+
+  // args: { target, expect, timeoutMs }. Finds the one control the target names and gives it a ref
+  // page_act accepts. Keeps looking while the page changes, up to timeoutMs. Never picks one of
+  // several matches.
+  async function macroFindForToolExec(argsForFind, contextForFind) {
+    var rulesForFind = macroRulesForToolExec();
+    if (!rulesForFind) return { ok: false, error: 'The macro rules are not loaded in this tab.' };
+    if (typeof document === 'undefined' || !document.body) return { ok: false, error: 'No document body available.' };
+    var argsForFindStep = argsForFind || {};
+    var targetForFind = argsForFindStep.target || {};
+    var signalForFind = contextForFind && contextForFind.signal;
+    var limitsForFind = rulesForFind.LIMITS;
+    var timeoutForFind = Math.min(limitsForFind.maxTimeoutMs, Math.max(0, Number(argsForFindStep.timeoutMs) || limitsForFind.findTimeoutMs));
+    var startedForFind = Date.now();
+    var lastControlsForFind = [];
+    while (true) {
+      if (signalForFind && signalForFind.aborted) return { ok: false, cancelled: true, error: 'Cancelled' };
+      var scannedForFind = macroControlsForToolExec();
+      lastControlsForFind = scannedForFind.controls;
+      // Regions are needed only for the controls whose name matches, so they are measured for those.
+      var namedForFind = scannedForFind.controls.filter(function (controlForName) {
+        if (targetForFind.name) return Boolean(rulesForFind.nameMatches(controlForName.name, targetForFind.name));
+        return !rulesForFind.normalize(controlForName.name) && rulesForFind.normalize(controlForName.hint) === rulesForFind.normalize(targetForFind.hint);
+      });
+      if (namedForFind.length) {
+        if (targetForFind.within || namedForFind.length > 1) macroRegionsForToolExec(namedForFind, scannedForFind.candidates);
+        var pickedForFind = rulesForFind.pickTargets(namedForFind, targetForFind).picked;
+        if (pickedForFind.length > 1) {
+          return {
+            ok: false,
+            ambiguous: true,
+            candidates: pickedForFind.slice(0, limitsForFind.candidatesShown).map(function (indexForAmbiguous) {
+              var entryForAmbiguous = namedForFind[indexForAmbiguous];
+              var regionsForAmbiguous = entryForAmbiguous.regions || [];
+              return { name: entryForAmbiguous.name, role: entryForAmbiguous.role, region: regionsForAmbiguous.length ? regionsForAmbiguous[regionsForAmbiguous.length - 1] : '' };
+            }),
+            count: pickedForFind.length
+          };
+        }
+        if (pickedForFind.length === 1) {
+          var chosenForFind = namedForFind[pickedForFind[0]];
+          var refForFind = ensureRefForControlElementToolExec(chosenForFind.el, new Map(), chosenForFind.category);
+          observeRegistryForToolExec.shownRefs.add(refForFind);
+          rememberShownRefForToolExec(refForFind, chosenForFind.el, false);
+          var regionsForChosen = chosenForFind.regions || [];
+          return {
+            ok: true,
+            ref: refForFind,
+            name: chosenForFind.name,
+            role: chosenForFind.role,
+            hint: chosenForFind.hint,
+            region: regionsForChosen.length ? regionsForChosen[regionsForChosen.length - 1] : '',
+            before: macroCountsForToolExec(argsForFindStep.expect, rulesForFind),
+            waitedMs: Date.now() - startedForFind
+          };
+        }
+      }
+      var leftForFind = timeoutForFind - (Date.now() - startedForFind);
+      if (leftForFind <= 0) break;
+      await macroPauseForToolExec(Math.min(leftForFind, MACRO_RESCAN_MS_FOR_TOOL_EXEC), signalForFind);
+    }
+    return {
+      ok: false,
+      not_found: true,
+      waitedMs: Date.now() - startedForFind,
+      similar: rulesForFind.similarNames(lastControlsForFind, targetForFind, 5)
+    };
+  }
+
+  // args: { expect, before, act, navigated, seenGone, timeoutMs, markFrom }. Waits until the step's
+  // proof holds or the time runs out. act is the page_act result; before is what the find step
+  // counted. With markFrom, the page's text mark after a click page_act held a trusted click back
+  // for, the reply says whether the text was ever different, which decides whether that click is
+  // sent: a page that showed anything took the first one.
+  async function macroWaitForToolExec(argsForWait, contextForWait) {
+    var rulesForWait = macroRulesForToolExec();
+    if (!rulesForWait) return { ok: false, error: 'The macro rules are not loaded in this tab.' };
+    var argsForWaitStep = argsForWait || {};
+    var signalForWait = contextForWait && contextForWait.signal;
+    var limitsForWait = rulesForWait.LIMITS;
+    var timeoutForWait = Math.min(limitsForWait.maxTimeoutMs, Math.max(0, Number(argsForWaitStep.timeoutMs) || limitsForWait.waitTimeoutMs));
+    // A step with no control to find (a key sent to whatever has focus) measures here instead.
+    if (argsForWaitStep.measureOnly === true) return { ok: true, now: macroCountsForToolExec(argsForWaitStep.expect, rulesForWait) };
+    var startedForWait = Date.now();
+    var seenGoneForWait = argsForWaitStep.seenGone === true;
+    var nowForWait = null;
+    var markFromForWait = typeof argsForWaitStep.markFrom === 'string' && argsForWaitStep.markFrom ? argsForWaitStep.markFrom : '';
+    var changedForWait = false;
+    while (true) {
+      if (signalForWait && signalForWait.aborted) return { ok: false, cancelled: true, error: 'Cancelled' };
+      nowForWait = macroCountsForToolExec(argsForWaitStep.expect, rulesForWait);
+      if (markFromForWait && !changedForWait && rulesForWait.pageMark(macroPageTextForToolExec()) !== markFromForWait) changedForWait = true;
+      if (argsForWaitStep.expect && argsForWaitStep.expect.textGone && nowForWait.gone > 0) seenGoneForWait = true;
+      var metForWait = rulesForWait.expectMet(argsForWaitStep.expect || null, {
+        act: argsForWaitStep.act || {},
+        before: argsForWaitStep.before || null,
+        now: nowForWait,
+        navigated: argsForWaitStep.navigated === true,
+        seenGone: seenGoneForWait
+      });
+      if (metForWait) return { ok: true, met: true, now: nowForWait, waitedMs: Date.now() - startedForWait };
+      var leftForWait = timeoutForWait - (Date.now() - startedForWait);
+      if (leftForWait <= 0) break;
+      await macroPauseForToolExec(Math.min(leftForWait, MACRO_WAIT_TICK_MS_FOR_TOOL_EXEC), signalForWait);
+    }
+    var notMetForWait = { ok: true, met: false, now: nowForWait, seenGone: seenGoneForWait, waitedMs: Date.now() - startedForWait };
+    if (markFromForWait) notMetForWait.changed = changedForWait;
+    return notMetForWait;
+  }
+
+  // ---- Macros: the copy step ----
+  // A "Copy text" step reads a section of this page, or all of it, as Markdown
+  // (agent/pageMarkdown.js). These are the live page's answers to what that file asks: what CSS
+  // shows, what the composed tree holds, and what a region is called.
+
+  var MACRO_COPY_TICK_MS_FOR_TOOL_EXEC = 300;
+
+  function macroSleepForToolExec(msForSleep, signalForSleep) {
+    return new Promise(function (resolveForSleep) {
+      if (signalForSleep && signalForSleep.aborted) { resolveForSleep(); return; }
+      var timerForSleep = setTimeout(resolveForSleep, msForSleep);
+      if (signalForSleep) signalForSleep.addEventListener('abort', function () { clearTimeout(timerForSleep); resolveForSleep(); }, { once: true });
+    });
+  }
+
+  function macroCopyIsOursForToolExec(elForOurs) {
+    if (elForOurs.id && String(elForOurs.id).indexOf('abchat-') === 0) return true;
+    var classesForOurs = elForOurs.classList;
+    return Boolean(classesForOurs && (classesForOurs.contains('abchat-content-selector-tooltip') || classesForOurs.contains('abchat-toast')));
+  }
+
+  // What CSS does with an element. Text in a box 1 px across, clipped away, or pushed off the left
+  // of the page is for screen readers only, and a box with overflow hidden and no height (a closed
+  // accordion) shows nothing.
+  function macroCopyLookForToolExec(elForLook) {
+    try {
+      if (macroCopyIsOursForToolExec(elForLook)) return { skip: true };
+      var styleForLook = window.getComputedStyle(elForLook);
+      if (!styleForLook || styleForLook.display === 'none' || styleForLook.opacity === '0') return { skip: true };
+      // An element with display: contents has no box, which checkVisibility reports as hidden.
+      if (styleForLook.display !== 'contents' && typeof elForLook.checkVisibility === 'function' && !elForLook.checkVisibility()) return { skip: true };
+      if (styleForLook.clipPath === 'inset(50%)' || styleForLook.clip === 'rect(0px, 0px, 0px, 0px)') return { skip: true };
+      var positionedForLook = styleForLook.position === 'absolute' || styleForLook.position === 'fixed';
+      var clipsForLook = styleForLook.overflow !== 'visible' || styleForLook.overflowX !== 'visible' || styleForLook.overflowY !== 'visible';
+      if (positionedForLook || clipsForLook) {
+        var rectForLook = elForLook.getBoundingClientRect();
+        if (rectForLook.width <= 1 && rectForLook.height <= 1) return { skip: true };
+        if (clipsForLook && (rectForLook.width === 0 || rectForLook.height === 0)) return { skip: true };
+        if (styleForLook.position === 'absolute' && (rectForLook.right + window.scrollX <= 0 || rectForLook.bottom + window.scrollY <= 0)) return { skip: true };
+      }
+      var collapseForLook = styleForLook.whiteSpaceCollapse;
+      return {
+        skip: false,
+        display: styleForLook.display,
+        row: (styleForLook.display === 'flex' || styleForLook.display === 'inline-flex') && String(styleForLook.flexDirection || 'row').indexOf('row') === 0,
+        hideText: styleForLook.visibility !== 'visible',
+        keepLines: collapseForLook
+          ? (collapseForLook === 'preserve' || collapseForLook === 'preserve-breaks' || collapseForLook === 'break-spaces')
+          : /^(pre|pre-wrap|pre-line|break-spaces)$/.test(String(styleForLook.whiteSpace || ''))
+      };
+    } catch (eLookForCopy) {
+      return { skip: false, display: 'inline' };
+    }
+  }
+
+  // The composed tree: an open shadow root in place of its host's children, and a slot's assigned
+  // nodes in place of its fallback.
+  function macroCopyKidsForToolExec(nodeForKids) {
+    try {
+      if (nodeForKids.nodeType === 1) {
+        if (nodeForKids.shadowRoot) return Array.prototype.slice.call(nodeForKids.shadowRoot.childNodes);
+        if (nodeForKids.localName === 'slot' && typeof nodeForKids.assignedNodes === 'function') {
+          var assignedForKids = nodeForKids.assignedNodes({ flatten: true });
+          if (assignedForKids.length) return Array.prototype.slice.call(assignedForKids);
+        }
+      }
+      return Array.prototype.slice.call(nodeForKids.childNodes || []);
+    } catch (eKidsForCopy) {
+      return [];
+    }
+  }
+
+  function macroCopyLabelOfForToolExec(elForLabel) {
+    var ariaForLabel = elForLabel.getAttribute('aria-label');
+    if (ariaForLabel && ariaForLabel.trim()) return ariaForLabel;
+    var idsForLabel = String(elForLabel.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
+    if (!idsForLabel.length) return '';
+    var scopeForLabel = elForLabel.getRootNode ? elForLabel.getRootNode() : document;
+    return idsForLabel.map(function (idForLabel) {
+      var refForLabel = scopeForLabel && typeof scopeForLabel.getElementById === 'function' ? scopeForLabel.getElementById(idForLabel) : null;
+      return refForLabel ? refForLabel.textContent || '' : '';
+    }).join(' ');
+  }
+
+  function macroCopyVisibleForToolExec(elForVisible) {
+    if (!elForVisible || !elForVisible.isConnected) return false;
+    if (typeof elForVisible.checkVisibility === 'function' && !elForVisible.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+    var rectForVisible = elForVisible.getBoundingClientRect();
+    return !(rectForVisible.width <= 1 && rectForVisible.height <= 1);
+  }
+
+  function macroCopyTextLengthForToolExec(nodesForLength) {
+    var lengthForText = 0;
+    nodesForLength.forEach(function (nodeForLength) { lengthForText += String((nodeForLength && nodeForLength.textContent) || '').length; });
+    return lengthForText;
+  }
+
+  // ---- Macros: scrolling a section to load its rows ----
+  // A transcript, a chat log or a comment list often loads its rows as it is scrolled, and some
+  // keep only the rows near the screen. The copy scrolls the section to its end until no new rows
+  // come, then checks whether rows it saw earlier are gone; if so it reads the section from its top
+  // a screen at a time and joins what each position shows (pageMarkdown.mergeBlocks). The scroll
+  // is put back where the user had it.
+
+  var MACRO_SCROLL_TICK_MS_FOR_TOOL_EXEC = 150;
+  // A position's rows count as drawn once the section's text has held still this long.
+  var MACRO_SCROLL_QUIET_MS_FOR_TOOL_EXEC = 300;
+  // A section box smaller than this that scrolls is a code block or a quote, not the list.
+  var MACRO_SCROLL_MIN_BOX_PX_FOR_TOOL_EXEC = 80;
+  // The longest one load at the end of a list is waited for, spinner or not.
+  var MACRO_SCROLL_BUSY_CAP_MS_FOR_TOOL_EXEC = 60000;
+
+  function macroCopyScrollsForToolExec(elForScrolls) {
+    try {
+      if (!elForScrolls || elForScrolls.nodeType !== 1 || !(elForScrolls.clientHeight > 0)) return false;
+      if (!(elForScrolls.scrollHeight > elForScrolls.clientHeight + 4)) return false;
+      var pageForScrolls = document.scrollingElement || document.documentElement;
+      if (elForScrolls === pageForScrolls) return true;
+      return /^(auto|scroll|overlay)$/.test(String(window.getComputedStyle(elForScrolls).overflowY || ''));
+    } catch (eScrollsForCopy) {
+      return false;
+    }
+  }
+
+  // The node above in the composed tree: a slotted node's slot, a shadow root's host.
+  function macroCopyParentForToolExec(nodeForParent) {
+    if (!nodeForParent) return null;
+    if (nodeForParent.assignedSlot) return nodeForParent.assignedSlot;
+    if (nodeForParent.parentElement) return nodeForParent.parentElement;
+    var aboveForParent = nodeForParent.parentNode;
+    return aboveForParent && aboveForParent.nodeType === 11 && aboveForParent.host ? aboveForParent.host : null;
+  }
+
+  // The section's top and bottom on screen. A node with no box of its own (display: contents, a
+  // run of text) is measured by its content.
+  function macroCopyRectForToolExec(nodesForRect) {
+    var topForRect = Infinity;
+    var bottomForRect = -Infinity;
+    (nodesForRect || []).forEach(function (nodeForRect) {
+      var boxForRect = null;
+      try {
+        if (nodeForRect.nodeType === 1) boxForRect = nodeForRect.getBoundingClientRect();
+        if ((!boxForRect || (!boxForRect.width && !boxForRect.height)) && (nodeForRect.nodeType === 1 || nodeForRect.nodeType === 3)) {
+          var rangeForRect = document.createRange();
+          rangeForRect.selectNodeContents(nodeForRect);
+          boxForRect = rangeForRect.getBoundingClientRect();
+        }
+      } catch (eRectForCopy) { boxForRect = null; }
+      if (boxForRect && (boxForRect.width || boxForRect.height)) {
+        topForRect = Math.min(topForRect, boxForRect.top);
+        bottomForRect = Math.max(bottomForRect, boxForRect.bottom);
+      }
+    });
+    return topForRect === Infinity ? null : { top: topForRect, bottom: bottomForRect, height: bottomForRect - topForRect };
+  }
+
+  // What a box that scrolls shows, on screen. The page's own scroll shows the window.
+  function macroCopyViewForToolExec(elForView) {
+    var pageForView = document.scrollingElement || document.documentElement;
+    if (elForView === pageForView) return { top: 0, bottom: window.innerHeight };
+    var boxForView = elForView.getBoundingClientRect();
+    var topForView = boxForView.top + (elForView.clientTop || 0);
+    return { top: topForView, bottom: topForView + elForView.clientHeight };
+  }
+
+  // Where to scroll: the tallest box inside the section that scrolls (a transcript or chat panel),
+  // else the nearest box around the section that scrolls, else the window. A section that shows
+  // whole inside a box around it has nothing to load, and gets null.
+  function macroCopyScrollerForToolExec(nodesForScroller) {
+    var innerForScroller = null;
+    var innerHeightForScroller = 0;
+    var visitedForScroller = 0;
+    var visitForScroller = function (nodeForVisit, depthForVisit) {
+      if (!nodeForVisit || visitedForScroller > 20000 || depthForVisit > 300) return;
+      if (nodeForVisit.nodeType === 1) {
+        visitedForScroller++;
+        if (macroCopyIsOursForToolExec(nodeForVisit)) return;
+        if (nodeForVisit.clientHeight >= MACRO_SCROLL_MIN_BOX_PX_FOR_TOOL_EXEC && nodeForVisit.scrollHeight > innerHeightForScroller
+            && macroCopyScrollsForToolExec(nodeForVisit)) {
+          innerForScroller = nodeForVisit;
+          innerHeightForScroller = nodeForVisit.scrollHeight;
+        }
+      } else if (nodeForVisit.nodeType !== 11) {
+        return;
+      }
+      macroCopyKidsForToolExec(nodeForVisit).forEach(function (kidForVisit) { visitForScroller(kidForVisit, depthForVisit + 1); });
+    };
+    nodesForScroller.forEach(function (nodeForStart) { visitForScroller(nodeForStart, 0); });
+    if (innerForScroller) return { el: innerForScroller, inner: true };
+    var pageForScroller = document.scrollingElement || document.documentElement;
+    var firstForScroller = nodesForScroller.filter(function (nodeForFirst) { return nodeForFirst.nodeType === 1; })[0] || nodesForScroller[0];
+    var outerForScroller = null;
+    for (var upForScroller = macroCopyParentForToolExec(firstForScroller); upForScroller; upForScroller = macroCopyParentForToolExec(upForScroller)) {
+      if (upForScroller === document.body || upForScroller === document.documentElement) break;
+      if (macroCopyScrollsForToolExec(upForScroller)) { outerForScroller = upForScroller; break; }
+    }
+    var elForScroller = outerForScroller || pageForScroller;
+    if (!macroCopyScrollsForToolExec(elForScroller)) return null;
+    var rectForScroller = macroCopyRectForToolExec(nodesForScroller);
+    var viewForScroller = macroCopyViewForToolExec(elForScroller);
+    if (!rectForScroller) return null;
+    if (rectForScroller.top >= viewForScroller.top - 2 && rectForScroller.bottom <= viewForScroller.bottom + 2) return null;
+    return { el: elForScroller, inner: false };
+  }
+
+  // The scroll positions that matter for a section: its start and end, and a step of most of a
+  // screen, so two positions in a row share some rows for mergeBlocks to join on. size grows when
+  // rows are added.
+  function macroCopyRangeForToolExec(scrollerForRange, nodesForRange) {
+    var elForRange = scrollerForRange.el;
+    var posForRange = elForRange.scrollTop;
+    var maxForRange = Math.max(0, elForRange.scrollHeight - elForRange.clientHeight);
+    if (scrollerForRange.inner) {
+      return { pos: posForRange, start: 0, end: maxForRange, page: elForRange.clientHeight * 0.7, size: elForRange.scrollHeight };
+    }
+    var viewForRange = macroCopyViewForToolExec(elForRange);
+    var rectForRange = macroCopyRectForToolExec(nodesForRange) || { top: viewForRange.top, bottom: viewForRange.bottom, height: 0 };
+    return {
+      pos: posForRange,
+      start: Math.max(0, Math.min(maxForRange, posForRange + rectForRange.top - viewForRange.top)),
+      end: Math.max(0, Math.min(maxForRange, posForRange + rectForRange.bottom - viewForRange.bottom)),
+      page: (viewForRange.bottom - viewForRange.top) * 0.7,
+      size: rectForRange.height
+    };
+  }
+
+  function macroCopyScrollToForToolExec(elForScrollTo, topForScrollTo) {
+    var maxForScrollTo = Math.max(0, elForScrollTo.scrollHeight - elForScrollTo.clientHeight);
+    var toForScrollTo = Math.max(0, Math.min(maxForScrollTo, Math.round(topForScrollTo)));
+    // instant, or a page with scroll-behavior: smooth would still be moving when the rows are read.
+    try { elForScrollTo.scrollTo({ top: toForScrollTo, behavior: 'instant' }); } catch (eScrollToForCopy) { elForScrollTo.scrollTop = toForScrollTo; }
+  }
+
+  // A line that says more is loading: "Loading", "Loading more messages...", "Loading comments…".
+  var MACRO_LOADING_TEXT_FOR_TOOL_EXEC = /^loading(\s+[a-z][a-z ]{0,30})?\s*(\.\.\.|\u2026)?$/i;
+  // How many elements at the end of a section are read for a loading line. A list draws its
+  // spinner or "Loading" line after its last row.
+  var MACRO_LOADING_TAIL_FOR_TOOL_EXEC = 60;
+
+  // Whether the page shows it is loading more of the section: an element marked aria-busy, a
+  // progress bar (role progressbar or <progress>), or a short loading line at the section's end.
+  // A sign that is hidden does not count; most sites keep the spinner and hide it between loads.
+  // nodes: the section's nodes. scroller: the box inside the section that scrolls its rows, or null
+  // when the section scrolls with the page or a box around it, whose signs may belong to anything.
+  function macroCopyLoadingForToolExec(nodesForLoading, scrollerForLoading) {
+    var sectionElsForLoading = (nodesForLoading || []).filter(function (nodeForRoot) { return nodeForRoot && nodeForRoot.nodeType === 1; });
+    var rootsForLoading = sectionElsForLoading.slice();
+    if (scrollerForLoading && rootsForLoading.indexOf(scrollerForLoading) === -1) rootsForLoading.push(scrollerForLoading);
+    for (var indexForRoot = 0; indexForRoot < rootsForLoading.length; indexForRoot++) {
+      var rootForLoading = rootsForLoading[indexForRoot];
+      var marksForLoading = [rootForLoading];
+      try {
+        Array.prototype.push.apply(marksForLoading, rootForLoading.querySelectorAll('[aria-busy="true"], [role="progressbar"], progress'));
+      } catch (eMarksForLoading) { /* a detached node has nothing to show */ }
+      for (var indexForMark = 0; indexForMark < marksForLoading.length; indexForMark++) {
+        var markForLoading = marksForLoading[indexForMark];
+        var isMarkForLoading = markForLoading.getAttribute('aria-busy') === 'true'
+          || markForLoading.getAttribute('role') === 'progressbar' || markForLoading.localName === 'progress';
+        if (isMarkForLoading && !macroCopyIsOursForToolExec(markForLoading) && macroCopyVisibleForToolExec(markForLoading)) return true;
+      }
+    }
+    // The loading line: the last elements of the section's last node and of the box that scrolls
+    // it, read backwards from the end of each.
+    var tailsForLoading = [sectionElsForLoading[sectionElsForLoading.length - 1]];
+    if (scrollerForLoading && tailsForLoading.indexOf(scrollerForLoading) === -1) tailsForLoading.push(scrollerForLoading);
+    for (var indexForTail = 0; indexForTail < tailsForLoading.length; indexForTail++) {
+      var tailRootForLoading = tailsForLoading[indexForTail];
+      if (!tailRootForLoading) continue;
+      var elForLoading = tailRootForLoading;
+      while (elForLoading.lastElementChild) elForLoading = elForLoading.lastElementChild;
+      for (var seenForLoading = 0; elForLoading && seenForLoading < MACRO_LOADING_TAIL_FOR_TOOL_EXEC; seenForLoading++) {
+        var labelForLoading = String(elForLoading.getAttribute('aria-label') || '').trim();
+        var ownTextForLoading = elForLoading.childElementCount === 0 ? String(elForLoading.textContent || '').trim() : '';
+        if ((MACRO_LOADING_TEXT_FOR_TOOL_EXEC.test(labelForLoading) || MACRO_LOADING_TEXT_FOR_TOOL_EXEC.test(ownTextForLoading))
+            && !macroCopyIsOursForToolExec(elForLoading) && macroCopyVisibleForToolExec(elForLoading)) {
+          return true;
+        }
+        if (elForLoading === tailRootForLoading) break;
+        // The element before this one in document order.
+        if (elForLoading.previousElementSibling) {
+          elForLoading = elForLoading.previousElementSibling;
+          while (elForLoading.lastElementChild) elForLoading = elForLoading.lastElementChild;
+        } else {
+          elForLoading = elForLoading.parentElement;
+        }
+      }
+    }
+    return false;
+  }
+
+  // After a scroll, waits for the page to draw or load the rows for the new position. With growMs,
+  // waits for the section to grow and reports whether it did: until growMs has passed with no growth
+  // and no sign of loading, so a list that shows a spinner for longer than growMs is still waited
+  // for. Without growMs, waits only until the section's text holds still. Never past untilAt.
+  async function macroCopyAfterScrollForToolExec(signalForAfter, measureForAfter, growMsForAfter, loadingForAfter, untilAtForAfter) {
+    var startedForAfter = Date.now();
+    var firstForAfter = measureForAfter();
+    var lastForAfter = firstForAfter;
+    var changedAtForAfter = startedForAfter;
+    var busyAtForAfter = 0;
+    while (true) {
+      await macroSleepForToolExec(MACRO_SCROLL_TICK_MS_FOR_TOOL_EXEC, signalForAfter);
+      if (signalForAfter && signalForAfter.aborted) return { grew: false };
+      var nowForAfter = Date.now();
+      var currentForAfter = measureForAfter();
+      if (currentForAfter.size !== lastForAfter.size || currentForAfter.length !== lastForAfter.length) {
+        changedAtForAfter = nowForAfter;
+        lastForAfter = currentForAfter;
+      }
+      var grewForAfter = currentForAfter.size > firstForAfter.size + 1;
+      var quietForAfter = nowForAfter - changedAtForAfter >= MACRO_SCROLL_QUIET_MS_FOR_TOOL_EXEC;
+      if (untilAtForAfter && nowForAfter >= untilAtForAfter) return { grew: grewForAfter };
+      if (growMsForAfter) {
+        if (grewForAfter && quietForAfter) return { grew: true };
+        if (!grewForAfter && typeof loadingForAfter === 'function' && loadingForAfter()) busyAtForAfter = nowForAfter;
+        if (!grewForAfter && nowForAfter - Math.max(startedForAfter, busyAtForAfter) >= growMsForAfter) return { grew: false };
+        // A spinner that never goes away is waited for up to the longest wait a step has.
+        if (nowForAfter - startedForAfter >= MACRO_SCROLL_BUSY_CAP_MS_FOR_TOOL_EXEC) return { grew: grewForAfter };
+      } else if (quietForAfter) {
+        return { grew: grewForAfter };
+      }
+      // A section that never holds still (a live chat) is read as it is.
+      if (!growMsForAfter && nowForAfter - startedForAfter >= 10000) return { grew: grewForAfter };
+    }
+  }
+
+  function macroCopyCharsForToolExec(blocksForChars) {
+    var charsForBlocks = 0;
+    for (var indexForChars = 0; indexForChars < blocksForChars.length; indexForChars++) charsForBlocks += blocksForChars[indexForChars].length + 2;
+    return charsForBlocks;
+  }
+
+  // getNodes: the section's nodes now, found again when the page replaced them. Returns null when
+  // there is nothing to scroll, { cancelled } on a stop, or { blocks, full, capped }: the section at
+  // its end when the page keeps every row, or what each position showed, joined, when it does not.
+  // growMs: how long the end may show no new rows, and no sign of loading, before it is the end.
+  async function macroCopyScrolledBlocksForToolExec(getNodesForScroll, optionsForScroll, markdownForScroll, limitsForScroll, signalForScroll, growMsForScroll) {
+    var nodesForScroll = getNodesForScroll();
+    if (!nodesForScroll || !nodesForScroll.length) return null;
+    var scrollerForScroll = macroCopyScrollerForToolExec(nodesForScroll);
+    if (!scrollerForScroll) return null;
+    var elForScroll = scrollerForScroll.el;
+    var startPosForScroll = elForScroll.scrollTop;
+    var beganForScroll = Date.now();
+    var loadUntilForScroll = beganForScroll + limitsForScroll.copyScrollMs / 2;
+    var stopAtForScroll = beganForScroll + limitsForScroll.copyScrollMs;
+    var maxCharsForScroll = markdownForScroll.LIMITS.maxChars;
+    var cappedForScroll = false;
+    var currentNodes = function () {
+      var againForScroll = getNodesForScroll();
+      if (againForScroll && againForScroll.length) nodesForScroll = againForScroll;
+      return nodesForScroll;
+    };
+    var rangeNow = function () { return macroCopyRangeForToolExec(scrollerForScroll, currentNodes()); };
+    var measure = function () { return { size: rangeNow().size, length: macroCopyTextLengthForToolExec(nodesForScroll) }; };
+    var blocksNow = function () { return markdownForScroll.toBlocks(currentNodes(), optionsForScroll); };
+    var loadingNow = function () {
+      return macroCopyLoadingForToolExec(currentNodes(), scrollerForScroll.inner ? elForScroll : null);
+    };
+    var cancelledForScroll = function () { return Boolean(signalForScroll && signalForScroll.aborted); };
+    try {
+      var firstForScroll = blocksNow();
+      // Load: go to the end until it brings no new rows.
+      for (var loadsForScroll = 0; loadsForScroll < 2000; loadsForScroll++) {
+        if (cancelledForScroll()) return { cancelled: true };
+        if (Date.now() >= loadUntilForScroll) { cappedForScroll = true; break; }
+        if (macroCopyTextLengthForToolExec(nodesForScroll) > maxCharsForScroll * 2) break;
+        macroCopyScrollToForToolExec(elForScroll, rangeNow().end);
+        var loadedForScroll = await macroCopyAfterScrollForToolExec(signalForScroll, measure, growMsForScroll || limitsForScroll.copyGrowMs, loadingNow, loadUntilForScroll);
+        if (!loadedForScroll.grew) break;
+      }
+      if (cancelledForScroll()) return { cancelled: true };
+      var lastForScroll = blocksNow();
+      macroCopyScrollToForToolExec(elForScroll, rangeNow().start);
+      await macroCopyAfterScrollForToolExec(signalForScroll, measure, 0);
+      if (cancelledForScroll()) return { cancelled: true };
+      var atStartForScroll = blocksNow();
+      // Rows seen at the start, or before the load, that are gone at the end: the page keeps only
+      // the rows near the screen. One changed block (a clock, a "Loading" line) does not count.
+      var heldForScroll = new Set(lastForScroll.blocks);
+      var goneForScroll = function (blocksForGone) { return blocksForGone.filter(function (blockForGone) { return !heldForScroll.has(blockForGone); }).length; };
+      if (goneForScroll(firstForScroll.blocks) < 2 && goneForScroll(atStartForScroll.blocks) < 2) {
+        return { blocks: lastForScroll.blocks, full: lastForScroll.full, capped: cappedForScroll };
+      }
+      // Read: a screen at a time from the start, joining what each position shows.
+      var copiedForScroll = atStartForScroll.blocks;
+      var fullForScroll = atStartForScroll.full;
+      for (var stepsForScroll = 0; stepsForScroll < 5000; stepsForScroll++) {
+        if (cancelledForScroll()) return { cancelled: true };
+        var rangeForStep = rangeNow();
+        if (rangeForStep.pos >= rangeForStep.end - 2) break;
+        if (Date.now() >= stopAtForScroll) { cappedForScroll = true; break; }
+        if (macroCopyCharsForToolExec(copiedForScroll) > maxCharsForScroll) { fullForScroll = true; break; }
+        macroCopyScrollToForToolExec(elForScroll, Math.min(rangeForStep.end, rangeForStep.pos + Math.max(40, rangeForStep.page)));
+        if (elForScroll.scrollTop === rangeForStep.pos) break;
+        await macroCopyAfterScrollForToolExec(signalForScroll, measure, 0);
+        var seenForScroll = blocksNow();
+        if (seenForScroll.full) fullForScroll = true;
+        copiedForScroll = markdownForScroll.mergeBlocks(copiedForScroll, seenForScroll.blocks);
+      }
+      return { blocks: copiedForScroll, full: fullForScroll, capped: cappedForScroll };
+    } finally {
+      macroCopyScrollToForToolExec(elForScroll, startPosForScroll);
+    }
+  }
+
+  // args: { from, timeoutMs, growMs }. Finds the section (or takes the whole page when from is empty), waits
+  // until its text has stopped changing, so rows that load after the heading appears are copied,
+  // scrolls a named section to load the rest of its rows, then returns it as Markdown with the
+  // page's title and address.
+  async function macroCopyForToolExec(argsForCopy, contextForCopy) {
+    var rulesForCopy = macroRulesForToolExec();
+    var markdownForCopy = (globalThis.ABChatAgent || {}).pageMarkdown;
+    if (!rulesForCopy || !markdownForCopy) return { ok: false, error: 'The macro rules are not loaded in this tab.' };
+    if (typeof document === 'undefined' || !document.body) return { ok: false, error: 'No document body available.' };
+    var argsForCopyStep = argsForCopy || {};
+    var fromForCopy = String(argsForCopyStep.from || '').trim();
+    var signalForCopy = contextForCopy && contextForCopy.signal;
+    var limitsForCopy = rulesForCopy.LIMITS;
+    var findTimeoutForCopy = Math.min(limitsForCopy.maxTimeoutMs, Math.max(0, Number(argsForCopyStep.timeoutMs) || limitsForCopy.findTimeoutMs));
+    var growMsForCopy = Number(argsForCopyStep.growMs) > 0
+      ? Math.min(limitsForCopy.maxTimeoutMs, Math.max(limitsForCopy.minTimeoutMs, Number(argsForCopyStep.growMs)))
+      : limitsForCopy.copyGrowMs;
+    var optionsForCopy = {
+      look: macroCopyLookForToolExec,
+      kids: macroCopyKidsForToolExec,
+      labelOf: macroCopyLabelOfForToolExec,
+      isVisible: macroCopyVisibleForToolExec,
+      nameMatches: rulesForCopy.nameMatches
+    };
+    var startedForCopy = Date.now();
+    var foundAtForCopy = 0;
+    var nodesForCopy = null;
+    var similarForCopy = [];
+    var samplesForCopy = [];
+    var hasTextForCopy = false;
+    while (true) {
+      if (signalForCopy && signalForCopy.aborted) return { ok: false, cancelled: true, error: 'Cancelled' };
+      var nowForCopy = Date.now();
+      if (fromForCopy) {
+        var foundForCopy = markdownForCopy.findSections(document.body, fromForCopy, optionsForCopy);
+        if (foundForCopy.sections.length > 1) return { ok: false, ambiguous: true, count: foundForCopy.sections.length };
+        nodesForCopy = foundForCopy.sections.length ? foundForCopy.sections[0].nodes : null;
+        similarForCopy = foundForCopy.similar;
+      } else {
+        nodesForCopy = [document.body];
+      }
+      if (!nodesForCopy) {
+        foundAtForCopy = 0;
+        samplesForCopy = [];
+        if (nowForCopy - startedForCopy >= findTimeoutForCopy) {
+          return { ok: false, not_found: true, similar: similarForCopy, waitedMs: nowForCopy - startedForCopy };
+        }
+      } else {
+        if (!foundAtForCopy) foundAtForCopy = nowForCopy;
+        var lengthForCopy = macroCopyTextLengthForToolExec(nodesForCopy);
+        // A section that holds only its heading is still loading.
+        hasTextForCopy = !fromForCopy || rulesForCopy.normalize(markdownForCopy.rawText(nodesForCopy[0], optionsForCopy)).length > rulesForCopy.normalize(fromForCopy).length + 1
+          || nodesForCopy.length > 1;
+        samplesForCopy.push({ at: nowForCopy, length: lengthForCopy });
+        samplesForCopy = samplesForCopy.filter(function (sample) { return nowForCopy - sample.at <= limitsForCopy.copySettleMs; });
+        // The whole page of a site that plays a video changes every second (the time shown), so it
+        // is allowed a little movement. A named section is not.
+        var toleranceForCopy = fromForCopy ? 0 : Math.max(40, Math.round(lengthForCopy * 0.005));
+        var steadyForCopy = nowForCopy - foundAtForCopy >= limitsForCopy.copySettleMs && samplesForCopy.every(function (sample) {
+          return Math.abs(sample.length - lengthForCopy) <= toleranceForCopy;
+        });
+        if ((steadyForCopy && hasTextForCopy) || nowForCopy - foundAtForCopy >= limitsForCopy.waitTimeoutMs) break;
+      }
+      await macroSleepForToolExec(MACRO_COPY_TICK_MS_FOR_TOOL_EXEC, signalForCopy);
+    }
+    if (!hasTextForCopy) return { ok: false, empty: true, waitedMs: Date.now() - startedForCopy };
+    // A named section is scrolled to load all its rows. The whole page is not: a feed has no end,
+    // so every run would scroll until the time limit.
+    var scrolledForCopy = null;
+    if (fromForCopy) {
+      var sectionNodesNow = function () {
+        if (nodesForCopy.every(function (nodeForNow) { return nodeForNow.isConnected; })) return nodesForCopy;
+        var againForCopy = markdownForCopy.findSections(document.body, fromForCopy, optionsForCopy);
+        if (againForCopy.sections.length === 1) nodesForCopy = againForCopy.sections[0].nodes;
+        return nodesForCopy;
+      };
+      scrolledForCopy = await macroCopyScrolledBlocksForToolExec(sectionNodesNow, optionsForCopy, markdownForCopy, limitsForCopy, signalForCopy, growMsForCopy);
+      if (scrolledForCopy && scrolledForCopy.cancelled) return { ok: false, cancelled: true, error: 'Cancelled' };
+    }
+    var convertedForCopy = scrolledForCopy
+      ? markdownForCopy.joinBlocks(scrolledForCopy.blocks, optionsForCopy, scrolledForCopy.full)
+      : markdownForCopy.toMarkdown(nodesForCopy, optionsForCopy);
+    if (!convertedForCopy.markdown.trim()) return { ok: false, empty: true, waitedMs: Date.now() - startedForCopy };
+    return {
+      ok: true,
+      markdown: convertedForCopy.markdown,
+      chars: convertedForCopy.chars,
+      truncated: convertedForCopy.truncated,
+      scrolled: Boolean(scrolledForCopy),
+      scrollCapped: Boolean(scrolledForCopy && scrolledForCopy.capped),
+      title: String(document.title || ''),
+      url: String(location.href || ''),
+      waitedMs: Date.now() - startedForCopy
+    };
+  }
+
+  // ---- Tool: page_save ----
+  // Saves a section of the page, or all of it, as a clip or a note. The copy is a macro copy step's
+  // (macroCopyForToolExec: visible text only, as Markdown, a long section scrolled to load its rows),
+  // so the model never types the content out, the saved text is the page's own, and Save as macro
+  // turns the call into a copy step and a save step with nothing to guess. The tool runs in the
+  // agent loop and asks the tab for the copy through context.copyPage; saving from the tab would
+  // stamp the change with that tab's sync id, and its own panel would skip it as an echo. The result
+  // holds no page text.
+  var PAGE_SAVE_FIND_MS_FOR_TOOL_EXEC = 3000;
+  var PAGE_SAVE_TITLE_CHARS_FOR_TOOL_EXEC = 200;
+  var PAGE_SAVE_SECTION_CHARS_FOR_TOOL_EXEC = 120;
+
+  async function pageSaveToolForToolExec(argsForSave, contextForSave) {
+    var argsIn = argsForSave || {};
+    var saveAs = String(argsIn.save_as || '').trim().toLowerCase();
+    if (saveAs !== 'clip' && saveAs !== 'note') return { ok: false, error: 'save_as must be "clip" or "note".' };
+    var title = typeof argsIn.title === 'string' ? argsIn.title.replace(/\s+/g, ' ').trim().slice(0, PAGE_SAVE_TITLE_CHARS_FOR_TOOL_EXEC) : '';
+    if (!title) return { ok: false, error: 'title is required.' };
+    // An empty or blank section means the whole page, never a heading named "".
+    var section = typeof argsIn.section === 'string' ? argsIn.section.replace(/\s+/g, ' ').trim() : '';
+    if (section.length > PAGE_SAVE_SECTION_CHARS_FOR_TOOL_EXEC) {
+      return { ok: false, error: 'section must be a heading of ' + PAGE_SAVE_SECTION_CHARS_FOR_TOOL_EXEC + ' characters or fewer, as the page shows it.' };
+    }
+    var repo = getPanelDataRepoForToolExec();
+    if (!repo || typeof repo.createClip !== 'function' || typeof repo.createNote !== 'function') return { ok: false, error: 'Database not ready' };
+    var ctxForSave = contextForSave || {};
+    if (typeof ctxForSave.copyPage !== 'function') return { ok: false, error: 'page_save is not available here: it runs in the agent loop, with a page to copy from.' };
+
+    var copy = await ctxForSave.copyPage({ from: section, timeoutMs: PAGE_SAVE_FIND_MS_FOR_TOOL_EXEC });
+    // A stop that lands after the copy came back must not save it: the saved result says cancelled.
+    if (!copy || copy.cancelled || (ctxForSave.signal && ctxForSave.signal.aborted)) return { ok: false, cancelled: true, error: 'Cancelled' };
+    if (!copy.ok) {
+      if (copy.not_found) {
+        var similar = Array.isArray(copy.similar) ? copy.similar.slice(0, 8) : [];
+        return {
+          ok: false,
+          error: 'No heading named "' + section + '" on the page, so nothing was saved.' +
+            (similar.length ? ' Headings with close names: ' + similar.map(function (name) { return '"' + name + '"'; }).join(', ') + '.' : '') +
+            ' Use page_read with mode "context" to see the headings, or omit section to save the whole page.'
+        };
+      }
+      if (copy.ambiguous) {
+        return { ok: false, error: 'The page has ' + (copy.count || 2) + ' headings named "' + section + '", so nothing was saved. Name a heading only one section has, or omit section to save the whole page.' };
+      }
+      if (copy.empty) return { ok: false, error: section ? 'The section "' + section + '" has no text yet, so nothing was saved.' : 'The page has no text to save.' };
+      return { ok: false, error: copy.error || 'The page could not be copied.' };
+    }
+
+    var markdown = String(copy.markdown || '');
+    var saved = null;
+    var duplicate = false;
+    try {
+      if (saveAs === 'clip') {
+        var created = await repo.createClip({
+          title: title,
+          payloadText: markdown,
+          mimeType: 'text/markdown',
+          // A whole page gets its own kind, so the Clips list does not call it a page element.
+          clipKind: section ? 'page' : 'whole-page',
+          sourceUrl: String(copy.url || ''),
+          sourceTitle: String(copy.title || ''),
+          sourceSelector: section
+        });
+        saved = created && created.clip;
+        duplicate = !!(created && created.duplicate);
+      } else {
+        var nowForSave = new Date().toISOString();
+        saved = await repo.createNote({
+          title: title,
+          body: markdown,
+          attachments: [],
+          tags: [],
+          noteType: 'user',
+          sourceChatId: null,
+          createdAt: nowForSave,
+          updatedAt: nowForSave
+        });
+      }
+    } catch (errForSave) {
+      return { ok: false, error: 'The ' + saveAs + ' could not be saved: ' + ((errForSave && errForSave.message) || 'unknown error') };
+    }
+    if (!saved || saved.id == null) return { ok: false, error: 'The ' + saveAs + ' could not be saved.' };
+
+    var resultForSave = {
+      ok: true,
+      saved_as: saveAs,
+      id: Number(saved.id),
+      title: String(saved.title || title),
+      chars: Number(copy.chars) || markdown.length,
+      page: { title: String(copy.title || ''), url: String(copy.url || '') }
+    };
+    if (duplicate) {
+      resultForSave.duplicate = true;
+      resultForSave.notice = 'The same text from this page was already saved as clip ' + resultForSave.id + ', so nothing new was added.';
+    }
+    if (copy.truncated) resultForSave.truncated = true;
+    if (copy.scrolled) resultForSave.scrolled = true;
+    if (copy.scrollCapped) {
+      resultForSave.scroll_capped = true;
+      resultForSave.notice = (resultForSave.notice ? resultForSave.notice + ' ' : '') + 'Scrolling the section stopped at the time limit, so rows after that are not in it.';
+    }
+    return resultForSave;
+  }
+
+  // ---- Tool: draft_macro ----
+  // The agent drafts a macro from the page steps the chat already took. It never passes steps:
+  // draftFromChat in agent/macroRules.js builds them from the saved messages, as Save as macro does,
+  // and the panel opens the review screen when the run ends, so nothing is saved until the user
+  // clicks Save. The loop passes context.draftMacro: the chat's saved messages, the id of the
+  // message that holds this call, how many calls that message holds, and how many draft_macro calls
+  // the run made before this one.
+  var DRAFT_MACRO_QUOTE_CHARS_FOR_TOOL_EXEC = 400;
+
+  function draftMacroToolForToolExec(argsForDraft, contextForDraft) {
+    var sourceForDraft = contextForDraft && contextForDraft.draftMacro;
+    if (!sourceForDraft || !Array.isArray(sourceForDraft.messages) || sourceForDraft.messageId == null) {
+      return { ok: false, error: 'draft_macro is not available here: it runs in the agent loop, with the chat\'s saved messages.' };
+    }
+    var rulesForDraft = (globalThis.ABChatAgent || {}).macroRules;
+    if (!rulesForDraft || typeof rulesForDraft.draftFromChat !== 'function') return { ok: false, error: 'The macro rules are not loaded.' };
+    // Calls beside it ran at the same time, so their results were not saved when it read the chat.
+    if (Number(sourceForDraft.callsInMessage) > 1) {
+      return { ok: false, error: 'Nothing was drafted. Call draft_macro on its own, after the results of your page steps are back.' };
+    }
+    var callsPerRunForDraft = rulesForDraft.LIMITS.draftCallsPerRun;
+    if (Number(sourceForDraft.earlierCalls) >= callsPerRunForDraft) {
+      return { ok: false, error: 'draft_macro already ran ' + callsPerRunForDraft + ' times in this run, so nothing was drafted. Stop, and tell the user what is still missing; the review screen shows your last draft.' };
+    }
+    var argsIn = argsForDraft || {};
+    if (argsIn.starts_at != null && typeof argsIn.starts_at !== 'string') return { ok: false, error: 'starts_at must be text: the first words of the user\'s message that asked for the task.' };
+    if (argsIn.title != null && typeof argsIn.title !== 'string') return { ok: false, error: 'title must be text.' };
+    if (argsIn.leave_out != null && !Array.isArray(argsIn.leave_out)) return { ok: false, error: 'leave_out must be a list of step numbers from your last draft.' };
+    var draftForTool = rulesForDraft.draftFromChat(sourceForDraft.messages, sourceForDraft.messageId, {
+      startsAt: String(argsIn.starts_at || '').slice(0, DRAFT_MACRO_QUOTE_CHARS_FOR_TOOL_EXEC),
+      leaveOut: Array.isArray(argsIn.leave_out) ? argsIn.leave_out : [],
+      title: String(argsIn.title || '')
+    });
+    return rulesForDraft.draftReport(draftForTool);
   }
 
   ns.executeTool = executeToolForToolExec;
@@ -17522,5 +18418,7 @@ self.onmessage = function (e) {
       return null;
     }
   };
+  // A macro run's find, wait and copy steps, run by content/pageToolRunner.js for offscreen/macroRun.js.
+  ns.macroOps = { find: macroFindForToolExec, wait: macroWaitForToolExec, copy: macroCopyForToolExec };
   globalScopeForToolExec.ABChatAgent = ns;
 })();

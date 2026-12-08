@@ -10,7 +10,7 @@
 // - a step on the Sign in button, clicked for real, loads a new page that answers the chat by
 //   itself ("Continue"), with the address change and without the query the form put the password in;
 // - a load the user did not cause (the address bar) shows the "page changed" card instead, and Stop
-//   takes it away without a request;
+//   takes it away without a request and brings back the panel the earlier page's step closed;
 // - I'm stuck opens the chat, and the message written there carries the comparison;
 // - a round that asks for a click on Sign in beside the step shows the step and never clicks;
 // - a control scrolled out of view gets the hint and Show me; a destructive one gets the warning;
@@ -23,7 +23,12 @@
 // after the previous step's click, was never reported, and the new page asked instead of answering,
 // so 5 checks fail. And against a gate (agent/pageMutatorBatchGate.js) with no page_guide rule: the
 // click in the "click and point" round ran, the form submitted under the step, and 6 of the 37
-// checks recorded fail before the suite stops.
+// checks recorded fail before the suite stops. And against a "page changed" card that did not carry
+// the earlier step's closed panel: Stop left the panel closed, and the suite stopped at the next
+// page, which never built one. Before the wait for the saved closed state below, that showed only
+// when the save beat the address-bar load, about one run in four. And against a panel state sync
+// whose first read applied the saved state over the open Stop had queued: the panel opened and
+// closed 17 ms later, one run in about twelve, and every run with the slowed read below.
 //
 // Set ABCHAT_TEST_SHOTS to a folder to save screenshots of the step and of the chat.
 import { writeFileSync } from 'node:fs';
@@ -82,6 +87,8 @@ export async function run({ extPath, urls }) {
         return chrome.evaluate(page, `typeof window.abchatMainInitNonce === 'string' && !!(window.ABChatContent && ABChatContent.pageGuide)`, contextId);
       }, (v) => v === true, { timeout: 15000 });
     };
+    // The panel's open state as saved for every tab, which decides whether the next page builds it.
+    const savedPanelOpen = () => chrome.evaluate(worker, `new Promise((r) => chrome.storage.local.get('abchat_panel_ui_state_field_isOpen', (all) => r(all.abchat_panel_ui_state_field_isOpen ? all.abchat_panel_ui_state_field_isOpen.value : null)))`);
     const sendFromComposer = async (text) => {
       await inPanel(`const ta = root.querySelector('.chat-textarea'); ta.value = ${JSON.stringify(text)}; ta.dispatchEvent(new Event('input', { bubbles: true })); return 1;`);
       await mouseClick('.send-btn');
@@ -224,6 +231,11 @@ export async function run({ extPath, urls }) {
     await waitForPanelReady(ext, page);
     await sendFromComposer('show me how to sign in');
     await checkSoon('a step is shown again', guide, (v) => !!v && typeof v === 'object' && v.instruction === 'Click Sign in.', { timeout: RUN_TIMEOUT_MS });
+    // The step closes the panel, and the closed state is saved for every tab a moment later. A user
+    // takes longer than that to reach the address bar, so the load waits for the save too; loading
+    // at once raced it, and the next page opened the panel or not depending on which won.
+    await checkSoon('the step closed the panel, and the closed state is saved', async () => ({ hid: (await guide())?.hidPanel, saved: await savedPanelOpen() }),
+      (v) => v.hid === true && v.saved === false, { timeout: 5000 });
     // Let any touch from the composer's click age out of the window the worker checks.
     worldNow = ext.isolatedContextId(page);
     const beforeTyped = await requestCount();
@@ -233,8 +245,19 @@ export async function run({ extPath, urls }) {
       (v) => !!v && typeof v === 'object' && v.resumed === true && v.doneLabel === 'Continue' && v.text.indexOf('The page changed while this step was showing: Click Sign in.') === 0, { timeout: 15000 });
     check('the card has no ring, since its control went with the old page', resumed && resumed.ring === null, resumed);
     await shoot('guide-1440-page-changed.png');
+    // This page never built the panel, so Stop builds it and opens it. The panel's first read of the
+    // saved state then races the open's own write, which waits 50 ms. One run in about twelve the read
+    // won with the old "closed" and shut the panel again. Storage reads in this world answer 150 ms
+    // late until the check is done, so the read always comes back after the write, with the old value.
+    await inTab(`(() => { const area = chrome.storage.local; const get = area.get; window.__abchatSlowGet = get; area.get = function (keys, done) { if (typeof done !== 'function') return get.call(area, keys); return get.call(area, keys, (res) => setTimeout(() => done(res), 150)); }; return 1; })()`);
     await clickBox(resumed.buttons.stop);
     await checkSoon('Stop takes it away', guide, (v) => v === null, { timeout: 5000 });
+    await checkSoon('and brings back the panel the step closed on the page before, and it stays open', async () => {
+      if ((await panelOpen()) !== true) return false;
+      await wait(600);
+      return panelOpen();
+    }, (v) => v === true, { timeout: 8000 });
+    await inTab(`(() => { if (window.__abchatSlowGet) { chrome.storage.local.get = window.__abchatSlowGet; delete window.__abchatSlowGet; } return 1; })()`);
     await wait(1500);
     check('and sends nothing', (await requestCount()) === beforeTyped, { before: beforeTyped, after: await requestCount() });
 

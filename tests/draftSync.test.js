@@ -495,3 +495,21 @@ test('the draft keeps the new-chat Guide me switch through normalize and seriali
   assert.notStrictEqual(on, off, 'flipping only the switch is a change other tabs must see');
   assert.strictEqual(JSON.parse(on).guideMe, true);
 });
+
+// "Let the agent finish" puts a link to the failed macro on its hand-off. It rides the new-chat draft
+// so a page load, or a send from another tab, still saves it on the message and the reply offers
+// Update macro. Checked against a copy of panelDraftSync.js whose normalizeDraft leaves macroRepair
+// out: this test fails there.
+test('the draft keeps the hand-off link to a macro, and the same link read back serializes the same', function () {
+  const link = { macroId: 7, failedIndex: 1, failedKind: 'not_found', macroFingerprint: 'abc12345-9', values: { phone: '0803', city: 'Lagos' } };
+  const kept = rulesForDraftTest.normalizeDraft({ text: 'I ran my macro', macroRepair: { link: link, firstLine: 'I ran my macro "Phone" on this page.', title: 'Phone', extra: 1 } });
+  assert.deepStrictEqual(kept.macroRepair, { link: link, firstLine: 'I ran my macro "Phone" on this page.', title: 'Phone' });
+  assert.notStrictEqual(kept.macroRepair.link, link, 'the draft holds its own copy');
+  assert.strictEqual(rulesForDraftTest.normalizeDraft({ text: 'x' }).macroRepair, null);
+  assert.strictEqual(rulesForDraftTest.normalizeDraft({ text: 'x', macroRepair: { link: link, firstLine: '  ' } }).macroRepair, null, 'no first line, no link');
+  assert.strictEqual(rulesForDraftTest.normalizeDraft({ text: 'x', macroRepair: { link: [1], firstLine: 'a' } }).macroRepair, null);
+  const withLink = rulesForDraftTest.serializeDraft({ text: 'hand-off', macroRepair: { link: link, firstLine: 'a' } });
+  const reordered = rulesForDraftTest.serializeDraft({ text: 'hand-off', macroRepair: { title: '', firstLine: 'a', link: { values: { city: 'Lagos', phone: '0803' }, macroFingerprint: 'abc12345-9', failedKind: 'not_found', failedIndex: 1, macroId: 7 } } });
+  assert.strictEqual(withLink, reordered, 'key order from storage does not read as a change');
+  assert.notStrictEqual(withLink, rulesForDraftTest.serializeDraft({ text: 'hand-off' }), 'dropping only the link is a change other tabs must see');
+});

@@ -287,10 +287,13 @@ button[disabled] { opacity: 0.55; cursor: default; }
     } catch (errForAside) { /* the step still shows; the user can close the panel */ }
   }
 
+  // A step carried over a page load may end on a page that never built the panel, since the panel
+  // was closed when it loaded, and setVisible does nothing without the panel's host.
   function restorePanelForPageGuide(stepForRestore) {
     if (!stepForRestore || !stepForRestore.hidPanel) return;
     const controllerForRestore = panelControllerForPageGuide();
     try {
+      if (controllerForRestore && typeof controllerForRestore.ensureReady === 'function') controllerForRestore.ensureReady();
       if (controllerForRestore && typeof controllerForRestore.setVisible === 'function') controllerForRestore.setVisible(true);
     } catch (errForRestore) { /* best effort */ }
   }
@@ -717,9 +720,9 @@ button[disabled] { opacity: 0.55; cursor: default; }
   // ---- Showing and ending a step ----
 
   // options: { chatId, runId, toolCallId, instruction, target, el, relocate, destructive, guideMe }, and
-  // for a step carried over a page load { resumed: true, before, startedAt, target }. A step handed over
-  // from a copy this one replaced passes { carried: true, before, startedAt, signatureBefore } with
-  // its element. Returns { ok }.
+  // for a step carried over a page load { resumed: true, before, startedAt, target, hidPanel }. A step
+  // handed over from a copy this one replaced passes { carried: true, before, startedAt,
+  // signatureBefore, hidPanel } with its element. Returns { ok }.
   function showForPageGuide(optionsForShow) {
     const optsForShow = optionsForShow || {};
     if (globalScopeForPageGuide.top !== globalScopeForPageGuide) return { ok: false, error: 'A step can only be shown in the page itself, not in an embedded frame.' };
@@ -769,6 +772,10 @@ button[disabled] { opacity: 0.55; cursor: default; }
     buildHostForPageGuide(stepForShow);
     layoutForPageGuide(stepForShow);
     movePanelAsideForPageGuide(stepForShow);
+    // A step carried over a page load or from a replaced copy keeps its first showing's record that
+    // it closed the panel, so Stop, Done or a message brings the panel back here too. Set after the
+    // move aside, so a panel this page opened anyway still moves out of the card's way.
+    if (carriedForShow && optsForShow.hidPanel === true) stepForShow.hidPanel = true;
     startTrackingForPageGuide(stepForShow);
     sendToWorkerForPageGuide({
       action: 'guideStepSet',
@@ -1130,6 +1137,7 @@ button[disabled] { opacity: 0.55; cursor: default; }
       resumed: true,
       before: pendingForResume.before,
       startedAt: pendingForResume.startedAt,
+      hidPanel: pendingForResume.hidPanel === true,
       guideMe: guideMeForResume,
       clicks: pendingForResume.clicks
     });
@@ -1196,6 +1204,7 @@ button[disabled] { opacity: 0.55; cursor: default; }
         guideMe: stepForHandOver.guideMe,
         resumed: stepForHandOver.resumed,
         carried: true,
+        hidPanel: stepForHandOver.hidPanel === true,
         before: stepForHandOver.before,
         startedAt: stepForHandOver.startedAt,
         signatureBefore: stepForHandOver.signatureBefore,

@@ -26,6 +26,9 @@ pnpm-debug.log*
 .env.*
 !.env.example
 
+# Test timing history: times belong to the machine that took them
+tests/.timings/
+
 # Coverage
 coverage/
 .nyc_output/

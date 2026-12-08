@@ -38,6 +38,9 @@
   // generate_questions makes up to three rounds of model calls in one tool call: the questions,
   // a review of them, and a fix for each one that fails its checks.
   var ITER_TOOL_QUIZ_TIMEOUT_MS_FOR_AGENT_RUN = 3 * 60 * 1000;
+  // page_save's copy waits for its section, then may scroll it for two minutes (the macro copy's
+  // copyScrollMs) to load its rows, so the flat 90 s would cut a long transcript off unsaved.
+  var ITER_TOOL_PAGE_SAVE_TIMEOUT_MS_FOR_AGENT_RUN = 3 * 60 * 1000;
   // The tools whose result may carry pictures for the chat model in _viewImages. The loop sends
   // them in the next request only and saves the result without them. A tool missing here has its
   // pictures dropped with no error; one that is here but should not be could put a page's bytes in
@@ -69,6 +72,9 @@
   var MAX_STREAM_RETRIES_FOR_AGENT_RUN = 3;
   var MAX_CONCURRENT_RUNS_FOR_AGENT_RUN = 3;
   var MIN_TOOL_DISPLAY_MS_FOR_AGENT_RUN = 1500;
+  // Only setToolDisplayWaitForTest changes this. Node tests have no one watching the chips, and
+  // the 1.5 s wait after every tool round was most of their run time.
+  var minToolDisplayMsForAgentRun = MIN_TOOL_DISPLAY_MS_FOR_AGENT_RUN;
   var TOOL_RESULT_API_MAX_CHARS_FOR_AGENT_RUN = 512000;
   var ERROR_NOTICE_MAX_CHARS_FOR_AGENT_RUN = 500;
 
@@ -381,8 +387,9 @@
         // capture delegation, which is not a logged page mutator.
         var idForDelegate = identityForDelegate || {};
         // A stop is passed on only to tabs with a page_act, a page_spreadsheet or a page_read with
-        // expand still running: those are the page tools that click.
-        var stoppableForDelegate = toolForDelegate === 'page_act' || toolForDelegate === 'page_spreadsheet'
+        // expand still running, the page tools that click, or a page_save's copy, which can scroll a
+        // section for two minutes.
+        var stoppableForDelegate = toolForDelegate === 'page_act' || toolForDelegate === 'page_spreadsheet' || toolForDelegate === '__macro_copy__'
           || (toolForDelegate === 'page_read' && !!argsForDelegate && argsForDelegate.expand === true);
         var tabsInFlightForDelegate = stoppableForDelegate
           && runForDelegate && runForDelegate.pageToolTabsInFlight instanceof Map && typeof targetTabIdForDelegate === 'number'
@@ -449,6 +456,15 @@
   var PAGE_DELEGATED_TOOLS_FOR_AGENT_RUN = {
     page_observe: true, page_act: true, page_read: true, page_spreadsheet: true, page_layout: true, page_guide: true
   };
+
+  // page_save copies in the target tab, with a macro copy step's __macro_copy__ (the tab hands only
+  // page_ and __macro_ names to its page-tool runner), and saves here. Saved from the tab, the new
+  // clip or note would carry that tab's sync id, and its own panel would skip the change as its echo.
+  function buildCopyPageForAgentRun(chatIdForCopy, identityForCopy) {
+    return function copyPageDelegatedForAgentRun(argsForCopy) {
+      return delegatePageToolForAgentRun('__macro_copy__', argsForCopy || {}, chatIdForCopy, identityForCopy);
+    };
+  }
 
   // The instruction of a page_guide call in this round that put a step on the page, or ''. A step
   // on the page ends the run, since the user acts next and their reply starts the next run.
@@ -1255,6 +1271,7 @@
       if (toolNameForCut === 'page_spreadsheet' && sheetIntentForCut !== 'read_range') errorForCut += ' Some cells may already be written, so read the range before writing it again.';
       else if (toolNameForCut === 'page_act') errorForCut += ' It may already have acted on the page, so check the page before repeating it.';
       else if (toolNameForCut === 'page_read' && toolArgsForCut && toolArgsForCut.expand === true) errorForCut += ' It may already have opened some replies on the page.';
+      else if (toolNameForCut === 'page_save') errorForCut += ' It may already have saved, so check the clips or notes before saving again.';
       return { ok: false, cancelled: true, error: errorForCut };
     }
 
@@ -1344,6 +1361,10 @@
     // Set true once any tool call this turn returned a non-error result (reads included); only used
     // to suppress the alarming "empty response" note.
     var hadSuccessfulToolCallForRun = false;
+    // draft_macro: the calls this run made, and the message holding the last one that drafted. The
+    // tab that sent the request opens the review screen for that draft when the run ends.
+    var draftMacroCallsForRun = 0;
+    var macroDraftMessageIdForRun = 0;
     // Set true once a MUTATING tool call (a create/edit, generated artifact, or page mutation)
     // succeeded this turn. Drives the empty-final-turn recovery: only when real action landed do we
     // retry for a confirmation or show the neutral "I took some actions" completion; a read-only or
@@ -1795,7 +1816,7 @@
 
         // Keep tool-step chips visible for a minimum window before the next model call.
         if (runStateForRun.toolsDoneAt > 0) {
-          var toolsRemainingForRun = MIN_TOOL_DISPLAY_MS_FOR_AGENT_RUN - (Date.now() - runStateForRun.toolsDoneAt);
+          var toolsRemainingForRun = minToolDisplayMsForAgentRun - (Date.now() - runStateForRun.toolsDoneAt);
           if (toolsRemainingForRun > 0) await delayForAgentRun(toolsRemainingForRun, controllerForRun.signal);
         }
 
@@ -2156,6 +2177,15 @@
                 ? keepingCaptureForAgentRun(captureScreenshotForRun, { chatId: chatId, toolCallId: tc.id, iteration: iterCount })
                 : captureScreenshotForRun,
               collectPageMedia: collectPageMediaForRun,
+              copyPage: buildCopyPageForAgentRun(chatId, { runId: runIdForRun, toolCallId: tc.id, iteration: iterCount }),
+              // draft_macro reads the steps from the chat's saved messages, up to the message that
+              // holds the call, which was saved before the round's tools ran.
+              draftMacro: tcNameForExec === 'draft_macro' ? {
+                messages: messagesForRun.slice(),
+                messageId: asstRecordPersisted ? asstRecordPersisted.id : null,
+                callsInMessage: toolCallsForLoop.length,
+                earlierCalls: draftMacroCallsForRun++
+              } : null,
               // page_view, take_screenshot, web_fetch and read have a picture described in words for a
               // model that cannot see it, and show it through viewBudget to one that can.
               vision: visionForRun,
@@ -2175,6 +2205,8 @@
             toolExecTimeoutMsForRun = Math.max(toolExecTimeoutMsForRun, ITER_TOOL_IMAGE_TIMEOUT_MS_FOR_AGENT_RUN);
           } else if (nameForTimeout === 'view_file' || nameForTimeout === 'page_view') {
             toolExecTimeoutMsForRun = Math.max(toolExecTimeoutMsForRun, ITER_TOOL_VIEW_TIMEOUT_MS_FOR_AGENT_RUN);
+          } else if (nameForTimeout === 'page_save') {
+            toolExecTimeoutMsForRun = Math.max(toolExecTimeoutMsForRun, ITER_TOOL_PAGE_SAVE_TIMEOUT_MS_FOR_AGENT_RUN);
           } else if (nameForTimeout === 'generate_questions') {
             toolExecTimeoutMsForRun = Math.max(toolExecTimeoutMsForRun, ITER_TOOL_QUIZ_TIMEOUT_MS_FOR_AGENT_RUN);
           } else if (nameForTimeout === 'page_spreadsheet' && agentNsForRun && typeof agentNsForRun.spreadsheetStepLimitMs === 'function') {
@@ -2311,6 +2343,10 @@
             }
           }
           if (toolMsgPersisted) messagesForRun.push(toolMsgPersisted);
+          if (tcNameForResult === 'draft_macro' && toolMsgPersisted && asstRecordPersisted
+              && toolResult && toolResult.ok === true && toolResult.drafted === true) {
+            macroDraftMessageIdForRun = Number(asstRecordPersisted.id) || 0;
+          }
           if (toolMsgPersisted && viewPicturesQueuedForCallForRun) pendingViewRecordsForRun.push(toolMsgPersisted);
           var parsedToolArgsForPostHook = {};
           try { parsedToolArgsForPostHook = JSON.parse(tc.function.arguments || '{}'); } catch (e) {}
@@ -2741,7 +2777,11 @@
       // Before stream_end, which makes every tab rebuild the chat total from the saved messages.
       await saveUnsavedSideCostForRun();
       flushStreamTextForAgentRun(chatId);
-      emitForAgentRun('stream_end', chatId, null);
+      // A draft from a run the user stopped is not opened for them; Review macro under the reply
+      // still opens it.
+      emitForAgentRun('stream_end', chatId, (macroDraftMessageIdForRun && !runStateForRun.userStopRequested)
+        ? { macroDraftMessageId: macroDraftMessageIdForRun }
+        : null);
       reportRunFinishedForAgentRun({
         chatId: chatId,
         initiatorTabId: typeof runStateForRun.initiatorTabId === 'number' ? runStateForRun.initiatorTabId : null,
@@ -2800,5 +2840,14 @@
   nsForAgentRun.ready = true;
   nsForAgentRun.activeRunCount = function () { return runsForAgentRun.size; };
   nsForAgentRun.compactNow = compactNowForAgentRun;
+  // Sets how long a tool round stays on screen before the next request. Tests only; the extension
+  // never calls it. It changes a variable in this closure, so it holds even after a test replaces
+  // globalThis.ABChatOffscreen with a stub.
+  nsForAgentRun.setToolDisplayWaitForTest = function (msForWait) {
+    if (typeof msForWait !== 'number' || !Number.isFinite(msForWait) || msForWait < 0) {
+      throw new TypeError('setToolDisplayWaitForTest needs a number of milliseconds, 0 or more');
+    }
+    minToolDisplayMsForAgentRun = msForWait;
+  };
   globalScopeForAgentRun.ABChatOffscreen = nsForAgentRun;
 })();

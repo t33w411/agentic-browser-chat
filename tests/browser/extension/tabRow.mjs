@@ -60,9 +60,16 @@ export async function run({ extPath, urls }) {
     await checkSoon('narrowed again: the fades follow the scroll position', fades,
       (f) => f.overflow > 0 && ((f.scrollLeft === 0 && f.start === 0 && f.end === 1) || (f.scrollLeft > 0 && f.start === 1)));
 
-    // A few pixels of overflow: the right fade is partial at the start and gone at the end.
+    // A few pixels of overflow: the right fade is partial at the start and gone at the end. The row
+    // widens with the window, so the window is widened by all but about 12px of the overflow it
+    // has at 530px. A fixed width stopped giving a small overflow when the Macros tab was added.
     await setViewport(530, 844, 1);
     await scrollTabs('start');
+    const overflowAt530 = (await fades()).overflow;
+    if (overflowAt530 > 20) {
+      await setViewport(530 + overflowAt530 - 12, 844, 1);
+      await scrollTabs('start');
+    }
     await checkSoon('a small overflow at the start: left off, right partly on', fades, (f) => f.overflow > 0 && f.overflow < 24 && f.start === 0 && f.end > 0 && f.end < 1);
     await scrollTabs('end');
     await checkSoon('a small overflow at the end: left on, right off', fades, (f) => f.start === 1 && f.end === 0);

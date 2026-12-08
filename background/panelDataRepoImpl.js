@@ -292,6 +292,12 @@
     return rulesForGuideStep.normalizeGuideStep(valueForGuideStep);
   }
 
+  function normalizeMacroRepairForPanelDataRepo(valueForMacroRepair) {
+    var rulesForMacroRepair = (globalThis.ABChatAgent || {}).macroRules;
+    if (!rulesForMacroRepair || typeof rulesForMacroRepair.normalizeRepairLink !== 'function') return null;
+    return rulesForMacroRepair.normalizeRepairLink(valueForMacroRepair);
+  }
+
   function normalizeMessageRecordForPanelDataRepo(chatIdForPanelDataRepo, messageInputForPanelDataRepo, fallbackTimestampForPanelDataRepo) {
     var inputForPanelDataRepo = messageInputForPanelDataRepo || {};
     var normalizedRoleForPanelDataRepo = normalizeMessageRoleForPanelDataRepo(inputForPanelDataRepo.role);
@@ -353,6 +359,10 @@
       // run starts. The loop adds the Guide me note from it in every later request and refuses page
       // actions in its run; a copy that drops it turns those off for that message.
       guideMe: inputForPanelDataRepo.guideMe === true,
+      // On the message "Let the agent finish" filled: which macro failed and where, so the chat's
+      // reply can update that macro. A copy that drops it leaves only Save as macro, which makes a
+      // second macro from the steps after the failure.
+      macroRepair: normalizeMacroRepairForPanelDataRepo(inputForPanelDataRepo.macroRepair),
       createdAt: normalizeChatTimestampForPanelDataRepo(inputForPanelDataRepo.createdAt, fallbackTimestampForPanelDataRepo || getIsoNowForPanelDataRepo())
     };
   }
@@ -1137,18 +1147,18 @@
     return notesForPanelDataRepo;
   }
 
-  async function createNoteForPanelDataRepo(noteInputForPanelDataRepo) {
-    var dbForPanelDataRepo = requireDbForPanelDataRepo();
-    var inputForPanelDataRepo = noteInputForPanelDataRepo || {};
+  // The row a new note is stored as. createNote and createClip both build it here, so a field added
+  // to notes is added once.
+  function noteRecordForCreateForPanelDataRepo(inputForRecord) {
+    var inputForPanelDataRepo = inputForRecord || {};
     var nowForPanelDataRepo = getIsoNowForPanelDataRepo();
-    var noteTypeForCreate = normalizeNoteTypeForPanelDataRepo(inputForPanelDataRepo.noteType);
     var clipFieldsForCreate = normalizeClipFieldsForPanelDataRepo(inputForPanelDataRepo, null);
-    var recordForPanelDataRepo = {
+    return {
       title: String(inputForPanelDataRepo.title || ''),
       body: String(inputForPanelDataRepo.body || ''),
       tags: normalizeTagsForPanelDataRepo(inputForPanelDataRepo.tags),
       attachments: normalizeAttachmentsForPanelDataRepo(inputForPanelDataRepo.attachments),
-      noteType: noteTypeForCreate,
+      noteType: normalizeNoteTypeForPanelDataRepo(inputForPanelDataRepo.noteType),
       sourceChatId: inputForPanelDataRepo.sourceChatId != null ? inputForPanelDataRepo.sourceChatId : null,
       starred: inputForPanelDataRepo.starred === true,
       clipKind: clipFieldsForCreate.clipKind,
@@ -1161,6 +1171,12 @@
       createdAt: normalizeTimestampForPanelDataRepo(inputForPanelDataRepo.createdAt, nowForPanelDataRepo),
       updatedAt: normalizeTimestampForPanelDataRepo(inputForPanelDataRepo.updatedAt, nowForPanelDataRepo)
     };
+  }
+
+  async function createNoteForPanelDataRepo(noteInputForPanelDataRepo) {
+    var dbForPanelDataRepo = requireDbForPanelDataRepo();
+    var recordForPanelDataRepo = noteRecordForCreateForPanelDataRepo(noteInputForPanelDataRepo);
+    var noteTypeForCreate = recordForPanelDataRepo.noteType;
     var noteIdForPanelDataRepo = await dbForPanelDataRepo.notes.add(recordForPanelDataRepo);
     // Clips are snapshots with a read-only body, so they never accumulate version history.
     if (noteTypeForCreate !== 'clip') {
@@ -1174,6 +1190,138 @@
       await trimNoteVersionsForPanelDataRepo(dbForPanelDataRepo, noteIdForPanelDataRepo);
     }
     return dbForPanelDataRepo.notes.get(noteIdForPanelDataRepo);
+  }
+
+  // ---- Clips ----
+  //
+  // Every clip is made by createClip: the panel's capture surfaces, the agent's page_save and a
+  // macro's Save clip step. A clip's row holds a short excerpt in body, and the whole payload is an
+  // attachment blob, so listing notes never ships a page's worth of text to every panel.
+
+  var CLIP_EXCERPT_CHARS_FOR_PANEL_DATA_REPO = 500;
+  var CLIP_TITLE_CHARS_FOR_PANEL_DATA_REPO = 200;
+
+  // The excerpt keeps the payload's line breaks, with runs of spaces and of blank lines cut down, so
+  // the list's preview can find each Markdown heading and drop its marks. On one line, every heading
+  // after the first showed its "#". buildClipExcerptForPanelRuntime makes a chip's excerpt the same way.
+  function clipExcerptForPanelDataRepo(payloadTextForExcerpt) {
+    var textForExcerpt = String(payloadTextForExcerpt || '')
+      .replace(/\r\n?/g, '\n')
+      .replace(/[^\S\n]+/g, ' ')
+      .replace(/ ?\n ?/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    if (textForExcerpt.length <= CLIP_EXCERPT_CHARS_FOR_PANEL_DATA_REPO) return textForExcerpt;
+    return textForExcerpt.slice(0, CLIP_EXCERPT_CHARS_FOR_PANEL_DATA_REPO - 3) + '...';
+  }
+
+  // Excerpts are compared with their spacing collapsed. A clip saved before excerpts kept their line
+  // breaks holds its text on one line, cut at another place, so when the shorter of the two was cut
+  // it only has to start the longer one.
+  function flatClipExcerptForPanelDataRepo(excerptForFlat) {
+    var textForFlat = String(excerptForFlat || '').replace(/\s+/g, ' ').trim();
+    var cutForFlat = textForFlat.length > 3 && textForFlat.slice(-3) === '...';
+    return { text: cutForFlat ? textForFlat.slice(0, -3).trim() : textForFlat, cut: cutForFlat };
+  }
+
+  function sameClipExcerptForPanelDataRepo(firstExcerpt, secondExcerpt) {
+    var firstFlat = flatClipExcerptForPanelDataRepo(firstExcerpt);
+    var secondFlat = flatClipExcerptForPanelDataRepo(secondExcerpt);
+    if (firstFlat.text === secondFlat.text && firstFlat.cut === secondFlat.cut) return true;
+    var shorterFlat = firstFlat.text.length <= secondFlat.text.length ? firstFlat : secondFlat;
+    var longerFlat = shorterFlat === firstFlat ? secondFlat : firstFlat;
+    return shorterFlat.cut && shorterFlat.text.length > 0 && longerFlat.text.indexOf(shorterFlat.text) === 0;
+  }
+
+  function clipPayloadNameForPanelDataRepo(clipKindForName, mimeTypeForName) {
+    var mimeForName = String(mimeTypeForName || '');
+    var kindForName = String(clipKindForName || '');
+    if (mimeForName.indexOf('image/') === 0) return 'clip-' + (kindForName || 'image') + '.' + (mimeForName.split('/')[1] || 'png');
+    if (mimeForName === 'text/html') return 'clip-' + (kindForName || 'page') + '.html';
+    if (mimeForName === 'text/markdown') return 'clip-' + (kindForName || 'page') + '.md';
+    if (mimeForName === 'application/json') return 'clip-' + (kindForName || 'data') + '.json';
+    return 'clip-' + (kindForName || 'text') + '.txt';
+  }
+
+  // The same capture saved twice is skipped: same source address, same section or selector, same
+  // payload size and same excerpt. Matching on the row's own fields means no blob is read. Clips are
+  // found through the noteType index, and the retention sweep keeps unstarred ones to 30 days.
+  async function findDuplicateClipForPanelDataRepo(dbForDup, candidateForDup) {
+    var sourceUrlForDup = String(candidateForDup.sourceUrl || '');
+    var selectorForDup = String(candidateForDup.sourceSelector || '');
+    var sizeForDup = Number(candidateForDup.clipPayloadSize) || 0;
+    var excerptForDup = String(candidateForDup.body || '');
+    if (!sourceUrlForDup && !selectorForDup && !excerptForDup) return null;
+    var matchesForDup = await dbForDup.notes
+      .where('noteType').equals('clip')
+      .filter(function (clipForDup) {
+        return String(clipForDup.sourceUrl || '') === sourceUrlForDup
+          && String(clipForDup.sourceSelector || '') === selectorForDup
+          && (Number(clipForDup.clipPayloadSize) || 0) === sizeForDup
+          && sameClipExcerptForPanelDataRepo(clipForDup.body, excerptForDup);
+      })
+      .toArray();
+    return matchesForDup.length ? matchesForDup[0] : null;
+  }
+
+  // input: { title, payloadText | blobId, payloadSize, excerpt, payloadName, mimeType, clipKind,
+  // sourceUrl, sourceTitle, sourceSelector, sourceHtmlFormat }. payloadText is stored as a new blob;
+  // blobId reuses a blob the caller already has (an attached chip's), with payloadSize and excerpt
+  // from the caller, since its bytes are not read here. Resolves { clip, duplicate }: the new row,
+  // or the clip already holding the same capture. The duplicate check and both writes share one
+  // transaction, so two saves at once cannot both add, and a failed row leaves no blob behind.
+  async function createClipForPanelDataRepo(clipInputForPanelDataRepo) {
+    var dbForClip = requireDbForPanelDataRepo();
+    var inputForClip = clipInputForPanelDataRepo || {};
+    var payloadTextForClip = typeof inputForClip.payloadText === 'string' ? inputForClip.payloadText : '';
+    var existingBlobIdForClip = Number(inputForClip.blobId);
+    var hasBlobForClip = Number.isInteger(existingBlobIdForClip) && existingBlobIdForClip > 0;
+    // Whitespace alone is no capture, and a clip of it would read as an empty page.
+    if (!payloadTextForClip.trim() && !hasBlobForClip) throw new Error('There is nothing to save as a clip.');
+    var clipKindForClip = String(inputForClip.clipKind || 'page');
+    var mimeTypeForClip = String(inputForClip.mimeType || 'text/plain');
+    var payloadSizeForClip = payloadTextForClip ? payloadTextForClip.length : (Number(inputForClip.payloadSize) || 0);
+    var excerptForClip = payloadTextForClip
+      ? clipExcerptForPanelDataRepo(payloadTextForClip)
+      : String(inputForClip.excerpt || '');
+    var titleForClip = String(inputForClip.title || '').replace(/\s+/g, ' ').trim().slice(0, CLIP_TITLE_CHARS_FOR_PANEL_DATA_REPO) || 'Clip';
+    var payloadNameForClip = String(inputForClip.payloadName || '').trim() || clipPayloadNameForPanelDataRepo(clipKindForClip, mimeTypeForClip);
+    var nowForClip = getIsoNowForPanelDataRepo();
+    var recordForClip = {
+      title: titleForClip,
+      body: excerptForClip,
+      tags: [],
+      attachments: [],
+      noteType: 'clip',
+      sourceChatId: null,
+      clipKind: clipKindForClip,
+      sourceUrl: String(inputForClip.sourceUrl || ''),
+      sourceTitle: String(inputForClip.sourceTitle || ''),
+      sourceSelector: String(inputForClip.sourceSelector || ''),
+      sourceHtmlFormat: String(inputForClip.sourceHtmlFormat || ''),
+      capturedAt: nowForClip,
+      clipPayloadSize: payloadSizeForClip,
+      createdAt: nowForClip,
+      updatedAt: nowForClip
+    };
+    var duplicateForClip = null;
+    var newIdForClip = null;
+    await dbForClip.transaction('rw', dbForClip.notes, dbForClip.attachmentBlobs, async function () {
+      duplicateForClip = await findDuplicateClipForPanelDataRepo(dbForClip, recordForClip);
+      if (duplicateForClip) return;
+      var blobIdForClip = hasBlobForClip ? existingBlobIdForClip : await dbForClip.attachmentBlobs.add(normalizeAttachmentBlobRecordForPanelDataRepo({
+        name: payloadNameForClip,
+        kind: 'clip',
+        mimeType: mimeTypeForClip,
+        size: payloadTextForClip.length,
+        textContent: payloadTextForClip,
+        createdAt: nowForClip
+      }));
+      recordForClip.attachments = [{ name: payloadNameForClip, refId: blobIdForClip }];
+      newIdForClip = await dbForClip.notes.add(noteRecordForCreateForPanelDataRepo(recordForClip));
+    });
+    if (duplicateForClip) return { clip: duplicateForClip, duplicate: true };
+    return { clip: await dbForClip.notes.get(newIdForClip), duplicate: false };
   }
 
   async function updateNoteForPanelDataRepo(idForPanelDataRepo, patchForPanelDataRepo, optionsForPanelDataRepo) {
@@ -1549,6 +1697,185 @@
     return dbForPanelDataRepo.messages.get(numericIdForPanelDataRepo);
   }
 
+  // ---- Macros: saved page steps a user runs with one click ----
+
+  var MACRO_PAGE_MAX_FOR_PANEL_DATA_REPO = 100;
+
+  function macroRulesForPanelDataRepo() {
+    var rulesForMacros = (globalScopeForPanelDataRepo.ABChatAgent || {}).macroRules;
+    if (!rulesForMacros || typeof rulesForMacros.validateMacro !== 'function') throw new Error('Macro rules are not loaded.');
+    return rulesForMacros;
+  }
+
+  // The macro's content checked and copied field by field, so a record never holds more than
+  // agent/macroRules.js allows, whoever wrote it.
+  function checkedMacroContentForPanelDataRepo(inputForCheck) {
+    var checkedForMacro = macroRulesForPanelDataRepo().validateMacro(inputForCheck);
+    if (!checkedForMacro.ok) throw new Error(checkedForMacro.errors.join(' '));
+    return checkedForMacro.macro;
+  }
+
+  function isSlugTakenErrorForPanelDataRepo(errForSlug) {
+    var nameForSlug = errForSlug && (errForSlug.name || (errForSlug.inner && errForSlug.inner.name));
+    return nameForSlug === 'ConstraintError';
+  }
+
+  // options: { origin, scope: 'site' | 'others', limit, offset }. 'site' is the macros saved for
+  // origin, newest first, as an index range. 'others' walks every macro newest first and skips
+  // origin's, stopping once the page is full.
+  async function listMacrosForPanelDataRepo(optionsForList) {
+    var dbForList = requireDbForPanelDataRepo();
+    var optsForList = optionsForList || {};
+    var originForList = String(optsForList.origin || '');
+    var limitForList = Math.min(MACRO_PAGE_MAX_FOR_PANEL_DATA_REPO, Math.max(1, Number(optsForList.limit) || 50));
+    var offsetForList = Math.max(0, Number(optsForList.offset) || 0);
+    if (optsForList.scope === 'site') {
+      if (!originForList) return [];
+      return dbForList.macros
+        .where('[origin+updatedAt]').between([originForList, Dexie.minKey], [originForList, Dexie.maxKey])
+        .reverse().offset(offsetForList).limit(limitForList).toArray();
+    }
+    var rowsForList = [];
+    var skippedForList = 0;
+    await dbForList.macros.orderBy('updatedAt').reverse()
+      .until(function () { return rowsForList.length >= limitForList; })
+      .each(function (rowForList) {
+        if (originForList && rowForList.origin === originForList) return;
+        if (skippedForList < offsetForList) { skippedForList++; return; }
+        rowsForList.push(rowForList);
+      });
+    return rowsForList;
+  }
+
+  async function getMacroForPanelDataRepo(idForGet) {
+    var dbForGet = requireDbForPanelDataRepo();
+    var numericIdForGet = Number(idForGet);
+    if (!Number.isFinite(numericIdForGet)) return null;
+    return (await dbForGet.macros.get(numericIdForGet)) || null;
+  }
+
+  async function getMacroBySlugForPanelDataRepo(slugForGet) {
+    var dbForGet = requireDbForPanelDataRepo();
+    var slugTextForGet = String(slugForGet || '').trim().toLowerCase();
+    if (!slugTextForGet) return null;
+    return (await dbForGet.macros.where('slug').equals(slugTextForGet).first()) || null;
+  }
+
+  async function createMacroForPanelDataRepo(inputForCreate) {
+    var dbForCreate = requireDbForPanelDataRepo();
+    var contentForCreate = checkedMacroContentForPanelDataRepo(inputForCreate);
+    var nowForCreate = getIsoNowForPanelDataRepo();
+    var recordForCreate = Object.assign({}, contentForCreate, {
+      createdAt: nowForCreate,
+      updatedAt: nowForCreate,
+      lastRunAt: '',
+      lastRunStatus: '',
+      lastRunReason: '',
+      runCount: 0
+    });
+    try {
+      recordForCreate.id = await dbForCreate.macros.add(recordForCreate);
+    } catch (errForCreate) {
+      if (isSlugTakenErrorForPanelDataRepo(errForCreate)) throw new Error('Another macro already uses /' + contentForCreate.slug + '.');
+      throw errForCreate;
+    }
+    return recordForCreate;
+  }
+
+  // input: the macro's whole content, as the editor saves it. The run fields are kept.
+  async function updateMacroForPanelDataRepo(idForUpdate, inputForUpdate) {
+    var dbForUpdate = requireDbForPanelDataRepo();
+    var existingForUpdate = await dbForUpdate.macros.get(Number(idForUpdate));
+    if (!existingForUpdate) throw new Error('That macro no longer exists.');
+    var contentForUpdate = checkedMacroContentForPanelDataRepo(inputForUpdate);
+    var recordForUpdate = Object.assign({}, contentForUpdate, {
+      id: existingForUpdate.id,
+      createdAt: existingForUpdate.createdAt || getIsoNowForPanelDataRepo(),
+      updatedAt: getIsoNowForPanelDataRepo(),
+      lastRunAt: existingForUpdate.lastRunAt || '',
+      lastRunStatus: existingForUpdate.lastRunStatus || '',
+      lastRunReason: existingForUpdate.lastRunReason || '',
+      runCount: Number(existingForUpdate.runCount) || 0
+    });
+    try {
+      await dbForUpdate.macros.put(recordForUpdate);
+    } catch (errForUpdate) {
+      if (isSlugTakenErrorForPanelDataRepo(errForUpdate)) throw new Error('Another macro already uses /' + contentForUpdate.slug + '.');
+      throw errForUpdate;
+    }
+    return recordForUpdate;
+  }
+
+  async function deleteMacroForPanelDataRepo(idForDelete) {
+    var dbForDelete = requireDbForPanelDataRepo();
+    var numericIdForDelete = Number(idForDelete);
+    if (!Number.isFinite(numericIdForDelete)) return false;
+    await dbForDelete.transaction('rw', dbForDelete.macros, dbForDelete.macroRuns, async function () {
+      await dbForDelete.macroRuns.where('macroId').equals(numericIdForDelete).delete();
+      await dbForDelete.macros.delete(numericIdForDelete);
+    });
+    return true;
+  }
+
+  function clipTextForPanelDataRepo(textForClip, capForClip) {
+    var textForClipped = String(textForClip == null ? '' : textForClip);
+    return textForClipped.length > capForClip ? textForClipped.slice(0, capForClip) : textForClipped;
+  }
+
+  // run: { macroId, startedAt, finishedAt, status, failedStep, reason, steps: [{ status, ms, detail }] }.
+  // Saves the run, keeps the macro's newest runs only, and stamps the macro with how it went, in
+  // one transaction. A run moves its macro to the top of the list, since updatedAt orders it.
+  async function addMacroRunForPanelDataRepo(runForAdd) {
+    var dbForAdd = requireDbForPanelDataRepo();
+    var inputForAdd = runForAdd || {};
+    var macroIdForAdd = Number(inputForAdd.macroId);
+    if (!Number.isFinite(macroIdForAdd)) throw new Error('A run needs its macro.');
+    var keptForAdd = (macroRulesForPanelDataRepo().LIMITS || {}).runsKept || 20;
+    var statusForAdd = ['ok', 'failed', 'stopped'].indexOf(inputForAdd.status) !== -1 ? inputForAdd.status : 'failed';
+    var recordForAdd = {
+      macroId: macroIdForAdd,
+      startedAt: String(inputForAdd.startedAt || getIsoNowForPanelDataRepo()),
+      finishedAt: String(inputForAdd.finishedAt || getIsoNowForPanelDataRepo()),
+      status: statusForAdd,
+      failedStep: Number.isInteger(inputForAdd.failedStep) ? inputForAdd.failedStep : -1,
+      reason: clipTextForPanelDataRepo(inputForAdd.reason, 400),
+      steps: (Array.isArray(inputForAdd.steps) ? inputForAdd.steps : []).slice(0, 100).map(function (stepForAdd) {
+        return {
+          status: clipTextForPanelDataRepo(stepForAdd && stepForAdd.status, 20),
+          ms: Math.max(0, Number(stepForAdd && stepForAdd.ms) || 0),
+          detail: clipTextForPanelDataRepo(stepForAdd && stepForAdd.detail, 200)
+        };
+      })
+    };
+    await dbForAdd.transaction('rw', dbForAdd.macros, dbForAdd.macroRuns, async function () {
+      var macroForAdd = await dbForAdd.macros.get(macroIdForAdd);
+      if (!macroForAdd) return;
+      recordForAdd.id = await dbForAdd.macroRuns.add(recordForAdd);
+      var oldKeysForAdd = await dbForAdd.macroRuns
+        .where('[macroId+startedAt]').between([macroIdForAdd, Dexie.minKey], [macroIdForAdd, Dexie.maxKey])
+        .reverse().offset(keptForAdd).primaryKeys();
+      if (oldKeysForAdd.length) await dbForAdd.macroRuns.bulkDelete(oldKeysForAdd);
+      await dbForAdd.macros.update(macroIdForAdd, {
+        lastRunAt: recordForAdd.finishedAt,
+        lastRunStatus: recordForAdd.status,
+        lastRunReason: recordForAdd.reason,
+        runCount: (Number(macroForAdd.runCount) || 0) + 1,
+        updatedAt: recordForAdd.finishedAt
+      });
+    });
+    return recordForAdd;
+  }
+
+  async function listMacroRunsForPanelDataRepo(macroIdForRuns, limitForRuns) {
+    var dbForRuns = requireDbForPanelDataRepo();
+    var macroIdNumberForRuns = Number(macroIdForRuns);
+    if (!Number.isFinite(macroIdNumberForRuns)) return [];
+    var capForRuns = Math.min(MACRO_PAGE_MAX_FOR_PANEL_DATA_REPO, Math.max(1, Number(limitForRuns) || 20));
+    return dbForRuns.macroRuns
+      .where('[macroId+startedAt]').between([macroIdNumberForRuns, Dexie.minKey], [macroIdNumberForRuns, Dexie.maxKey])
+      .reverse().limit(capForRuns).toArray();
+  }
+
   nsForPanelDataRepo.panelDataRepo = {
     listChats:                    listChatsForPanelDataRepo,
     listChatsMeta:                listChatsMetaForPanelDataRepo,
@@ -1565,6 +1892,7 @@
     bulkReplaceMessagesFromIndex: bulkReplaceMessagesFromIndexForPanelDataRepo,
     listNotes:                    listNotesForPanelDataRepo,
     createNote:                   createNoteForPanelDataRepo,
+    createClip:                   createClipForPanelDataRepo,
     updateNote:                   updateNoteForPanelDataRepo,
     deleteNote:                   deleteNoteForPanelDataRepo,
     listNoteVersions:             listNoteVersionsForPanelDataRepo,
@@ -1589,7 +1917,15 @@
     getQuestion:                  getQuestionForPanelDataRepo,
     pruneOrphanedBlobs:           pruneOrphanedBlobsForPanelDataRepo,
     deleteChatsOlderThan:         deleteChatsOlderThanForPanelDataRepo,
-    deleteClipsOlderThan:         deleteClipsOlderThanForPanelDataRepo
+    deleteClipsOlderThan:         deleteClipsOlderThanForPanelDataRepo,
+    listMacros:                   listMacrosForPanelDataRepo,
+    getMacro:                     getMacroForPanelDataRepo,
+    getMacroBySlug:               getMacroBySlugForPanelDataRepo,
+    createMacro:                  createMacroForPanelDataRepo,
+    updateMacro:                  updateMacroForPanelDataRepo,
+    deleteMacro:                  deleteMacroForPanelDataRepo,
+    addMacroRun:                  addMacroRunForPanelDataRepo,
+    listMacroRuns:                listMacroRunsForPanelDataRepo
   };
 
   globalScopeForPanelDataRepo.ABChatShared = nsForPanelDataRepo;

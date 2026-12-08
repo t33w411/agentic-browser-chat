@@ -37,6 +37,8 @@ require('../agent/contextBuilder.js');
 require('../agent/client.js');
 require('../agent/researchMode.js');
 require('../offscreen/agentRun.js');
+// Tool rounds skip the loop's 1.5 s on-screen wait. agentRunTimers.test.js covers the wait.
+globalThis.ABChatOffscreen.setToolDisplayWaitForTest(0);
 
 const agentNsForTimersTest = globalThis.ABChatAgent;
 const realClientForTimersTest = agentNsForTimersTest.client;
@@ -75,13 +77,13 @@ function trackLongTimersForTest() {
 }
 
 // Runs one agent run whose model requests go to `streamCompletionForTest`, with `hooksForTest` as
-// the hook registry when one is given. Tool calls get a stub success. Resolves once the run has
-// emitted stream_end and its finally block has finished.
-function runLoopForTimersTest(streamCompletionForTest, hooksForTest, toolNamesForTest) {
+// the hook registry when one is given. Tool calls go to `executeToolForTest`, or get a stub success.
+// Resolves once the run has emitted stream_end and its finally block has finished.
+function runLoopForTimersTest(streamCompletionForTest, hooksForTest, toolNamesForTest, executeToolForTest) {
   const previousHooksForTimersTest = agentNsForTimersTest.hooks;
   const previousExecuteToolForTimersTest = agentNsForTimersTest.executeTool;
   agentNsForTimersTest.hooks = hooksForTest || previousHooksForTimersTest;
-  agentNsForTimersTest.executeTool = async function () { return { ok: true, results: [] }; };
+  agentNsForTimersTest.executeTool = executeToolForTest || async function () { return { ok: true, results: [] }; };
   const storeForTimersTest = [{ id: 1, chatId: 1, role: 'user', content: 'hello', md: 'hello' }];
   const signalsForTimersTest = [];
   globalThis.ABChatShared = {
@@ -218,4 +220,75 @@ test('a spreadsheet round gets a step limit sized to its cells', async function 
   assert.ok(armedForTest.indexOf(300000) !== -1, 'the 50-cell write round: ' + armedForTest.join(', '));
   assert.ok(armedForTest.indexOf(160000) !== -1, 'the 52-cell read round: ' + armedForTest.join(', '));
   assert.strictEqual(armedForTest.indexOf(90000), -1, 'neither round got the flat 90 s');
+});
+
+// After a tool round the loop holds the next request until the round's chips have been on screen
+// for a set time, 1.5 s in the extension. Every other loop test sets it to 0, so these two are the
+// only ones that run the wait. Checked against two broken copies of the loop. With the wait removed,
+// the first test failed (the request came 0 ms after the tool) and so did the second (no wait was
+// armed to stop). With the wait ignoring the stop, the second test failed: the run ended 4325 ms
+// after the stop.
+const offscreenNsForTimersTest = globalThis.ABChatOffscreen;
+const TOOL_CALL_REPLY_FOR_TIMERS_TEST = {
+  message: { role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'web_search', arguments: JSON.stringify({ query: 'q' }) } }] },
+  usage: null
+};
+
+test('the request after a tool round waits until the round has been on screen for the set time', async function () {
+  const waitMsForTest = 300;
+  const requestAtForTest = [];
+  let toolDoneAtForTest = 0;
+  offscreenNsForTimersTest.setToolDisplayWaitForTest(waitMsForTest);
+  try {
+    await runLoopForTimersTest(async function () {
+      requestAtForTest.push(Date.now());
+      if (requestAtForTest.length === 1) return TOOL_CALL_REPLY_FOR_TIMERS_TEST;
+      return { message: { role: 'assistant', content: 'Done.' }, usage: null };
+    }, null, null, async function () {
+      toolDoneAtForTest = Date.now();
+      return { ok: true, results: [] };
+    });
+  } finally {
+    offscreenNsForTimersTest.setToolDisplayWaitForTest(0);
+  }
+  assert.strictEqual(requestAtForTest.length, 2);
+  const heldMsForTest = requestAtForTest[1] - toolDoneAtForTest;
+  // A few ms of slack for timer rounding; the loop counts from a moment after the tool returned.
+  assert.ok(heldMsForTest >= waitMsForTest - 10, 'the second request came ' + heldMsForTest + ' ms after the tool');
+});
+
+test('a stop during the on-screen wait ends the run without waiting it out', async function () {
+  // An odd length, so the wait's timer is the only one armed between 4000 and 4321 ms.
+  const waitMsForTest = 4321;
+  const realSetTimeoutForTest = globalThis.setTimeout;
+  let stoppedAtForTest = 0;
+  let laterRequestLiveForTest = false;
+  globalThis.setTimeout = function (callbackForArm, msForArm) {
+    if (!stoppedAtForTest && Number(msForArm) > 4000 && Number(msForArm) <= waitMsForTest) {
+      stoppedAtForTest = Date.now();
+      realSetTimeoutForTest(function () {
+        chromeStubForTimersTest.listener({ action: 'offscreenCancelRequest', chatId: 1 }, {}, function () {});
+      }, 0);
+    }
+    return realSetTimeoutForTest.apply(null, arguments);
+  };
+  offscreenNsForTimersTest.setToolDisplayWaitForTest(waitMsForTest);
+  let requestsForTest = 0;
+  try {
+    await runLoopForTimersTest(async function (params) {
+      requestsForTest++;
+      if (requestsForTest === 1) return TOOL_CALL_REPLY_FOR_TIMERS_TEST;
+      // The real client's fetch throws at once on a signal that is already stopped.
+      if (params.signal.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
+      laterRequestLiveForTest = true;
+      return { message: { role: 'assistant', content: 'Done.' }, usage: null };
+    });
+  } finally {
+    globalThis.setTimeout = realSetTimeoutForTest;
+    offscreenNsForTimersTest.setToolDisplayWaitForTest(0);
+  }
+  const endedAtForTest = Date.now();
+  assert.ok(stoppedAtForTest > 0, 'the loop armed its on-screen wait');
+  assert.ok(endedAtForTest - stoppedAtForTest < 1000, 'the run ended ' + (endedAtForTest - stoppedAtForTest) + ' ms after the stop');
+  assert.strictEqual(laterRequestLiveForTest, false, 'no request went out unstopped after the stop');
 });

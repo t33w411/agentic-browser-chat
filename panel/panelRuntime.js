@@ -44,6 +44,7 @@
   var _exposedSetPopoutPositionsForPanelRuntime = null;
   var _exposedReclampPanelPositionForPanelRuntime = null;
   var _exposedHandleRemoteStreamEventForPanelRuntime = null;
+  var _exposedHandleMacroRunUpdateForPanelRuntime = null;
   var _exposedHandlePdfOcrJobEventForPanelRuntime = null;
   var _exposedRunDelegatedPageToolForPanelRuntime = null;
   // tools/pageGuide.js answers a chat through this when a guided step ends on the page, and asks the
@@ -620,6 +621,8 @@
         // Saved by the agent loop from the chat's Guide me switch. The loop adds the Guide me note from
         // it in every later request, so a fork or a resend that dropped it would change that message.
         guideMe: safeMessageForPanelRuntime.guideMe === true,
+        // On the message "Let the agent finish" filled, so the chat's replies offer Update macro.
+        macroRepair: normalizeMacroRepairForPanelRuntime(safeMessageForPanelRuntime.macroRepair),
         createdAt: typeof safeMessageForPanelRuntime.createdAt === 'string' ? safeMessageForPanelRuntime.createdAt : '',
         _persistedToDb: safeMessageForPanelRuntime._persistedToDb === false ? false : true
       };
@@ -640,6 +643,13 @@
       const textForGuideChip = keyForGuideChip && GUIDE_STEP_CHIP_TEXT_FOR_PANEL_RUNTIME[keyForGuideChip];
       if (!textForGuideChip) return '';
       return `<span class="m-chip m-chip-guide" title="${escHtml(textForGuideChip.title)}">${ic.guide12 || ''} ${escHtml(textForGuideChip.label)}</span>`;
+    }
+
+    // agent/macroRules.js's stored shape, or null. That file loads before this one.
+    function normalizeMacroRepairForPanelRuntime(valueForMacroRepair) {
+      const rulesForMacroRepair = (globalThis.ABChatAgent || {}).macroRules;
+      if (!rulesForMacroRepair || typeof rulesForMacroRepair.normalizeRepairLink !== 'function') return null;
+      return rulesForMacroRepair.normalizeRepairLink(valueForMacroRepair);
     }
 
     // agent/pageGuideRules.js's stored shape, or null. That file loads before this one.
@@ -1231,6 +1241,13 @@
         scheduleStoreRefreshForPanelRuntime("notes");
         scheduleStoreRefreshForPanelRuntime("tasks");
         scheduleStoreRefreshForPanelRuntime("questions");
+        // The agent drafted a macro: the review screen opens in the tab that sent the request, while
+        // it still shows that chat. Every other tab, and this one after a reload, has Review macro
+        // under the reply. reviewDraft leaves an editor that is already open alone.
+        const macroDraftIdForEnd = payloadForRemote && Number(payloadForRemote.macroDraftMessageId);
+        if (wasInitiatorForEnd && macroDraftIdForEnd > 0 && S.activeChatId === numericChatIdForRemote && macrosUiForPanelRuntime) {
+          macrosUiForPanelRuntime.reviewDraft(numericChatIdForRemote, macroDraftIdForEnd, true);
+        }
         return;
       }
     }
@@ -2247,6 +2264,93 @@
           rowForOpen.classList.remove('stg-row-flash');
         }, 1600);
       });
+    }
+
+    function showMacroToastForPanelRuntime(textForToast) {
+      const toastForMacro = ABChatContent && ABChatContent.ui && ABChatContent.ui.toast;
+      if (toastForMacro && typeof toastForMacro.show === 'function') toastForMacro.show(textForToast, { durationMs: 4500 });
+    }
+
+    // "Let the agent finish" after a macro failed: a new chat with the hand-off text in the chat
+    // box. The user reads it and presses Send, since it quotes text the page showed. Text already in
+    // the new chat's draft is kept, with the hand-off after it.
+    // The macro a hand-off came from, until its message is sent: { link, firstLine, title }. It is part
+    // of the composer draft (panel/panelDraftSync.js), so a reload or a send from another tab still
+    // saves it on the message. It goes once the box no longer holds the hand-off's first line, which
+    // names the macro and the step it stopped at, and a send clears it like the chips.
+    let composerMacroRepairForPanelRuntime = null;
+
+    function syncComposerMacroRepairUiForPanelRuntime() {
+      const slotForMacroUi = root.getElementById('composer-macro-chip');
+      if (!slotForMacroUi) return;
+      slotForMacroUi.classList.toggle('hidden', !composerMacroRepairForPanelRuntime);
+      const labelForMacroUi = slotForMacroUi.querySelector('.composer-research-chip-label');
+      if (labelForMacroUi) {
+        const titleForMacroUi = composerMacroRepairForPanelRuntime ? composerMacroRepairForPanelRuntime.title : '';
+        labelForMacroUi.textContent = titleForMacroUi ? 'Finishing: ' + titleForMacroUi : 'Finishing a macro';
+      }
+    }
+
+    function setComposerMacroRepairForPanelRuntime(valueForMacroRepair) {
+      const rulesForMacroRepair = getDraftSyncRulesForPanelRuntime();
+      composerMacroRepairForPanelRuntime = rulesForMacroRepair
+        ? rulesForMacroRepair.normalizeDraft({ macroRepair: valueForMacroRepair }).macroRepair
+        : null;
+      syncComposerMacroRepairUiForPanelRuntime();
+    }
+
+    // The link only while the text still holds the hand-off's first line, so a box the user cleared
+    // or rewrote never sends it.
+    function composerMacroRepairForTextForPanelRuntime(textForMacroRepair) {
+      const currentForMacroRepair = composerMacroRepairForPanelRuntime;
+      if (!currentForMacroRepair || !currentForMacroRepair.firstLine) return null;
+      return String(textForMacroRepair || '').indexOf(currentForMacroRepair.firstLine) !== -1 ? currentForMacroRepair : null;
+    }
+
+    // Typing that removes the hand-off's first line drops the link and its chip. The draft save the
+    // same keystroke schedules then writes it without the link.
+    function dropComposerMacroRepairIfGoneForPanelRuntime() {
+      if (!composerMacroRepairForPanelRuntime) return;
+      const taForMacroRepair = root.querySelector('.chat-textarea');
+      if (!composerMacroRepairForTextForPanelRuntime(taForMacroRepair ? taForMacroRepair.value : '')) {
+        setComposerMacroRepairForPanelRuntime(null);
+      }
+    }
+
+    // The chip's x: the message goes as a plain request, and its replies offer Save as macro.
+    function clearComposerMacroRepairForPanelRuntime() {
+      if (draftMountedScopeForPanelRuntime === draftScopeLockedForSendForPanelRuntime) return;
+      setComposerMacroRepairForPanelRuntime(null);
+      saveDraftForPanelRuntime();
+      const taForMacroClear = root.querySelector('.chat-textarea');
+      if (taForMacroClear && !taForMacroClear.disabled) taForMacroClear.focus();
+    }
+
+    // The send's macroRepair: the link, normalized, when the text still holds the hand-off's first line.
+    function takeMacroRepairForSendForPanelRuntime(textForRepair) {
+      const currentForRepair = composerMacroRepairForTextForPanelRuntime(textForRepair);
+      return currentForRepair ? normalizeMacroRepairForPanelRuntime(currentForRepair.link) : null;
+    }
+
+    async function handOffMacroToAgentForPanelRuntime(textForHandOff, repairForHandOff, titleForHandOff) {
+      const linkForHandOff = normalizeMacroRepairForPanelRuntime(repairForHandOff);
+      setTab('chats');
+      try { await switchInputDraftScopeForPanelRuntime(NEW_CHAT_DRAFT_SCOPE_FOR_PANEL_RUNTIME); } catch (errForHandOffScope) { /* newChat switches anyway */ }
+      newChat();
+      const textareaForHandOff = root.querySelector('.chat-textarea');
+      if (!textareaForHandOff || textareaForHandOff.disabled) return;
+      // Set before the input event below, whose draft save writes the link with the text.
+      setComposerMacroRepairForPanelRuntime(linkForHandOff
+        ? { link: linkForHandOff, firstLine: String(textForHandOff || '').split('\n')[0], title: String(titleForHandOff || '') }
+        : null);
+      const existingForHandOff = textareaForHandOff.value.trim();
+      textareaForHandOff.value = existingForHandOff ? existingForHandOff + '\n\n' + textForHandOff : textForHandOff;
+      updateAutoExpandForTextareaForPanelRuntime(textareaForHandOff);
+      textareaForHandOff.dispatchEvent(new Event('input', { bubbles: true }));
+      // Saved now, not after the input event's 300 ms pause: a reload straight after the click
+      // would otherwise lose the hand-off and its link.
+      saveDraftForPanelRuntime();
+      textareaForHandOff.focus();
     }
 
     // A fix's button for a chat too long for the model. The panel runs "/compact" itself.
@@ -3713,6 +3817,18 @@
       // so the assistant bubble can show a "Saved to memory" / "Saved as skill" badge
       // when one or more of those tool calls actually fired this turn.
       let memoryActionsSinceLastUserMsgForRender = { memory: false, skill: false };
+      // Whether the turn acted on a page, or read one and saved a note, so its reply offers Save as
+      // macro (agent/macroRules.js turns a page read and a note into copy and note steps).
+      let pageActSinceLastUserMsgForRender = false;
+      let pageReadSinceLastUserMsgForRender = false;
+      // The message "Let the agent finish" filled, once the chat reaches it. Every reply after it
+      // that acted on a page offers Update macro in place of Save as macro, since the agent may take
+      // several turns (it asks before a step that saves).
+      let macroRepairHandoffIdForRender = 0;
+      // The agent's draft_macro in this turn: the call waiting for its result, and the message holding
+      // the latest call that drafted, whose reply offers Review macro.
+      let macroDraftCallForRender = null;
+      let macroDraftIdSinceLastUserMsgForRender = 0;
 
       const pageChangesForRender = buildPageChangeGroupsForPanelRuntime(messages, S.activeChatId);
       pageChangeGroupsForPanelRuntime = pageChangesForRender.groups;
@@ -3782,11 +3898,23 @@
               '</div>' +
             '</div>'
           : '';
+        // Update macro in a chat finishing a macro, Review macro for the agent's draft_macro, and
+        // Save as macro for any other turn that acted on a page.
+        const pageActForFlush = asstMergeBuffer.some(function (b) { return b.pageAct; });
+        const macroDraftIdForFlush = asstMergeBuffer.reduce(function (latest, b) { return Math.max(latest, Number(b.macroDraftId) || 0); }, 0);
+        const macroHoverActionHtmlForFlush = pageActForFlush && last.macroRepairHandoffId
+          ? '<button class="msg-hover-action" data-action="update-macro" data-message-id="' + last.msgId + '" data-handoff-id="' + last.macroRepairHandoffId + '" title="Put the steps the agent took into the macro that failed">Update macro</button>'
+          : (macroDraftIdForFlush
+            ? '<button class="msg-hover-action" data-action="review-macro" data-draft-id="' + macroDraftIdForFlush + '" title="Check the macro the agent drafted from this chat, then save it">Review macro</button>'
+            : (pageActForFlush
+              ? '<button class="msg-hover-action" data-action="save-as-macro" data-message-id="' + last.msgId + '" title="Save these page steps to run again with one click">Save as macro</button>'
+              : ''));
         const hoverActionsHtmlForFlush =
           '<div class="msg-hover-actions" role="group" aria-label="Message actions">' +
             (hasGenImageForFlush ? '' : '<button class="msg-hover-action" data-action="copy-message" data-message-id="' + last.msgId + '">Copy</button>') +
             '<button class="msg-hover-action" data-action="hide-pair" data-pair-msg-id="' + last.pairMsgId + '">Hide</button>' +
             '<button class="msg-hover-action" data-action="fork-chat-from-message" data-message-id="' + last.msgId + '">Fork</button>' +
+            macroHoverActionHtmlForFlush +
           '</div>';
         const timestampHtmlForFlush = buildMessageTimestampHtmlForPanelRuntime(last.createdAt);
         const speakableTextForFlush = mergedMd.replace(/__blob:\d+__/g, '').trim();
@@ -3861,11 +3989,27 @@
           && Array.isArray(msg.tool_calls)
           && msg.tool_calls.length > 0;
         if (isToolRoleMessageForPanelRuntime || hasToolCallAssistantPayloadForPanelRuntime) {
+          // The result is the loop's own JSON, so "drafted":true is matched as written.
+          if (isToolRoleMessageForPanelRuntime && macroDraftCallForRender
+              && String(msg.tool_call_id) === macroDraftCallForRender.callId
+              && /"drafted"\s*:\s*true/.test(String(msg.content || ''))) {
+            macroDraftIdSinceLastUserMsgForRender = macroDraftCallForRender.messageId;
+          }
           if (hasToolCallAssistantPayloadForPanelRuntime) {
             for (var tcIdxForBadge = 0; tcIdxForBadge < msg.tool_calls.length; tcIdxForBadge++) {
               const classifiedForBadge = classifyToolCallForMemoryGuardForPanelRuntime(msg.tool_calls[tcIdxForBadge]);
               if (classifiedForBadge === 'memory') memoryActionsSinceLastUserMsgForRender.memory = true;
               else if (classifiedForBadge === 'skill') memoryActionsSinceLastUserMsgForRender.skill = true;
+              const fnForMacroBadge = msg.tool_calls[tcIdxForBadge] && msg.tool_calls[tcIdxForBadge].function;
+              // page_save copies and saves in one call, which Save as macro turns into a copy step and
+              // a clip or note step.
+              if (fnForMacroBadge && (fnForMacroBadge.name === 'page_act' || fnForMacroBadge.name === 'page_save')) pageActSinceLastUserMsgForRender = true;
+              if (fnForMacroBadge && fnForMacroBadge.name === 'page_read') pageReadSinceLastUserMsgForRender = true;
+              if (fnForMacroBadge && fnForMacroBadge.name === 'draft_macro') {
+                macroDraftCallForRender = { callId: String(msg.tool_calls[tcIdxForBadge].id), messageId: Number(msg.id) || 0 };
+              }
+              if (fnForMacroBadge && fnForMacroBadge.name === 'write' && pageReadSinceLastUserMsgForRender
+                  && /"type"\s*:\s*"note"/.test(String(fnForMacroBadge.arguments || ''))) pageActSinceLastUserMsgForRender = true;
             }
           }
           i++;
@@ -3885,6 +4029,10 @@
         if (msg.role === 'user' && S.hiddenPairIds.has(msg.id)) {
           flushAsstBuffer();
           memoryActionsSinceLastUserMsgForRender = { memory: false, skill: false };
+          pageActSinceLastUserMsgForRender = false;
+          pageReadSinceLastUserMsgForRender = false;
+          macroDraftCallForRender = null;
+          macroDraftIdSinceLastUserMsgForRender = 0;
           const hiddenIds = [];
           while (i < messages.length && messages[i].role === 'user' && S.hiddenPairIds.has(messages[i].id)) {
             hiddenIds.push(messages[i].id);
@@ -3933,6 +4081,9 @@
               searchSources: Array.isArray(msg.searchSources) ? msg.searchSources : [],
               savedMemory: memoryActionsSinceLastUserMsgForRender.memory,
               savedSkill: memoryActionsSinceLastUserMsgForRender.skill,
+              pageAct: pageActSinceLastUserMsgForRender,
+              macroDraftId: macroDraftIdSinceLastUserMsgForRender,
+              macroRepairHandoffId: macroRepairHandoffIdForRender,
               incomplete: Boolean(msg.incomplete)
             });
           }
@@ -3944,6 +4095,11 @@
         flushAsstBuffer();
         // Reset the per-turn memory/skill tracker now that we've entered a new turn.
         memoryActionsSinceLastUserMsgForRender = { memory: false, skill: false };
+        pageActSinceLastUserMsgForRender = false;
+        pageReadSinceLastUserMsgForRender = false;
+        macroDraftCallForRender = null;
+        macroDraftIdSinceLastUserMsgForRender = 0;
+        if (msg.macroRepair && msg.macroRepair.macroId) macroRepairHandoffIdForRender = Number(msg.id) || 0;
 
         const isEditingMessageForPanelRuntime = S.chatEditingMsgId === msg.id;
 
@@ -3958,7 +4114,11 @@
           : '';
         // A reply that ended a guided step. Its title says how, since the comparison sent with it is
         // not shown in the chat.
-        const guideChipHtmlForPanelRuntime = guideStepChipHtmlForPanelRuntime(msg.guideStep);
+        const guideChipHtmlForPanelRuntime = guideStepChipHtmlForPanelRuntime(msg.guideStep) +
+          // The message "Let the agent finish" filled. Not an attachment, so it carries no data-action.
+          (msg.macroRepair && msg.macroRepair.macroId
+            ? '<span class="m-chip m-chip-macro" title="Replies after this offer Update macro, which puts the steps the agent took into the macro that failed">Finishing a macro</span>'
+            : '');
         const chipsHtml = ((msg.chips || []).length || researchChipHtmlForPanelRuntime || guideChipHtmlForPanelRuntime)
           ? `<div class="msg-chips">${researchChipHtmlForPanelRuntime}${guideChipHtmlForPanelRuntime}${(msg.chips || []).map(function (c, chipIndexForPanelRuntime) {
               const chipTypeForPanelRuntime = String((c && c.type) || 'file').replace(/[^a-z0-9_-]/gi, '').toLowerCase();
@@ -4697,6 +4857,24 @@
     /* ============================================================
       TABS
     ============================================================ */
+    // A narrow panel scrolls its tab row, and an active tab past the edge looked as if no tab was
+    // open. The row is scrolled by hand: scrollIntoView can also scroll the page the panel sits on.
+    // The margin clears the edge fades in panel.css.
+    function revealActiveTabForPanelRuntime() {
+      const rowForReveal = root.querySelector('.panel-tabs');
+      const activeForReveal = rowForReveal && rowForReveal.querySelector('.tab-btn.active');
+      if (!rowForReveal || !activeForReveal || rowForReveal.scrollWidth <= rowForReveal.clientWidth) return;
+      const rowBoxForReveal = rowForReveal.getBoundingClientRect();
+      const tabBoxForReveal = activeForReveal.getBoundingClientRect();
+      if (!rowBoxForReveal.width) return;
+      const marginForReveal = 28;
+      if (tabBoxForReveal.left < rowBoxForReveal.left + marginForReveal) {
+        rowForReveal.scrollLeft -= rowBoxForReveal.left + marginForReveal - tabBoxForReveal.left;
+      } else if (tabBoxForReveal.right > rowBoxForReveal.right - marginForReveal) {
+        rowForReveal.scrollLeft += tabBoxForReveal.right - (rowBoxForReveal.right - marginForReveal);
+      }
+    }
+
     function setTab(tab, optionsForPanelRuntime) {
       const optsForTabForPanelRuntime = optionsForPanelRuntime || {};
       S.tab = tab;
@@ -4706,6 +4884,7 @@
       root.querySelectorAll('.tab-btn[data-tab]').forEach(b => {
         b.classList.toggle('active', b.dataset.tab === tab);
       });
+      revealActiveTabForPanelRuntime();
       root.querySelectorAll('.view').forEach(v => {
         v.classList.toggle('hidden', v.id !== 'view-' + tab);
       });
@@ -4728,6 +4907,9 @@
       }
       if (tab === 'skills') {
         loadSkillsViewForPanelRuntime();
+      }
+      if (tab === 'macros' && macrosUiForPanelRuntime) {
+        macrosUiForPanelRuntime.loadList();
       }
       if (tab === 'memory') {
         loadMemoryViewForPanelRuntime();
@@ -8444,14 +8626,16 @@
       });
     }
 
+    // The preview drops Markdown heading marks (panel/panelNoteExcerpt.js). Read per call, so a
+    // re-injected copy uses the new module, never one captured at load.
     function getNoteExcerptForPanelRuntime(noteBodyForPanelRuntime) {
-      const flattenedForPanelRuntime = String(noteBodyForPanelRuntime || '')
-        .replace(/\n+/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
+      const noteExcerptNsForPreview = (globalThis.ABChatContent || {}).noteExcerpt;
+      if (noteExcerptNsForPreview && typeof noteExcerptNsForPreview.preview === 'function') {
+        return noteExcerptNsForPreview.preview(noteBodyForPanelRuntime) || 'No content yet...';
+      }
+      const flattenedForPanelRuntime = String(noteBodyForPanelRuntime || '').slice(0, 4000).replace(/\s+/g, ' ').trim();
       if (!flattenedForPanelRuntime) return 'No content yet...';
-      if (flattenedForPanelRuntime.length <= 120) return flattenedForPanelRuntime;
-      return flattenedForPanelRuntime.slice(0, 117) + '...';
+      return flattenedForPanelRuntime.length <= 120 ? flattenedForPanelRuntime : flattenedForPanelRuntime.slice(0, 117) + '...';
     }
 
     const MONTH_ABBR_FOR_PANEL_RUNTIME = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
@@ -8822,6 +9006,13 @@
     async function executeStoreRefreshForPanelRuntime(storeNameForRefresh) {
       var repoForRefresh = getPanelDataRepoForPanelRuntime();
       if (!repoForRefresh) return;
+
+      // Macros hold no blobs and no in-memory store: an open list reloads, keeping its rows on
+      // screen until the new ones are read.
+      if (storeNameForRefresh === 'macros') {
+        if (macrosUiForPanelRuntime && S.tab === 'macros') macrosUiForPanelRuntime.loadList();
+        return;
+      }
 
       // Same reason as the incremental path: a bulk delete (retention sweep, delete-chats-older-than)
       // arrives here with no per-record ops, so pending chips have to be re-checked wholesale.
@@ -9952,6 +10143,7 @@
 
     const CLIP_KIND_LABELS_FOR_PANEL_RUNTIME = {
       page: 'page element',
+      'whole-page': 'whole page',
       paste: 'selection',
       tab: 'tab snapshot',
       screenshot: 'screenshot',
@@ -13018,7 +13210,8 @@
       record referenced by attachments[0].refId, with only a short excerpt in body.
       The excerpt keeps listNotes responses and the notes search index small; the
       agent reaches the payload via read type:'attachment' with the blob_id the note
-      read already discloses.
+      read already discloses. The repo's createClip makes every clip (this panel, the
+      agent's page_save and a macro's Save clip step), so the duplicate rule is one.
     ============================================================ */
     function getClipRecordForPanelRuntime(clipIdForClip) {
       const numericIdForClip = Number(clipIdForClip);
@@ -13037,12 +13230,16 @@
       return null;
     }
 
+    // Made like the repo's clip excerpt: line breaks kept, so the preview can drop heading marks.
     function buildClipExcerptForPanelRuntime(payloadTextForClip) {
-      const flattenedForClip = String(payloadTextForClip || '')
-        .replace(/\s+/g, ' ')
+      const textForClip = String(payloadTextForClip || '')
+        .replace(/\r\n?/g, '\n')
+        .replace(/[^\S\n]+/g, ' ')
+        .replace(/ ?\n ?/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
         .trim();
-      if (flattenedForClip.length <= CLIP_EXCERPT_LENGTH_FOR_PANEL_RUNTIME) return flattenedForClip;
-      return flattenedForClip.slice(0, CLIP_EXCERPT_LENGTH_FOR_PANEL_RUNTIME - 3) + '...';
+      if (textForClip.length <= CLIP_EXCERPT_LENGTH_FOR_PANEL_RUNTIME) return textForClip;
+      return textForClip.slice(0, CLIP_EXCERPT_LENGTH_FOR_PANEL_RUNTIME - 3) + '...';
     }
 
     function deriveClipTitleForPanelRuntime(inputForClipTitle) {
@@ -13061,28 +13258,6 @@
       return 'Clip';
     }
 
-    // Duplicate captures of the same element are silently skipped rather than piling up.
-    // Matching on source URL + selector + payload size + excerpt keeps this cheap (no blob
-    // reads) while still distinguishing a page whose content actually changed.
-    function findDuplicateClipIdForPanelRuntime(candidateForDup) {
-      const sourceUrlForDup = String(candidateForDup.sourceUrl || '');
-      const selectorForDup = String(candidateForDup.sourceSelector || '');
-      const sizeForDup = Number(candidateForDup.clipPayloadSize) || 0;
-      const excerptForDup = String(candidateForDup.body || '');
-      if (!sourceUrlForDup && !selectorForDup && !excerptForDup) return null;
-      const idsForDup = Object.keys(NOTE_STORE_FOR_PANEL_RUNTIME);
-      for (let iForDup = 0; iForDup < idsForDup.length; iForDup++) {
-        const existingForDup = NOTE_STORE_FOR_PANEL_RUNTIME[idsForDup[iForDup]];
-        if (!existingForDup || !isClipNoteTypeForPanelRuntime(existingForDup.noteType)) continue;
-        if (String(existingForDup.sourceUrl || '') !== sourceUrlForDup) continue;
-        if (String(existingForDup.sourceSelector || '') !== selectorForDup) continue;
-        if ((Number(existingForDup.clipPayloadSize) || 0) !== sizeForDup) continue;
-        if (String(existingForDup.body || '') !== excerptForDup) continue;
-        return Number(idsForDup[iForDup]);
-      }
-      return null;
-    }
-
     function showClipToastForPanelRuntime(messageForClipToast) {
       const toastForClip = ABChatContent && ABChatContent.ui && ABChatContent.ui.toast;
       if (toastForClip && typeof toastForClip.show === 'function') {
@@ -13090,21 +13265,22 @@
       }
     }
 
-    // Single entry point for every capture surface (content selector, selection context menu,
-    // input chip, message chip). Creates the payload blob when the caller does not already own
-    // one, writes the clip row, and folds it into the in-memory store / list / search index.
+    // Single entry point for every capture surface in the panel (content selector, selection
+    // context menu, input chip, message chip). The repo's createClip writes the payload blob, when
+    // the caller does not already own one, and the row, and skips a duplicate; this folds the new
+    // row into the in-memory store, list and search index, since this tab skips its own echo.
     async function saveClipForPanelRuntime(inputForSaveClip) {
       const safeInputForSaveClip = inputForSaveClip || {};
       const payloadTextForSaveClip = String(safeInputForSaveClip.payloadText || '');
       const existingBlobIdForSaveClip = Number(safeInputForSaveClip.blobId);
       const hasExistingBlobForSaveClip = Number.isFinite(existingBlobIdForSaveClip) && existingBlobIdForSaveClip > 0;
-      if (!payloadTextForSaveClip && !hasExistingBlobForSaveClip) {
+      if (!payloadTextForSaveClip.trim() && !hasExistingBlobForSaveClip) {
         showClipToastForPanelRuntime('Nothing to save.');
         return { ok: false };
       }
 
       const repoForSaveClip = getPanelDataRepoForPanelRuntime();
-      if (!repoForSaveClip || typeof repoForSaveClip.createNote !== 'function') {
+      if (!repoForSaveClip || typeof repoForSaveClip.createClip !== 'function') {
         showClipToastForPanelRuntime('Clip storage is not available.');
         return { ok: false };
       }
@@ -13117,77 +13293,39 @@
         sourceSelector: safeInputForSaveClip.sourceSelector,
         sourceUrl: safeInputForSaveClip.sourceUrl
       });
-      const nowIsoForSaveClip = new Date().toISOString();
-      const payloadSizeForSaveClip = hasExistingBlobForSaveClip && !payloadTextForSaveClip
-        ? Number(safeInputForSaveClip.payloadSize) || 0
-        : payloadTextForSaveClip.length;
-      const excerptForSaveClip = payloadTextForSaveClip
-        ? buildClipExcerptForPanelRuntime(payloadTextForSaveClip)
-        : String(safeInputForSaveClip.excerpt || '');
+      const useBlobForSaveClip = hasExistingBlobForSaveClip && !payloadTextForSaveClip.trim();
 
-      const duplicateIdForSaveClip = findDuplicateClipIdForPanelRuntime({
-        sourceUrl: safeInputForSaveClip.sourceUrl,
-        sourceSelector: safeInputForSaveClip.sourceSelector,
-        clipPayloadSize: payloadSizeForSaveClip,
-        body: excerptForSaveClip
-      });
-      if (duplicateIdForSaveClip != null) {
-        showClipToastForPanelRuntime('Already saved to clips.');
-        revealClipInListForPanelRuntime(duplicateIdForSaveClip);
-        return { ok: true, id: duplicateIdForSaveClip, duplicate: true };
-      }
-
-      // A chip saved as a clip keeps its own file name; a fresh capture gets a derived one.
-      const payloadNameForSaveClip = String(safeInputForSaveClip.payloadName || '').trim()
-        || buildClipPayloadNameForPanelRuntime(clipKindForSaveClip, safeInputForSaveClip.mimeType);
-
-      let blobIdForSaveClip = hasExistingBlobForSaveClip ? existingBlobIdForSaveClip : null;
-      if (blobIdForSaveClip == null) {
-        try {
-          const persistedBlobForSaveClip = await createAttachmentBlobForPanelRuntime({
-            name: payloadNameForSaveClip,
-            kind: 'clip',
-            mimeType: String(safeInputForSaveClip.mimeType || 'text/plain'),
-            size: payloadTextForSaveClip.length,
-            textContent: payloadTextForSaveClip
-          });
-          blobIdForSaveClip = Number(persistedBlobForSaveClip.id);
-        } catch (errorForSaveClip) {
-          showClipToastForPanelRuntime('Could not save the clip payload.');
-          return { ok: false };
-        }
-      }
-
-      const clipInputForSaveClip = {
-        title: titleForSaveClip,
-        body: excerptForSaveClip,
-        tags: [],
-        attachments: [{
-          name: payloadNameForSaveClip,
-          refId: blobIdForSaveClip
-        }],
-        noteType: 'clip',
-        sourceChatId: null,
-        clipKind: clipKindForSaveClip,
-        sourceUrl: String(safeInputForSaveClip.sourceUrl || ''),
-        sourceTitle: String(safeInputForSaveClip.sourceTitle || ''),
-        sourceSelector: String(safeInputForSaveClip.sourceSelector || ''),
-        sourceHtmlFormat: String(safeInputForSaveClip.sourceHtmlFormat || ''),
-        capturedAt: nowIsoForSaveClip,
-        clipPayloadSize: payloadSizeForSaveClip
-      };
-
-      let persistedClipForSaveClip = null;
+      let createdForSaveClip = null;
       try {
-        persistedClipForSaveClip = await repoForSaveClip.createNote(clipInputForSaveClip);
+        createdForSaveClip = await repoForSaveClip.createClip({
+          title: titleForSaveClip,
+          payloadText: useBlobForSaveClip ? '' : payloadTextForSaveClip,
+          blobId: useBlobForSaveClip ? existingBlobIdForSaveClip : null,
+          payloadSize: Number(safeInputForSaveClip.payloadSize) || 0,
+          excerpt: String(safeInputForSaveClip.excerpt || ''),
+          // A chip saved as a clip keeps its own file name; a fresh capture gets a derived one.
+          payloadName: String(safeInputForSaveClip.payloadName || '').trim(),
+          mimeType: String(safeInputForSaveClip.mimeType || 'text/plain'),
+          clipKind: clipKindForSaveClip,
+          sourceUrl: String(safeInputForSaveClip.sourceUrl || ''),
+          sourceTitle: String(safeInputForSaveClip.sourceTitle || ''),
+          sourceSelector: String(safeInputForSaveClip.sourceSelector || ''),
+          sourceHtmlFormat: String(safeInputForSaveClip.sourceHtmlFormat || '')
+        });
       } catch (errorForSaveClip) {
         showClipToastForPanelRuntime('Could not save the clip.');
         return { ok: false };
       }
+      const persistedClipForSaveClip = createdForSaveClip && createdForSaveClip.clip;
       const clipIdForSaveClip = Number(persistedClipForSaveClip && persistedClipForSaveClip.id);
       if (!Number.isFinite(clipIdForSaveClip)) {
         showClipToastForPanelRuntime('Could not save the clip.');
         return { ok: false };
+      }
+      if (createdForSaveClip.duplicate) {
+        showClipToastForPanelRuntime('Already saved to clips.');
+        revealClipInListForPanelRuntime(clipIdForSaveClip);
+        return { ok: true, id: clipIdForSaveClip, duplicate: true };
       }
 
       const savedClipForSaveClip = cloneNoteRecordForPanelRuntime(persistedClipForSaveClip);
@@ -13207,16 +13345,6 @@
       applyNoteListFilterForPanelRuntime();
       showClipToastForPanelRuntime('Saved to clips.');
       return { ok: true, id: clipIdForSaveClip, duplicate: false };
-    }
-
-    function buildClipPayloadNameForPanelRuntime(clipKindForName, mimeTypeForName) {
-      const mimeForName = String(mimeTypeForName || '');
-      if (mimeForName.indexOf('image/') === 0) {
-        return 'clip-' + String(clipKindForName || 'image') + '.' + (mimeForName.split('/')[1] || 'png');
-      }
-      if (mimeForName === 'text/html') return 'clip-' + String(clipKindForName || 'page') + '.html';
-      if (mimeForName === 'application/json') return 'clip-' + String(clipKindForName || 'data') + '.json';
-      return 'clip-' + String(clipKindForName || 'text') + '.txt';
     }
 
     // Brings a clip into view: switches to the Notes tab's Clips sub-tab and flashes the row.
@@ -16569,7 +16697,7 @@
 
     function normalizeInputDraftForPanelRuntime(draftForNormalize) {
       const rulesForNormalize = getDraftSyncRulesForPanelRuntime();
-      if (!rulesForNormalize) return { text: '', research: false, guideMe: false, chips: [] };
+      if (!rulesForNormalize) return { text: '', research: false, guideMe: false, macroRepair: null, chips: [] };
       return rulesForNormalize.normalizeDraft(draftForNormalize);
     }
 
@@ -16584,6 +16712,7 @@
       return normalizeInputDraftForPanelRuntime({
         text: taForDraft ? taForDraft.value : '',
         research: composerResearchOnForPanelRuntime,
+        macroRepair: composerMacroRepairForTextForPanelRuntime(taForDraft ? taForDraft.value : ''),
         // Only the new-chat draft holds it; a chat keeps its own on the chat record.
         guideMe: draftMountedScopeForPanelRuntime === NEW_CHAT_DRAFT_SCOPE_FOR_PANEL_RUNTIME && composerGuideMeForNewChatForPanelRuntime,
         chips: collectDraftChipsForPanelRuntime()
@@ -16710,15 +16839,16 @@
       // Repainting an unchanged composer would tear the chips row down and rebuild it for
       // nothing, and every rebuild loses per-chip DOM state. The metadata below is adopted
       // either way, since that is what records which payload the composer now reflects.
-      // The research switch is compared on its own, so a draft that only flips it never
-      // rebuilds the chips.
+      // The research switch and the macro link are compared on their own, so a draft that only
+      // changes one of them never rebuilds the chips.
       const currentForDraftApply = collectCurrentInputDraftForPanelRuntime();
       const contentChangedForApply =
-        serializeInputDraftForPanelRuntime(Object.assign({}, currentForDraftApply, { research: false, guideMe: false }))
-          !== serializeInputDraftForPanelRuntime(Object.assign({}, normalizedForDraftApply, { research: false, guideMe: false }));
+        serializeInputDraftForPanelRuntime(Object.assign({}, currentForDraftApply, { research: false, guideMe: false, macroRepair: null }))
+          !== serializeInputDraftForPanelRuntime(Object.assign({}, normalizedForDraftApply, { research: false, guideMe: false, macroRepair: null }));
       if (currentForDraftApply.research !== normalizedForDraftApply.research) {
         setComposerResearchForPanelRuntime(normalizedForDraftApply.research);
       }
+      setComposerMacroRepairForPanelRuntime(normalizedForDraftApply.macroRepair);
       // A chat's drafts never hold it, so applying one also clears what the new-chat scope left.
       const guideMeFromDraftForApply = draftMountedScopeForPanelRuntime === NEW_CHAT_DRAFT_SCOPE_FOR_PANEL_RUNTIME && normalizedForDraftApply.guideMe === true;
       if (composerGuideMeForNewChatForPanelRuntime !== guideMeFromDraftForApply) {
@@ -17890,6 +18020,13 @@
             default:          return 'Reading the page';
           }
         }
+        case 'page_save': {
+          const savingAsNote = String(args.save_as || '') === 'note';
+          const sectionForSave = typeof args.section === 'string' ? args.section.trim() : '';
+          return (savingAsNote ? 'Saving a note' : 'Saving a clip') + (sectionForSave ? ' of “' + trunc(sectionForSave, 24) + '”' : ' of the page');
+        }
+        case 'draft_macro':
+          return 'Drafting a macro';
         case 'page_spreadsheet': {
           switch (args.intent) {
             case 'set_cell':   return args.cell ? 'Setting cell ' + trunc(String(args.cell), 12) : 'Setting cell';
@@ -18476,7 +18613,7 @@
       const latency = latencyMsForLogRow ? (latencyMsForLogRow / 1000).toFixed(2) + 's' : '';
       const preview = statusMetaForLogRow.preview;
       const reqType = log.requestType || log.type || '';
-      const reqTypeLabels = { chat: 'Chat', 'inline-chat': 'Inline', title: 'Title', compaction: 'Compact', web_search: 'Search', generate_image: 'Image', 'web-fetch-vision': 'Vision', 'web-fetch-summary': 'Summarize', 'tab-read': 'Tab', 'screenshot-vision': 'Vision', 'image-vision': 'Vision', 'page-view-vision': 'Vision', 'quiz-generate': 'Quiz', 'quiz-fix': 'Quiz Fix', 'quiz-review': 'Quiz Review', 'pdf-page-ocr': 'PDF OCR', 'pdf-document-ocr': 'PDF OCR', 'pdf-ocr-job': 'PDF Job', tts: 'Speech' };
+      const reqTypeLabels = { chat: 'Chat', 'inline-chat': 'Inline', title: 'Title', compaction: 'Compact', web_search: 'Search', generate_image: 'Image', 'web-fetch-vision': 'Vision', 'web-fetch-summary': 'Summarize', 'tab-read': 'Tab', 'screenshot-vision': 'Vision', 'image-vision': 'Vision', 'page-view-vision': 'Vision', 'quiz-generate': 'Quiz', 'quiz-fix': 'Quiz Fix', 'quiz-review': 'Quiz Review', 'pdf-page-ocr': 'PDF OCR', 'pdf-document-ocr': 'PDF OCR', 'pdf-ocr-job': 'PDF Job', tts: 'Speech', 'macro-ai': 'Macro AI' };
       const reqTypeLabel = reqTypeLabels[reqType] || escapeHtmlForPanelRuntime(reqType);
       const reqTypeBadge = reqType ? `<span class="log-request-type-badge">${reqTypeLabel}</span>` : '';
       const selectedForLogRow = apiSelectedLogIdsForPanelRuntime.has(log.id) ? ' checked' : '';
@@ -18608,7 +18745,7 @@
       const reqTypeRaw = log.requestType || log.type || '';
       const isChatLogDetailForPanelRuntime = reqTypeRaw === 'chat';
       const hasChatTurnsForPanelRuntime = isChatLogDetailForPanelRuntime && Array.isArray(log.turns) && log.turns.length > 0;
-      const reqTypeDisplayMap = { chat: 'Chat', 'inline-chat': 'Inline Chat', title: 'Title Generation', compaction: 'Compaction', web_search: 'Web Search', generate_image: 'Image Generation', 'web-fetch-vision': 'Web Fetch Vision', 'web-fetch-summary': 'Web Fetch Summary', 'tab-read': 'Tab Read', 'screenshot-vision': 'Screenshot Vision', 'image-vision': 'Image Vision', 'page-view-vision': 'Page View Vision', 'quiz-generate': 'Quiz Generation', 'quiz-fix': 'Quiz Question Fix', 'quiz-review': 'Quiz Self-Containment Review', 'pdf-page-ocr': 'Scanned PDF Page Transcription', 'pdf-document-ocr': 'Scanned PDF Document OCR', 'pdf-ocr-job': 'Scanned PDF OCR Job', tts: 'Text-to-Speech' };
+      const reqTypeDisplayMap = { chat: 'Chat', 'inline-chat': 'Inline Chat', title: 'Title Generation', compaction: 'Compaction', web_search: 'Web Search', generate_image: 'Image Generation', 'web-fetch-vision': 'Web Fetch Vision', 'web-fetch-summary': 'Web Fetch Summary', 'tab-read': 'Tab Read', 'screenshot-vision': 'Screenshot Vision', 'image-vision': 'Image Vision', 'page-view-vision': 'Page View Vision', 'quiz-generate': 'Quiz Generation', 'quiz-fix': 'Quiz Question Fix', 'quiz-review': 'Quiz Self-Containment Review', 'pdf-page-ocr': 'Scanned PDF Page Transcription', 'pdf-document-ocr': 'Scanned PDF Document OCR', 'pdf-ocr-job': 'Scanned PDF OCR Job', tts: 'Text-to-Speech', 'macro-ai': 'Macro Ask AI Step' };
       const reqTypeDisplay = reqTypeDisplayMap[reqTypeRaw] || reqTypeRaw;
       let html = `<div class="log-detail-meta">` +
         `<div class="log-detail-row"><span class="log-detail-label">Status</span><span class="log-status-badge ${statusMetaForLogDetail.cssClass}">${escapeHtmlForPanelRuntime(statusMetaForLogDetail.label)}</span></div>` +
@@ -19599,6 +19736,9 @@
       AGENT SKILLS & MEMORY MANAGEMENT (settings sub-views)
     ============================================================ */
     var skillEditorEditingIdForPanelRuntime = null;
+    // Macros (panel/panelMacros.js): the list, the editor and the run card. Created once the
+    // delegated listeners are bound, below.
+    var macrosUiForPanelRuntime = null;
     var memoryEditorEditingIndexForPanelRuntime = -1;
     var memoryEditorOriginalTextForPanelRuntime = '';
     var skillSlugMaxLenForPanelRuntime = 100;
@@ -20203,6 +20343,22 @@
         await runCompactCommandForPanelRuntime(chatTaForSend);
         return;
       }
+      // A /command that names a macro runs it in this tab instead of sending a message. Only a
+      // real key press or click starts one: a page script can reach this panel's open shadow root.
+      if (!isResendForPanelRuntime && macrosUiForPanelRuntime && /^\/[a-z0-9-]+(\s|$)/.test(text)) {
+        const ranMacroForSend = await macrosUiForPanelRuntime.runCommand(text, optsForPanelRuntime.trusted === true).catch(function () { return false; });
+        if (ranMacroForSend) {
+          chatTaForSend.value = '';
+          updateAutoExpandForTextareaForPanelRuntime(chatTaForSend);
+          try { await saveDraftForPanelRuntime(); } catch (errForMacroDraft) { /* the next keystroke saves it */ }
+          return;
+        }
+      }
+      // The agent and a macro acting in one tab would break each other's refs, so the message waits.
+      if (macrosUiForPanelRuntime && macrosUiForPanelRuntime.isRunActive()) {
+        showMacroToastForPanelRuntime('A macro is running in this tab. Stop it or let it finish, then send.');
+        return;
+      }
       // Sent from the empty state: the tip there has been seen, so the next new chat may draw another.
       if (!isResendForPanelRuntime) consumeTipForPanelRuntime();
       // A message starting with /remember saves a memory; any other /word runs a skill. Either way
@@ -20410,10 +20566,12 @@
         // A message written while a guided step for this chat shows on this page ends the step, and
         // carries the same comparison Done would (tools/pageGuide.js).
         const guideStepForOffscreen = takeGuideStepOutcomeForPanelRuntime(chatId);
-        await appendMessageToChatForPanelRuntime(chatId, { role: "user", content: text, md: text, chips: chipsForOffscreen, pageContext: getCurrentPageContextForPanelRuntime(), research: researchForOffscreen, guideStep: guideStepForOffscreen, _addedByThisTab: true }, { persistToDb: false });
+        const macroRepairForOffscreen = takeMacroRepairForSendForPanelRuntime(text);
+        await appendMessageToChatForPanelRuntime(chatId, { role: "user", content: text, md: text, chips: chipsForOffscreen, pageContext: getCurrentPageContextForPanelRuntime(), research: researchForOffscreen, guideStep: guideStepForOffscreen, macroRepair: macroRepairForOffscreen, _addedByThisTab: true }, { persistToDb: false });
         chatTaForSend.value = "";
         clearInputChipsForPanelRuntime();
         setComposerResearchForPanelRuntime(false);
+        setComposerMacroRepairForPanelRuntime(null);
         // The new chat holds it now; the new-chat composer starts without it again.
         composerGuideMeForNewChatForPanelRuntime = false;
         syncComposerGuideMeUiForPanelRuntime();
@@ -22004,6 +22162,7 @@
         refreshNarrowLayoutForPanelRuntime();
         reclampPanelPositionForPanelRuntime();
         fitModelPickerDropdownToPanelForPanelRuntime();
+        revealActiveTabForPanelRuntime();
       }
       window.addEventListener('resize', onViewportChangedForPanelReclamp);
       window.addEventListener('orientationchange', onViewportChangedForPanelReclamp);
@@ -24432,6 +24591,30 @@
             case 'replay-tour':          showFeatureTourForPanelRuntime(); break;
             case 'open-settings-at':     openSettingsAtForPanelRuntime(tgtForRuntime.dataset.target || ''); break;
             case 'insert-compact-command': insertCompactCommandForPanelRuntime(); break;
+            case 'macro-edit': case 'macro-run': case 'macro-delete': case 'macro-more':
+            case 'macro-editor-cancel': case 'macro-editor-save': case 'macro-add-step':
+            case 'macro-step-up': case 'macro-step-down': case 'macro-step-remove': case 'macro-step-toggle':
+            case 'macro-add-input': case 'macro-remove-input': case 'macro-use-within':
+            case 'macro-run-start': case 'macro-run-cancel-inputs': case 'macro-run-stop':
+            case 'macro-run-yes': case 'macro-run-no': case 'macro-run-close': case 'macro-run-again':
+            case 'macro-run-open-start': case 'macro-run-fix': case 'macro-run-handoff':
+              if (macrosUiForPanelRuntime) macrosUiForPanelRuntime.onClick(action, tgtForRuntime, evtForRuntime);
+              break;
+            case 'save-as-macro':
+              if (macrosUiForPanelRuntime && S.activeChatId) {
+                macrosUiForPanelRuntime.saveFromReply(Number(S.activeChatId), Number(tgtForRuntime.dataset.messageId));
+              }
+              break;
+            case 'review-macro':
+              if (macrosUiForPanelRuntime && S.activeChatId) {
+                macrosUiForPanelRuntime.reviewDraft(Number(S.activeChatId), Number(tgtForRuntime.dataset.draftId), false);
+              }
+              break;
+            case 'update-macro':
+              if (macrosUiForPanelRuntime && S.activeChatId) {
+                macrosUiForPanelRuntime.updateFromReply(Number(S.activeChatId), Number(tgtForRuntime.dataset.messageId), Number(tgtForRuntime.dataset.handoffId));
+              }
+              break;
             case 'set-tab':              setTab(tgtForRuntime.dataset.tab); if (tgtForRuntime.dataset.tab === 'logs') { apiLogsPageForPanelRuntime = 0; loadApiLogsViewForPanelRuntime(); } else if (tgtForRuntime.dataset.tab === 'page-action-logs') { paLogsPageForPanelRuntime = 0; loadPageActionLogsViewForPanelRuntime(); } break;
             case 'save-api-key-onboarding': saveApiKeyFromOnboardingForPanelRuntime(); break;
             case 'tour-next': {
@@ -24705,6 +24888,7 @@
             case 'preview-message-chip': previewMessageChipForPanelRuntime(tgtForRuntime.dataset.messageId, tgtForRuntime.dataset.chipIndex); break;
             case 'toggle-attach-picker': toggleAttachPicker(); evtForRuntime.stopPropagation(); break;
             case 'toggle-research-mode': toggleComposerResearchForPanelRuntime(); break;
+            case 'clear-composer-macro-link': clearComposerMacroRepairForPanelRuntime(); break;
             case 'toggle-guide-me': toggleComposerGuideMeForPanelRuntime(); break;
             case 'toggle-model-picker':  toggleModelPickerForPanelRuntime(); evtForRuntime.stopPropagation(); break;
             case 'toggle-reasoning-filter': toggleReasoningFilterForPanelRuntime(); break;
@@ -24824,7 +25008,7 @@
             }
             case 'confirm-pause':        confirmPause(); break;
             case 'close-pause-dialog':   closePauseDialog(); break;
-            case 'send-chat':            sendChatForPanelRuntime(); break;
+            case 'send-chat':            sendChatForPanelRuntime({ trusted: evtForRuntime.isTrusted === true }); break;
             case 'cancel-send':          cancelSendForPanelRuntime(); break;
             case 'toggle-voice-input':   toggleVoiceInputForPanelRuntime(); break;
             case 'close-inline-chat':    closeInlineChat(); break;
@@ -24945,6 +25129,10 @@
           if (!tgtForRuntime) return;
           const action = tgtForRuntime.dataset.action;
           switch (action) {
+            case 'macro-step-change':
+            case 'macro-start-change':
+              if (macrosUiForPanelRuntime) macrosUiForPanelRuntime.onChange(action, tgtForRuntime);
+              break;
             case 'apply-theme-settings':           applyThemeFromSettings(tgtForRuntime.value); break;
             case 'apply-header-btn':               applyHeaderButtonModeForPanelRuntime(tgtForRuntime.value); break;
             case 'toggle-panel-transparency':      applyPanelTransparencyForPanelRuntime(tgtForRuntime.checked); break;
@@ -25063,6 +25251,26 @@
 
       const mountNodeForPanelRuntime = root.getElementById('abchat-panel-mount') || document.body;
       bindDelegatedActionsForPanelRuntime(mountNodeForPanelRuntime);
+      // Read here, not at the top of this file, so a re-injection gets the new copy of the module.
+      const macrosFactoryForPanelRuntime = (globalThis.ABChatContent && globalThis.ABChatContent.ui && globalThis.ABChatContent.ui.macros) || null;
+      macrosUiForPanelRuntime = macrosFactoryForPanelRuntime && typeof macrosFactoryForPanelRuntime.create === 'function'
+        ? macrosFactoryForPanelRuntime.create({
+            root: root,
+            getRepo: getPanelDataRepoForPanelRuntime,
+            escapeHtml: escapeHtmlForPanelRuntime,
+            icons: ic,
+            setTab: function (tabForMacros) { setTab(tabForMacros); },
+            toast: showMacroToastForPanelRuntime,
+            confirm: showConfirmPromptForPanelRuntime,
+            getSkillSlugs: function () {
+              return getAgentNotesForManageForPanelRuntime().then(function (notesForSlugs) {
+                return notesForSlugs.filter(isSkillNoteForPanelRuntime).map(getSkillSlugFromNoteForPanelRuntime).filter(Boolean);
+              });
+            },
+            handOff: handOffMacroToAgentForPanelRuntime
+          })
+        : null;
+      if (macrosUiForPanelRuntime) macrosUiForPanelRuntime.restoreRunCard();
       bindKeyboardIsolationForPanelRuntime(root);
       bindPointerIsolationForPanelRuntime(root);
       bindEditableFocusIsolationForPanelRuntime(root);
@@ -25131,9 +25339,10 @@
             evtForEnter.preventDefault();
             // Do not submit while dictation is recording.
             if (voiceListeningForPanelRuntime) return;
-            sendChatForPanelRuntime();
+            sendChatForPanelRuntime({ trusted: evtForEnter.isTrusted === true });
           }
         });
+        chatTaForEnter.addEventListener('input', dropComposerMacroRepairIfGoneForPanelRuntime);
         chatTaForEnter.addEventListener('input', scheduleDraftSaveForPanelRuntime);
         // Leaving the composer is the moment a foreign draft the focus gate held back may be
         // taken. reconcile re-reads storage and applies the newest; it re-checks focus and skips
@@ -26076,6 +26285,9 @@
     _exposedSetPopoutPositionsForPanelRuntime = setPopoutPositionsForMirrorForPanelRuntime;
     _exposedReclampPanelPositionForPanelRuntime = reclampPanelPositionForPanelRuntime;
     _exposedHandleRemoteStreamEventForPanelRuntime = handleRemoteStreamEventForPanelRuntime;
+    _exposedHandleMacroRunUpdateForPanelRuntime = function handleMacroRunUpdateForPanelRuntime(updateForMacro) {
+      if (macrosUiForPanelRuntime) macrosUiForPanelRuntime.handleRunUpdate(updateForMacro);
+    };
     _exposedHandlePdfOcrJobEventForPanelRuntime = handlePdfOcrJobEventForPanelRuntime;
     _exposedRunDelegatedPageToolForPanelRuntime = runDelegatedPageToolForPanelRuntime;
     _exposedSendGuideStepReplyForPanelRuntime = sendGuideStepReplyForPanelRuntime;
@@ -26095,6 +26307,11 @@
     // after a re-injection. It has to live in here to reach them; the exported teardown relays to it.
     _exposedTeardownForPanelRuntime = function teardownForPanelRuntime() {
       tipsDisposedForPanelRuntime = true;
+      if (macrosUiForPanelRuntime) {
+        try { macrosUiForPanelRuntime.teardown(); } catch (e) {}
+        macrosUiForPanelRuntime = null;
+      }
+      _exposedHandleMacroRunUpdateForPanelRuntime = null;
       if (tipStateStorageSyncListenerForPanelRuntime) {
         try { chrome.storage.onChanged.removeListener(tipStateStorageSyncListenerForPanelRuntime); } catch (e) {}
         tipStateStorageSyncListenerForPanelRuntime = null;
@@ -26304,6 +26521,10 @@
       if (_exposedHandleRemoteStreamEventForPanelRuntime) {
         _exposedHandleRemoteStreamEventForPanelRuntime(eventForRelay, chatIdForRelay, payloadForRelay);
       }
+    },
+    // A macro run's progress for this tab's run card, from content/main.js.
+    handleMacroRunUpdate: function handleMacroRunUpdateRelayForPanelRuntime(updateForRelay) {
+      if (_exposedHandleMacroRunUpdateForPanelRuntime) _exposedHandleMacroRunUpdateForPanelRuntime(updateForRelay);
     },
     handlePdfOcrJobEvent: function handlePdfOcrJobEventRelayForPanelRuntime(jobIdForRelay, eventForRelay, payloadForRelay) {
       if (_exposedHandlePdfOcrJobEventForPanelRuntime) {

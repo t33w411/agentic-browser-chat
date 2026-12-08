@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>(3) Pasta night basics</title>
+<!-- A video page for the macros suite's copy and note steps, laid out as YouTube lays out a watch
+     page. "Show transcript" sits in the description behind "...more", which becomes "Show less"
+     once clicked, so a second run finds no "...more". The transcript panel shows its heading at
+     once and its rows in two batches after, so a copy must wait for the rows to stop arriving. Each
+     row's time sits beside its words in a flex row, with a label only screen readers get. A hidden
+     panel holds a stale "Transcript" heading, and a Comments panel follows the transcript. -->
+<style>
+  * { box-sizing: border-box; }
+  body { font: 15px system-ui, sans-serif; margin: 0; color: #0f172a; background: #f8fafc; }
+  .layout { display: flex; gap: 24px; padding: 20px; max-width: 980px; }
+  main { flex: 1; min-width: 0; }
+  aside { width: 360px; flex-shrink: 0; display: flex; flex-direction: column; gap: 12px; }
+  .video { height: 180px; border-radius: 12px; background: #1e293b; color: #cbd5e1; display: flex; align-items: center; justify-content: center; }
+  h1 { font-size: 20px; margin: 12px 0; }
+  .description { background: #e2e8f0; border-radius: 12px; padding: 12px; }
+  .description .extra { margin-top: 10px; }
+  .description .extra[hidden] { display: none; }
+  button { font: inherit; border: 1px solid #94a3b8; background: #fff; border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  .panel { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px; }
+  .panel-head { display: flex; align-items: center; justify-content: space-between; }
+  .panel h2 { font-size: 16px; margin: 0 0 8px; }
+  .panel h3 { font-size: 13px; margin: 12px 0 6px; color: #475569; }
+  .segment { display: flex; gap: 12px; padding: 4px 0; }
+  .segment .time { color: #2563eb; font-variant-numeric: tabular-nums; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .flash { outline: 2px solid #2563eb; }
+</style>
+</head>
+<body>
+  <div class="layout">
+    <main>
+      <div class="video">Video player</div>
+      <h1>Pasta night basics</h1>
+      <div class="description">
+        <p>A short lesson on cooking dried pasta well.</p>
+        <button id="more" type="button">...more</button>
+        <div class="extra" id="extra" hidden>
+          <p>Chapters: water, salt.</p>
+          <div>Transcript</div>
+          <p>Follow along using the transcript.</p>
+          <button id="show-transcript" type="button">Show transcript</button>
+          <button id="less" type="button">Show less</button>
+        </div>
+      </div>
+    </main>
+    <aside>
+      <div class="panel" id="transcript-panel" hidden>
+        <div class="panel-head"><h2>Transcript</h2><button type="button" aria-label="Close transcript">&times;</button></div>
+        <div id="segments"></div>
+      </div>
+      <div class="panel" id="comments-panel">
+        <h2>Comments <span>12</span></h2>
+        <p>Great lesson, thanks.</p>
+      </div>
+      <div class="panel" style="display: none">
+        <h2>Transcript</h2>
+        <p>A stale copy that must never be copied.</p>
+      </div>
+    </aside>
+  </div>
+<script>
+  var BATCHES = [
+    { chapter: 'Chapter 1: Water', rows: [['0:00', '0 seconds', 'Fill a big pot with water. [music]'], ['0:07', '7 seconds', 'Bring it to a rolling boil.']] },
+    { chapter: 'Chapter 2: Salt', rows: [['0:15', '15 seconds', 'Add salt, about 2 tbsp *per* pot.'], ['0:24', '24 seconds', 'Taste the water before the pasta goes in.']] }
+  ];
+  function addBatch(batch) {
+    var segments = document.getElementById('segments');
+    var heading = document.createElement('h3');
+    heading.textContent = batch.chapter;
+    segments.appendChild(heading);
+    batch.rows.forEach(function (row) {
+      var el = document.createElement('div');
+      el.className = 'segment';
+      el.setAttribute('role', 'button');
+      el.innerHTML = '<span class="time"></span><span class="sr-only"></span><span class="text"></span>';
+      el.children[0].textContent = row[0];
+      el.children[1].textContent = row[1];
+      el.children[2].textContent = row[2];
+      segments.appendChild(el);
+    });
+  }
+  document.getElementById('more').addEventListener('click', function () {
+    document.getElementById('extra').hidden = false;
+    document.getElementById('more').hidden = true;
+  });
+  document.getElementById('less').addEventListener('click', function () {
+    document.getElementById('extra').hidden = true;
+    document.getElementById('more').hidden = false;
+  });
+  document.getElementById('show-transcript').addEventListener('click', function () {
+    var panel = document.getElementById('transcript-panel');
+    if (!panel.hidden) {
+      panel.classList.add('flash');
+      setTimeout(function () { panel.classList.remove('flash'); }, 400);
+      return;
+    }
+    setTimeout(function () {
+      panel.hidden = false;
+      setTimeout(function () { addBatch(BATCHES[0]); }, 500);
+      setTimeout(function () { addBatch(BATCHES[1]); }, 1000);
+    }, 300);
+  });
+</script>
+</body>
+</html>

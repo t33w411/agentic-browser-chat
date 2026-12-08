@@ -44,6 +44,8 @@ require('../agent/researchMode.js');
 require('../agent/compactor.js');
 const pageGuideRules = require('../agent/pageGuideRules.js');
 require('../offscreen/agentRun.js');
+// Tool rounds skip the loop's 1.5 s on-screen wait. agentRunTimers.test.js covers the wait.
+globalThis.ABChatOffscreen.setToolDisplayWaitForTest(0);
 require('../background/panelDataRepoImpl.js');
 const realRepoForTest = globalThis.ABChatShared.panelDataRepo;
 const secondaryModels = require('../shared/secondaryModels.js');

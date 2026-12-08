@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cooking stream replay</title>
+<!-- Two sections that a copy must scroll to read whole, for the macros suite.
+     "Chat log" scrolls inside its own box, as a live chat replay does. It loads 40 rows at a time
+     when scrolled to its end, 120 in all, and draws only the rows near what the box shows, so no
+     single moment holds every row. A footer line sits under the box.
+     "Comments" sits below the fold in the page's own scroll and loads 10 more each time the end of
+     the list comes into view, 30 in all, and keeps every row.
+     "Replies" and "Reviews" sit further down and take 3 seconds to load their next 10 rows, 20 in
+     all, longer than the 2 seconds a copy waits at the end of a list by default. Replies shows a
+     spinner (role progressbar) while it loads; Reviews shows nothing, so only a step that waits
+     longer gets its second 10.
+     The page uses smooth scrolling, so a copy that scrolls without asking for an instant jump reads
+     rows that have not been drawn yet. -->
+<style>
+  html { scroll-behavior: smooth; }
+  * { box-sizing: border-box; }
+  body { font: 15px system-ui, sans-serif; margin: 0; color: #0f172a; background: #f8fafc; }
+  .page { max-width: 760px; padding: 20px; }
+  .chat, .comments { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px; margin-bottom: 20px; }
+  h2 { font-size: 16px; margin: 0 0 8px; }
+  .log { position: relative; height: 240px; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 8px; scroll-behavior: smooth; }
+  #log-rows { position: relative; }
+  .row { position: absolute; left: 0; right: 0; height: 28px; display: flex; gap: 8px; align-items: center; padding: 0 10px; }
+  .row .t { color: #2563eb; font-variant-numeric: tabular-nums; }
+  .row .who { font-weight: 600; }
+  .status { color: #64748b; font-size: 13px; margin: 6px 0 0; min-height: 1em; }
+  .replay { color: #475569; font-size: 13px; margin: 6px 0 0; }
+  article { min-height: 1400px; margin-bottom: 20px; }
+  .comment { display: flex; gap: 8px; padding: 6px 0; border-bottom: 1px solid #f1f5f9; }
+  .comment .who { color: #7c3aed; }
+  #comment-sentinel, #reply-sentinel, #review-sentinel { height: 1px; }
+  .replies, .reviews { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px; margin-bottom: 20px; }
+  .spinner { width: 18px; height: 18px; margin: 6px 0; border: 2px solid #cbd5e1; border-top-color: #2563eb; border-radius: 50%; animation: spin 0.8s linear infinite; }
+  .spinner[hidden] { display: none; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+  <div class="page">
+    <h1>Cooking stream replay</h1>
+    <div class="chat">
+      <h2>Chat log</h2>
+      <div id="log" class="log"><div id="log-rows"></div></div>
+      <p id="log-status" class="status"></p>
+      <p class="replay">Live chat replay</p>
+    </div>
+    <article>
+      <h2>About this stream</h2>
+      <p>A two-hour stream on sauces, from a quick tomato sauce to a slow ragu.</p>
+      <p>The chat log and the comments below load as they are scrolled.</p>
+    </article>
+    <div class="comments">
+      <h2>Comments</h2>
+      <div id="comment-list"></div>
+      <div id="comment-sentinel"></div>
+      <p id="comment-status" class="status"></p>
+    </div>
+    <article>
+      <h2>Behind the scenes</h2>
+      <p>How the kitchen was set up for the stream.</p>
+    </article>
+    <div class="replies">
+      <h2>Replies</h2>
+      <div id="reply-list"></div>
+      <div id="reply-spinner" class="spinner" role="progressbar" aria-label="Loading replies" hidden></div>
+      <div id="reply-sentinel"></div>
+    </div>
+    <article>
+      <h2>Next week</h2>
+      <p>Fresh pasta, from the flour up.</p>
+    </article>
+    <div class="reviews">
+      <h2>Reviews</h2>
+      <div id="review-list"></div>
+      <div id="review-sentinel"></div>
+    </div>
+  </div>
+<script>
+  var ROW_PX = 28;
+  var OVERSCAN = 3;
+  var CHAT_TOTAL = 120;
+  var CHAT_PAGE = 40;
+  var NAMES = ['Ada', 'Ben', 'Cy'];
+  var chatLoaded = CHAT_PAGE;
+  var chatLoading = false;
+  var log = document.getElementById('log');
+  var rowsBox = document.getElementById('log-rows');
+  function chatText(n) {
+    var secs = n * 7;
+    return [Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0'), NAMES[n % 3], 'message ' + (n + 1)];
+  }
+  function drawChat() {
+    rowsBox.style.height = (chatLoaded * ROW_PX) + 'px';
+    var first = Math.max(0, Math.floor(log.scrollTop / ROW_PX) - OVERSCAN);
+    var last = Math.min(chatLoaded - 1, Math.ceil((log.scrollTop + log.clientHeight) / ROW_PX) + OVERSCAN);
+    rowsBox.textContent = '';
+    for (var n = first; n <= last; n++) {
+      var parts = chatText(n);
+      var row = document.createElement('div');
+      row.className = 'row';
+      row.style.top = (n * ROW_PX) + 'px';
+      row.innerHTML = '<span class="t"></span><span class="who"></span><span class="msg"></span>';
+      row.children[0].textContent = parts[0];
+      row.children[1].textContent = parts[1];
+      row.children[2].textContent = parts[2];
+      rowsBox.appendChild(row);
+    }
+  }
+  log.addEventListener('scroll', function () {
+    drawChat();
+    if (chatLoading || chatLoaded >= CHAT_TOTAL) return;
+    if (log.scrollTop + log.clientHeight < log.scrollHeight - 40) return;
+    chatLoading = true;
+    document.getElementById('log-status').textContent = 'Loading more messages...';
+    setTimeout(function () {
+      chatLoaded = Math.min(CHAT_TOTAL, chatLoaded + CHAT_PAGE);
+      chatLoading = false;
+      document.getElementById('log-status').textContent = '';
+      drawChat();
+    }, 400);
+  });
+  drawChat();
+
+  var COMMENT_TOTAL = 30;
+  var commentsShown = 0;
+  var commentsLoading = false;
+  var HANDLES = ['@ada', '@ben', '@cy'];
+  function addComments(count) {
+    var list = document.getElementById('comment-list');
+    for (var i = 0; i < count && commentsShown < COMMENT_TOTAL; i++) {
+      var el = document.createElement('div');
+      el.className = 'comment';
+      el.innerHTML = '<span class="who"></span><span class="text"></span>';
+      el.children[0].textContent = HANDLES[commentsShown % 3];
+      el.children[1].textContent = 'Comment ' + (commentsShown + 1) + ' on the stream';
+      list.appendChild(el);
+      commentsShown++;
+    }
+  }
+  addComments(10);
+  var sentinel = document.getElementById('comment-sentinel');
+  var watcher = new IntersectionObserver(function (entries) {
+    if (!entries.some(function (entry) { return entry.isIntersecting; })) return;
+    if (commentsLoading || commentsShown >= COMMENT_TOTAL) return;
+    commentsLoading = true;
+    document.getElementById('comment-status').textContent = 'Loading comments...';
+    setTimeout(function () {
+      addComments(10);
+      commentsLoading = false;
+      document.getElementById('comment-status').textContent = '';
+      watcher.unobserve(sentinel);
+      watcher.observe(sentinel);
+    }, 300);
+  });
+  watcher.observe(sentinel);
+
+  // Replies and Reviews: 10 rows, then 10 more 3 seconds after the end of the list shows.
+  function slowList(listId, sentinelId, spinnerId, text) {
+    var state = { shown: 0, loading: false };
+    var list = document.getElementById(listId);
+    var spinner = spinnerId ? document.getElementById(spinnerId) : null;
+    function add() {
+      for (var i = 0; i < 10 && state.shown < 20; i++) {
+        var row = document.createElement('div');
+        row.className = 'comment';
+        row.textContent = text(state.shown);
+        list.appendChild(row);
+        state.shown++;
+      }
+    }
+    add();
+    var end = document.getElementById(sentinelId);
+    var observer = new IntersectionObserver(function (entries) {
+      if (!entries.some(function (entry) { return entry.isIntersecting; })) return;
+      if (state.loading || state.shown >= 20) return;
+      state.loading = true;
+      if (spinner) spinner.hidden = false;
+      setTimeout(function () {
+        add();
+        state.loading = false;
+        if (spinner) spinner.hidden = true;
+      }, 3000);
+    });
+    observer.observe(end);
+    return state;
+  }
+  var replies = slowList('reply-list', 'reply-sentinel', 'reply-spinner', function (n) { return 'Reply ' + (n + 1) + ' to the stream'; });
+  var reviews = slowList('review-list', 'review-sentinel', null, function (n) { return 'Review ' + (n + 1) + ' of the stream'; });
+</script>
+</body>
+</html>

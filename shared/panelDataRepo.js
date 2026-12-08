@@ -75,6 +75,15 @@
     return sendDbOpForPanelDataRepo('createAttachmentBlob', [packedForCreate]);
   }
 
+  // A clip's payload becomes a blob in the worker, so it goes ahead the same way.
+  async function createClipForPanelDataRepo(input) {
+    var transferForClip = (globalScopeForPanelDataRepo.ABChatShared || {}).byteTransfer;
+    var packedForClip = transferForClip && typeof transferForClip.packFields === 'function'
+      ? await transferForClip.packFields(input, ['payloadText'], { to: 'worker', sendMessage: runtimeAnswerForPanelDataRepo })
+      : input;
+    return sendDbOpForPanelDataRepo('createClip', [packedForClip]);
+  }
+
   // background/dbHandler.js leaves a large dataUrl out of the row and says so with dataUrlInSlices;
   // it is then read in slices, each its own message.
   async function getAttachmentBlobForPanelDataRepo(id, options) {
@@ -114,6 +123,7 @@
     bulkReplaceMessagesFromIndex: function (chatId, fromId, replacements, options)    { return sendDbOpForPanelDataRepo('bulkReplaceMessagesFromIndex', [chatId, fromId, replacements, options]); },
     listNotes:                    function (noteType)                                 { return sendDbOpForPanelDataRepo('listNotes',                    [noteType]); },
     createNote:                   function (input)                                    { return sendDbOpForPanelDataRepo('createNote',                   [input]); },
+    createClip:                   createClipForPanelDataRepo,
     updateNote:                   function (id, patch, options)                       { return sendDbOpForPanelDataRepo('updateNote',                   [id, patch, options]); },
     deleteNote:                   function (id, protectedBlobIds)                     { return sendDbOpForPanelDataRepo('deleteNote',                   [id, protectedBlobIds]); },
     listNoteVersions:             function (noteId)                                   { return sendDbOpForPanelDataRepo('listNoteVersions',             [noteId]); },
@@ -141,6 +151,14 @@
     pruneOrphanedBlobs:           function (protectedBlobIds)                         { return sendDbOpForPanelDataRepo('pruneOrphanedBlobs',           [protectedBlobIds]); },
     deleteChatsOlderThan:         function (days, protectedBlobIds)                   { return sendDbOpForPanelDataRepo('deleteChatsOlderThan',         [days, protectedBlobIds]); },
     deleteClipsOlderThan:         function (days, protectedBlobIds)                   { return sendDbOpForPanelDataRepo('deleteClipsOlderThan',         [days, protectedBlobIds]); },
+    listMacros:                   function (options)                                  { return sendDbOpForPanelDataRepo('listMacros',                   [options]); },
+    getMacro:                     function (id)                                       { return sendDbOpForPanelDataRepo('getMacro',                     [id]); },
+    getMacroBySlug:               function (slug)                                     { return sendDbOpForPanelDataRepo('getMacroBySlug',               [slug]); },
+    createMacro:                  function (input)                                    { return sendDbOpForPanelDataRepo('createMacro',                  [input]); },
+    updateMacro:                  function (id, input)                                { return sendDbOpForPanelDataRepo('updateMacro',                  [id, input]); },
+    deleteMacro:                  function (id)                                       { return sendDbOpForPanelDataRepo('deleteMacro',                  [id]); },
+    addMacroRun:                  function (run)                                      { return sendDbOpForPanelDataRepo('addMacroRun',                  [run]); },
+    listMacroRuns:                function (macroId, limit)                           { return sendDbOpForPanelDataRepo('listMacroRuns',                [macroId, limit]); },
     // Cross-tab DB-sync identifier. Receivers compare incoming signal sourceId
     // against this to skip their own echoes. NOT a DB function; the SW handles
     // it via the dbOp envelope, so no entry is required in dbHandler.js.

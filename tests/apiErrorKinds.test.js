@@ -41,6 +41,8 @@ require('../agent/contextBuilder.js');
 require('../agent/client.js');
 const apiErrorKinds = require('../agent/apiErrorKinds.js');
 require('../offscreen/agentRun.js');
+// Tool rounds skip the loop's 1.5 s on-screen wait. agentRunTimers.test.js covers the wait.
+globalThis.ABChatOffscreen.setToolDisplayWaitForTest(0);
 const hints = require('../panel/panelHints.js');
 
 const agentNsForTest = globalThis.ABChatAgent;

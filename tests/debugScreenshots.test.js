@@ -42,6 +42,8 @@ require('../agent/apiLogTurns.js');
 require('../shared/debugScreenshots.js');
 require('../background/debugScreenshotsImpl.js');
 require('../offscreen/agentRun.js');
+// Tool rounds skip the loop's 1.5 s on-screen wait. agentRunTimers.test.js covers the wait.
+globalThis.ABChatOffscreen.setToolDisplayWaitForTest(0);
 
 const shotProxyForTest = globalThis.ABChatShared.debugScreenshots;
 const shotStoreForTest = globalThis.ABChatBackground.debugScreenshotsStore;

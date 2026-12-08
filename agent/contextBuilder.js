@@ -317,7 +317,10 @@
     page_view: true,
     eval: true,
     page_layout: true,
-    skill: true
+    skill: true,
+    // Reads the chat and saves nothing. The review screen opens from the saved result, which a
+    // collapse never changes.
+    draft_macro: true
   };
 
   function canonicalizeJsonValueForContextBuilder(valueForCanon) {

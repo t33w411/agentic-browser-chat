@@ -76,6 +76,9 @@
   <!-- Site notes: which page_act outcomes are recorded and how a note reads. The worker loads it too,
        for the store; the content scripts do not. -->
   <script src="../agent/siteNotesRules.js"></script>
+  <!-- Macros: saved page steps that run with no model. macroRun.js reads the rules at run time;
+       without either file a macro never starts and its run card waits with no error. -->
+  <script src="../agent/macroRules.js"></script>
   <script src="../agent/hooks/registry.js"></script>
   <script src="../agent/hooks/builtin/memoryClaimGuard.js"></script>
   <script src="../agent/hooks/builtin/imageGenerationCap.js"></script>
@@ -83,6 +86,7 @@
   <script src="../agent/hooks/builtin/builtinGuideGate.js"></script>
   <!-- Refuses page and tab actions while Guide me is on. Missing here, nothing refuses them. -->
   <script src="../agent/hooks/builtin/guideMeGate.js"></script>
+  <script src="macroRun.js"></script>
   <script src="agentRun.js"></script>
 </body>
 </html>

@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Review</title>
+<!-- The second page of the macros suite's two-page macro: reached from macros.html's link, so
+     the run continues after the tab loads a new document. -->
+<style>
+  body { font: 15px system-ui, sans-serif; margin: 0; color: #111827; background: #f8fafc; }
+  main { max-width: 520px; padding: 24px; }
+  button { padding: 8px 14px; border-radius: 8px; border: 1px solid #1f2937; background: #111827; color: #fff; font: inherit; cursor: pointer; }
+  #done { min-height: 20px; color: #15803d; }
+</style>
+</head>
+<body>
+  <main>
+    <h1>Review your changes</h1>
+    <button id="finish" type="button">Finish review</button>
+    <p id="done" role="status"></p>
+  </main>
+<script>
+  document.getElementById('finish').addEventListener('click', function () {
+    setTimeout(function () { document.getElementById('done').textContent = 'Review complete'; }, 300);
+  });
+</script>
+</body>
+</html>

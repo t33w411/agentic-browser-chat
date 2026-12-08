@@ -39,6 +39,7 @@
           <button class="tab-btn" data-tab="notes" data-action="set-tab">Notes</button>
           <button class="tab-btn" data-tab="tasks" data-action="set-tab">Tasks<span class="tab-badge-dot" id="tasks-tab-dot"></span></button>
           <button class="tab-btn" data-tab="quiz" data-action="set-tab">Quiz<span class="tab-badge-dot" id="quiz-tab-dot"></span></button>
+          <button class="tab-btn" data-tab="macros" data-action="set-tab" title="Saved page steps that run with one click">Macros</button>
           <!-- Content selector -->
           <button class="tab-icon-btn" id="selector-tab" data-action="toggle-selector">
             ${icForPanelTemplate.contentSelector18}
@@ -81,6 +82,8 @@
       ${icForPanelTemplate.offline13}
       <span id="offline-banner-text">No internet connection</span>
     </div>
+    <!-- A running macro's steps, shown over every view. Filled by panel/panelMacros.js. -->
+    <div id="macro-run-card" class="macro-run-card hidden" role="status" aria-live="polite"></div>
 
     <!-- CONTENT AREA -->
     <div class="panel-content">
@@ -211,6 +214,14 @@
                 <span class="composer-research-chip composer-guide-chip" title="Guide me is on: the assistant shows you each step on the page instead of doing it">
                   ${icForPanelTemplate.guide12}<span class="composer-research-chip-label">Guide me</span>
                   <button type="button" class="composer-research-chip-off" data-action="toggle-guide-me" title="Turn off Guide me" aria-label="Turn off Guide me">${icForPanelTemplate.x10}</button>
+                </span>
+              </div>
+              <!-- The macro this message finishes, from "Let the agent finish". Its replies then offer
+                   Update macro. The x sends the message as a plain request. Filled by panelRuntime.js. -->
+              <div class="composer-research-slot hidden" id="composer-macro-chip">
+                <span class="composer-research-chip composer-macro-chip" title="This message finishes a macro that failed. When the agent is done, choose Update macro under its reply.">
+                  ${icForPanelTemplate.refresh12}<span class="composer-research-chip-label">Finishing a macro</span>
+                  <button type="button" class="composer-research-chip-off" data-action="clear-composer-macro-link" title="Send without the link to the macro" aria-label="Send without the link to the macro">${icForPanelTemplate.x10}</button>
                 </span>
               </div>
               <div class="input-chips-row"></div>
@@ -932,6 +943,27 @@
           <div class="logs-detail-body" id="pa-logs-detail-body" data-content-search-target></div>
         </div>
       </div><!-- /view-page-action-logs -->
+
+      <!-- ===================================================
+           MACROS VIEW
+      =================================================== -->
+      <div class="view hidden" id="view-macros">
+        <div class="macro-main">
+          <div class="macro-intro">
+            <div class="macro-intro-title">Macros</div>
+            <p class="macro-intro-text">Saved page steps that run with one click, without the AI. Each step waits for proof that it worked.</p>
+          </div>
+          <div class="macro-list" id="macros-list"></div>
+        </div>
+        <div class="agent-editor hidden" id="macro-editor-overlay">
+          <div class="logs-topbar">
+            <button class="logs-back-btn" data-action="macro-editor-cancel">&#8592; Back</button>
+            <span class="logs-topbar-title" id="macro-editor-heading">New macro</span>
+            <button class="btn-primary btn-sm" data-action="macro-editor-save">Save</button>
+          </div>
+          <div class="agent-editor-body macro-editor-body" id="macro-editor-body"></div>
+        </div>
+      </div><!-- /view-macros -->
 
       <!-- ===================================================
            SKILLS VIEW

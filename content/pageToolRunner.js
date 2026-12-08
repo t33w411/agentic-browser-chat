@@ -12,6 +12,12 @@
   // to the LLM turn. The read-only tools write none. page_guide changes nothing, but its card answers
   // the chat it came from, so it needs the chat id.
   const CHAT_SCOPED_TOOLS_FOR_PAGE_TOOL_RUNNER = { page_act: 1, page_spreadsheet: 1, page_layout: 1, page_guide: 1 };
+  // A macro run's find, wait and copy steps (offscreen/macroRun.js). The agent's page_save sends
+  // __macro_copy__ too: it copies here and saves in the agent loop, so every tab's panel hears of the
+  // new clip or note, this one included. None is a model tool, so they go to ABChatAgent.macroOps
+  // rather than executeTool, and a stop reaches them like a page_act; a copy can scroll a section for
+  // two minutes.
+  const MACRO_OPS_FOR_PAGE_TOOL_RUNNER = { __macro_find__: 'find', __macro_wait__: 'wait', __macro_copy__: 'copy' };
 
   // page_act and page_spreadsheet calls the agent loop has running in this document, and page_read
   // calls with expand, each with the switch that stops it. The loop's own abort never reaches this
@@ -20,7 +26,9 @@
   const runningCallsForPageToolRunner = [];
 
   function isDomToolForPageToolRunner(toolNameForCheck) {
-    return Object.prototype.hasOwnProperty.call(DOM_TOOLS_FOR_PAGE_TOOL_RUNNER, String(toolNameForCheck || ''));
+    const nameForCheck = String(toolNameForCheck || '');
+    return Object.prototype.hasOwnProperty.call(DOM_TOOLS_FOR_PAGE_TOOL_RUNNER, nameForCheck)
+      || Object.prototype.hasOwnProperty.call(MACRO_OPS_FOR_PAGE_TOOL_RUNNER, nameForCheck);
   }
 
   // message: the runDelegatedPageTool message. Resolves with the tool's result.
@@ -48,8 +56,11 @@
     let runningEntryForRun = null;
     // A page_read with expand clicks the page's reply buttons for several seconds, so a stop
     // reaches it too.
+    const macroOpForRun = Object.prototype.hasOwnProperty.call(MACRO_OPS_FOR_PAGE_TOOL_RUNNER, String(toolForRun || ''))
+      ? MACRO_OPS_FOR_PAGE_TOOL_RUNNER[toolForRun]
+      : '';
     const stoppableForRun = toolForRun === 'page_act' || toolForRun === 'page_spreadsheet'
-      || (toolForRun === 'page_read' && argsForRun.expand === true);
+      || (toolForRun === 'page_read' && argsForRun.expand === true) || Boolean(macroOpForRun);
     if (stoppableForRun && typeof AbortController === 'function') {
       // The run id comes from the message: a page_read gets no run identity in its context, and an
       // entry without one would never match the stop.
@@ -67,7 +78,14 @@
       if (indexForDone !== -1) runningCallsForPageToolRunner.splice(indexForDone, 1);
     };
     return Promise.resolve()
-      .then(function () { return agentNsForRun.executeTool(toolForRun, argsForRun, contextForRun); })
+      .then(function () {
+        if (macroOpForRun) {
+          const opsForRun = agentNsForRun.macroOps || {};
+          if (typeof opsForRun[macroOpForRun] !== 'function') return { ok: false, error: 'Macro steps are not available in this tab yet. The page may still be loading.' };
+          return opsForRun[macroOpForRun](argsForRun, contextForRun);
+        }
+        return agentNsForRun.executeTool(toolForRun, argsForRun, contextForRun);
+      })
       .then(function (resultForRun) { doneRunningForRun(); return resultForRun; }, function (errForRun) {
         doneRunningForRun();
         return { ok: false, error: (errForRun && errForRun.message) || 'Delegated page tool failed.' };

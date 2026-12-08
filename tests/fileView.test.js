@@ -42,6 +42,8 @@ require('../agent/builtinGuides.js');
 require('../agent/contextBuilder.js');
 require('../agent/client.js');
 require('../offscreen/agentRun.js');
+// Tool rounds skip the loop's 1.5 s on-screen wait. agentRunTimers.test.js covers the wait.
+globalThis.ABChatOffscreen.setToolDisplayWaitForTest(0);
 
 const agentNsForTest = globalThis.ABChatAgent;
 const realExecuteToolForTest = agentNsForTest.executeTool;
@@ -628,7 +630,10 @@ test('an HTML page is loaded in a blank tab, never the print page, and its repor
 
 function loadDocumentsForTest() {
   const ctx = {
-    console, Promise, Uint8Array, ArrayBuffer, TextEncoder, TextDecoder, setTimeout, clearTimeout, btoa, atob,
+    // JSZip yields between chunks through setImmediate when it has one, as it does through
+    // MessageChannel in the offscreen document. Without it JSZip falls back to setTimeout, which
+    // Node holds for at least 1 ms a time, and half of a deck test was spent idle.
+    console, Promise, Uint8Array, ArrayBuffer, TextEncoder, TextDecoder, setTimeout, clearTimeout, setImmediate, btoa, atob,
     CompressionStream,
     navigator: { language: 'en-US', userAgent: 'Chrome/140.0.0.0' }
   };

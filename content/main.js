@@ -567,6 +567,15 @@
     // executor, which is available as soon as the content scripts load — they do NOT require
     // the panel to be mounted (after a navigation the panel may not be open yet). Only screenshot capture
     // needs the panel (to hide it during capture). Async: keep the channel open (return true).
+    // A macro run's progress, for this tab's run card (offscreen/macroRun.js, through the worker).
+    if (messageForContentMain.action === "macroRunUpdate") {
+      var panelRuntimeForMacroUpdate = contentNamespaceForContentMain.ui && contentNamespaceForContentMain.ui.panelRuntime;
+      if (panelRuntimeForMacroUpdate && typeof panelRuntimeForMacroUpdate.handleMacroRunUpdate === "function") {
+        panelRuntimeForMacroUpdate.handleMacroRunUpdate(messageForContentMain.update || null);
+      }
+      return false;
+    }
+
     if (messageForContentMain.action === (actionsForContentMain.runDelegatedPageTool || "runDelegatedPageTool")) {
       var delegatedToolForContentMain = messageForContentMain.tool;
       var delegatedArgsForContentMain = messageForContentMain.args || {};
@@ -603,7 +612,8 @@
           });
         return true;
       }
-      if (/^page_/.test(String(delegatedToolForContentMain || ''))) {
+      // page_* tools from the agent loop, and a macro run's find and wait steps.
+      if (/^page_/.test(String(delegatedToolForContentMain || '')) || /^__macro_/.test(String(delegatedToolForContentMain || ''))) {
         var runnerForDelegate = pageToolRunnerForContentMain();
         if (!runnerForDelegate || !runnerForDelegate.isDomTool(delegatedToolForContentMain)) {
           sendResponseForContentMain({ ok: false, error: 'The page tool executor is not available in this tab yet. The page may still be loading.' });

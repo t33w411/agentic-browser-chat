@@ -22,7 +22,10 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
 
 function loadForTest(language) {
   const ctx = {
-    console, Promise, Uint8Array, ArrayBuffer, TextEncoder, TextDecoder, setTimeout, clearTimeout, btoa, atob,
+    // JSZip yields between chunks through setImmediate when it has one, as it does through
+    // MessageChannel in the offscreen document. Without it JSZip falls back to setTimeout, which
+    // Node holds for at least 1 ms a time, and half of a deck test was spent idle.
+    console, Promise, Uint8Array, ArrayBuffer, TextEncoder, TextDecoder, setTimeout, clearTimeout, setImmediate, btoa, atob,
     navigator: { language: language || 'en-US', userAgent: 'Chrome/140.0.0.0' }
   };
   ctx.globalThis = ctx;

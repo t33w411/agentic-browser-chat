@@ -110,6 +110,11 @@ export async function run({ extPath, urls }) {
     const savedList = await checkSoon('Save stores the typed text as one new note, not a clip', saved,
       (list) => Array.isArray(list) && list.length === 1 && list[0].noteType !== 'clip' && list[0].id !== clipId);
     const savedId = savedList && savedList[0] ? savedList[0].id : -1;
+    // The store has the note before the panel hears back from the worker, and the panel then shows
+    // the saved note. Opening the clip before that lets the late reply put the note back over the
+    // clip, which happened on a busy machine, so wait for the panel's side of the save first.
+    await checkSoon('after Save the editor shows the saved note, out of edit mode', editor,
+      (s) => s.open && !s.editMode && !s.clipMode && s.bodyValue === TYPED_BODY);
 
     await openClip();
     await checkSoon('the clip opens as a clip again after the new note', editor,

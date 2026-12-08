@@ -127,6 +127,17 @@
       return;
     }
 
+    // A clip's payload may come ahead as a transfer, like a blob's text. The reply is the clip's
+    // row, which holds only an excerpt.
+    if (fn === 'createClip') {
+      try {
+        sendResponse({ ok: true, result: await repo.createClip(blobInputWithTransfersForDbHandler(args[0])) });
+      } catch (errForClip) {
+        sendResponse({ ok: false, error: errForClip && errForClip.message ? errForClip.message : String(errForClip) });
+      }
+      return;
+    }
+
     if (fn === 'getAttachmentBlob') {
       try {
         sendResponse({ ok: true, result: rowForReplyForDbHandler(await repo.getAttachmentBlob.apply(repo, args)) });

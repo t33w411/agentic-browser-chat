@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Account settings</title>
+<!-- The page the macros suite runs its macros on. Two "Remove" buttons, one per address, make
+     a step that names "Remove" alone ambiguous. Each action answers after a delay, so a step must
+     wait for its proof rather than read the page at once. "Claim offer" shows up 3 seconds after
+     "Load offers", later than a step waiting 1 second for it, which is how a slow page looks to a
+     macro. "Load offers" says "Loading offers..." at once, as most sites do.
+     The last two sections are for a click that shows nothing at first. "Load deals" says
+     "Deal ready" 2.5 seconds after the click and nothing before, as a page waiting for its server
+     does. "Show code" and "Show tip" ignore a click a script made (isTrusted false), as some sites
+     do, so only a trusted click works. "Check status" says "Checking..." 0.8 seconds after the
+     click and never says more. Every click on these four is logged in window.__clickLog with
+     whether it was trusted. The controls sit on the left, clear of where the extension's panel
+     opens, since a trusted click lands on whatever is at that spot. -->
+<style>
+  * { box-sizing: border-box; }
+  body { font: 15px system-ui, sans-serif; margin: 0; color: #111827; background: #f8fafc; }
+  header { padding: 14px 24px; background: #fff; border-bottom: 1px solid #e5e7eb; font-weight: 700; }
+  main { max-width: 520px; padding: 24px; display: flex; flex-direction: column; gap: 16px; }
+  section { background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 16px; }
+  h2 { margin: 0 0 10px; font-size: 16px; }
+  label { display: block; margin-bottom: 4px; font-size: 13px; color: #374151; }
+  input { width: 100%; padding: 8px 10px; border: 1px solid #9ca3af; border-radius: 8px; font: inherit; }
+  button { margin-top: 10px; padding: 8px 14px; border-radius: 8px; border: 1px solid #1f2937; background: #111827; color: #fff; font: inherit; cursor: pointer; }
+  .status { min-height: 20px; margin: 10px 0 0; color: #15803d; }
+  .stack button { display: block; }
+  a { color: #1d4ed8; }
+</style>
+</head>
+<body>
+  <header>Acme account</header>
+  <main>
+    <section aria-label="Contact details">
+      <h2>Contact details</h2>
+      <label for="phone">Phone number</label>
+      <input id="phone" type="tel" value="0803 555 0100">
+      <button id="save-phone" type="button">Save phone</button>
+      <p class="status" id="phone-status" role="status"></p>
+    </section>
+    <section aria-label="Home address">
+      <h2>Home address</h2>
+      <p>12 Palm Street</p>
+      <button class="remove" type="button" data-which="Home address">Remove</button>
+    </section>
+    <section aria-label="Work address">
+      <h2>Work address</h2>
+      <p>4 Harbour Road</p>
+      <button class="remove" type="button" data-which="Work address">Remove</button>
+    </section>
+    <p class="status" id="address-status" role="status"></p>
+    <section aria-label="Offers">
+      <h2>Offers</h2>
+      <button id="load-offers" type="button">Load offers</button>
+      <div id="offer-slot"></div>
+      <p class="status" id="offer-status" role="status"></p>
+    </section>
+    <section aria-label="Deals">
+      <h2>Deals</h2>
+      <button id="load-deals" type="button">Load deals</button>
+      <p class="status" id="deal-status" role="status"></p>
+    </section>
+    <section aria-label="Codes" class="stack">
+      <h2>Codes</h2>
+      <button id="show-code" type="button">Show code</button>
+      <button id="show-tip" type="button">Show tip</button>
+      <button id="check-status" type="button">Check status</button>
+      <p class="status" id="code-status" role="status"></p>
+    </section>
+    <a href="macros-done.html">Continue to review</a>
+  </main>
+<script>
+  // Like many sites, the page writes an 11-digit number its own way, whatever spacing was typed.
+  document.getElementById('save-phone').addEventListener('click', function () {
+    var value = document.getElementById('phone').value;
+    var digits = value.replace(/\D/g, '');
+    var shown = digits.length === 11 ? digits.slice(0, 4) + ' ' + digits.slice(4, 7) + ' ' + digits.slice(7) : value;
+    setTimeout(function () { document.getElementById('phone-status').textContent = 'Phone number saved as ' + shown; }, 400);
+  });
+  document.getElementById('load-offers').addEventListener('click', function () {
+    document.getElementById('offer-status').textContent = 'Loading offers...';
+    setTimeout(function () {
+      document.getElementById('offer-status').textContent = '';
+      var slot = document.getElementById('offer-slot');
+      if (slot.firstChild) return;
+      var claim = document.createElement('button');
+      claim.type = 'button';
+      claim.textContent = 'Claim offer';
+      claim.addEventListener('click', function () {
+        setTimeout(function () { document.getElementById('offer-status').textContent = 'Offer claimed'; }, 100);
+      });
+      slot.appendChild(claim);
+    }, 3000);
+  });
+  window.__clickLog = [];
+  function logClick(id, event) { window.__clickLog.push(id + (event.isTrusted ? ' trusted' : ' script')); }
+  document.getElementById('load-deals').addEventListener('click', function (event) {
+    logClick('load-deals', event);
+    setTimeout(function () { document.getElementById('deal-status').textContent = 'Deal ready'; }, 2500);
+  });
+  document.getElementById('show-code').addEventListener('click', function (event) {
+    logClick('show-code', event);
+    if (event.isTrusted) document.getElementById('code-status').textContent = 'Code 4417';
+  });
+  document.getElementById('show-tip').addEventListener('click', function (event) {
+    logClick('show-tip', event);
+    if (event.isTrusted) document.getElementById('code-status').textContent = 'Tip: codes last a day';
+  });
+  document.getElementById('check-status').addEventListener('click', function (event) {
+    logClick('check-status', event);
+    setTimeout(function () { document.getElementById('code-status').textContent = 'Checking...'; }, 800);
+  });
+  document.querySelectorAll('.remove').forEach(function (button) {
+    button.addEventListener('click', function () {
+      var which = button.dataset.which;
+      setTimeout(function () {
+        button.closest('section').remove();
+        document.getElementById('address-status').textContent = which + ' removed';
+      }, 300);
+    });
+  });
+</script>
+</body>
+</html>

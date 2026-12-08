@@ -49,12 +49,42 @@
   // `guideMe` is the Guide me switch for a chat that does not exist yet, so it is only ever true in
   // the new-chat scope: the first send creates the chat with it, and from then on it lives on the
   // chat record. A submit's clear turns it off here for the same reason as research.
+  // `macroRepair` is the link "Let the agent finish" puts on its hand-off: which macro failed, the
+  // macro's name for the chip, and the hand-off's first line. It rides the draft so a reload or
+  // another tab still sends it; a submit's clear drops it like the chips. The panel normalizes the
+  // link itself before a send, so only its shape is checked here.
+  function normalizeDraftMacroRepairForDraftSync(valueForRepair) {
+    if (!valueForRepair || typeof valueForRepair !== 'object') return null;
+    const linkForRepair = valueForRepair.link;
+    const firstLineForRepair = typeof valueForRepair.firstLine === 'string' ? valueForRepair.firstLine.slice(0, 500) : '';
+    if (!linkForRepair || typeof linkForRepair !== 'object' || Array.isArray(linkForRepair) || !firstLineForRepair.trim()) return null;
+    let copiedLinkForRepair = null;
+    try { copiedLinkForRepair = JSON.parse(JSON.stringify(linkForRepair)); } catch (errForRepairCopy) { return null; }
+    return {
+      link: copiedLinkForRepair,
+      firstLine: firstLineForRepair,
+      title: typeof valueForRepair.title === 'string' ? valueForRepair.title.slice(0, 120) : ''
+    };
+  }
+
+  // Keys sorted at every level, so the same link read back from storage serializes the same.
+  function canonicalValueForDraftSync(valueForCanonical) {
+    if (Array.isArray(valueForCanonical)) return valueForCanonical.map(canonicalValueForDraftSync);
+    if (!valueForCanonical || typeof valueForCanonical !== 'object') return valueForCanonical;
+    const canonicalForValue = {};
+    Object.keys(valueForCanonical).sort().forEach(function (keyForValue) {
+      canonicalForValue[keyForValue] = canonicalValueForDraftSync(valueForCanonical[keyForValue]);
+    });
+    return canonicalForValue;
+  }
+
   function normalizeDraftForDraftSync(draftForNormalize) {
     const draftForInput = draftForNormalize && typeof draftForNormalize === 'object' ? draftForNormalize : {};
     return {
       text: String(draftForInput.text || ''),
       research: draftForInput.research === true,
       guideMe: draftForInput.guideMe === true,
+      macroRepair: normalizeDraftMacroRepairForDraftSync(draftForInput.macroRepair),
       chips: Array.isArray(draftForInput.chips)
         ? draftForInput.chips.filter(function (chipForNormalize) {
             return chipForNormalize && typeof chipForNormalize === 'object';
@@ -82,6 +112,7 @@
       text: normalizedForSerialize.text,
       research: normalizedForSerialize.research,
       guideMe: normalizedForSerialize.guideMe,
+      macroRepair: canonicalValueForDraftSync(normalizedForSerialize.macroRepair),
       chips: normalizedForSerialize.chips.map(canonicalizeChipForDraftSync)
     });
   }

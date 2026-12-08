@@ -94,6 +94,8 @@
   let applyingFromRemoteForPanelStateSync = false;
   let writeTimerForPanelStateSync = null;
   let pendingWriteForPanelStateSync = {};
+  // When this tab last asked to write each field, for the first stored-state read (initForPanelStateSync).
+  const lastLocalWriteAtForPanelStateSync = {};
   let storageListenerForPanelStateSync = null;
   let initializedForPanelStateSync = false;
   let visibilityListenerForPanelStateSync = null;
@@ -338,6 +340,7 @@
     Object.keys(partialForPanelStateSync).forEach(function (fieldNameForWrite) {
       if (!isSupportedFieldForPanelStateSync(fieldNameForWrite)) return;
       pendingWriteForPanelStateSync[fieldNameForWrite] = partialForPanelStateSync[fieldNameForWrite];
+      lastLocalWriteAtForPanelStateSync[fieldNameForWrite] = Date.now();
       hasSupportedFieldForWrite = true;
     });
     if (!hasSupportedFieldForWrite) return;
@@ -928,7 +931,18 @@
     if (initializedForPanelStateSync) return;
     initializedForPanelStateSync = true;
     bindStorageListenerForPanelStateSync();
+    // A field this tab wrote that was still queued when the read began, or written while it ran, is
+    // newer than what the read returns, so it is left out. Applied, it undid the change: a page
+    // guide step that built and opened the panel on a page that had none saw it closed again here.
+    const queuedAtReadForInit = Object.keys(pendingWriteForPanelStateSync);
+    const readStartedAtForInit = Date.now();
     readStoredStateForPanelStateSync(function (stateForPanelStateSync) {
+      Object.keys(lastLocalWriteAtForPanelStateSync).forEach(function (fieldNameForNewer) {
+        if (queuedAtReadForInit.indexOf(fieldNameForNewer) !== -1
+            || lastLocalWriteAtForPanelStateSync[fieldNameForNewer] >= readStartedAtForInit) {
+          delete stateForPanelStateSync[fieldNameForNewer];
+        }
+      });
       applyStateForPanelStateSync(stateForPanelStateSync);
     });
   }

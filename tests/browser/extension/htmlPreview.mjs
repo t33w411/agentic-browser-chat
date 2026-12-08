@@ -144,7 +144,11 @@ export async function run({ extPath, urls, requests, shot }) {
     // Back to Text.
     await clickView('text');
     s = await checkSoon('Text brings the source back and removes the frame', state, (v) => v.pre && !v.frame);
-    check('search is offered again in Text', s.search && s.active.join() === 'text', s);
+    // Closing the tab the link opened brings this one to the front, and the panel is drawn again
+    // only once the page's visibilitychange listener runs: about 20 ms later here, when the tab
+    // read "hidden" with no panel box just after the close, and longer on a busy machine. So this
+    // waits for the toggle itself; the poll above passes without any layout.
+    s = await checkSoon('search is offered again in Text', state, (v) => v.search && v.active.join() === 'text');
 
     // The choice is kept for the next HTML preview, and the frame goes when the preview closes.
     await clickView('rendered');

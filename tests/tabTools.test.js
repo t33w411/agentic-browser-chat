@@ -39,6 +39,8 @@ require('../agent/contextBuilder.js');
 require('../agent/client.js');
 require('../agent/researchMode.js');
 require('../offscreen/agentRun.js');
+// Tool rounds skip the loop's 1.5 s on-screen wait. agentRunTimers.test.js covers the wait.
+globalThis.ABChatOffscreen.setToolDisplayWaitForTest(0);
 
 const agentNsForTest = globalThis.ABChatAgent;
 const realExecuteToolForTest = agentNsForTest.executeTool;

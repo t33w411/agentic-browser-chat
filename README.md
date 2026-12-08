@@ -22,6 +22,7 @@
   - [Quiz](#quiz)
   - [Agent tools](#agent-tools)
   - [Memory, Skills, and Custom Instructions](#memory-skills-and-custom-instructions)
+  - [Macros](#macros)
   - [API call logs](#api-call-logs)
   - [Cross-tab sync](#cross-tab-sync)
   - [Rendering](#rendering)
@@ -155,6 +156,8 @@ The page surface is **ref-based**: the model never writes CSS selectors or finge
 - `page_observe` — list the interactive controls on the current page, each tagged with a stable integer `ref` you pass to `page_act`. The primary way to see and drive a page; no CSS selectors or fingerprints. Default omits controls covered by an overlay (counted in `covered_by_overlay`); an open dialog's own controls are always listed.
 - `page_act` — one atomic action by ref: `click`, `type`, `select`, `fill`, `hover`, `press`, `scroll`, `drag`. Returns a fresh snapshot with `new`/`changed` flags so the model never diffs two lists. Safeguards: the `fill` action only writes values, it never submits, clicks, or navigates, and accepts up to 10 related non-sensitive fields from one current form or dialog; sensitive fields (passwords, OTP/2FA, card numbers, CVV, IBAN, SSN, etc.) plus disabled, readonly, hidden, and invisible fields are blocked; every write is verified by reading the value back. Submitting is a separate `click` action the agent takes only when you ask it to; a click whose target reads destructive (delete-style, including a button labelled only by its tooltip or an unlabelled one drawn as a trash can) is refused unless explicitly confirmed. A stale ref does not error: `page_act` returns a fresh snapshot to pick from. A click that navigates returns `{ navigated: true, ... }` under the offscreen loop, which survives the reload.
 - `page_read` — read page content without selectors. Modes: `selection` (current text selection), `context` (title/url plus a heading outline for orientation), `content` (main readable text, 200K cap, with auto-scroll for lazy-loaded or virtualized content), `find_text` (literal substring search; hits on interactive controls carry a `ref` for `page_act`).
+- `page_save` saves a section of the page under a heading, or the whole page, as a clip or a note. The extension copies the text itself as Markdown (visible text only, with a long section scrolled to load its rows), so the model never types the content and the result it gets back holds none of it. A clip follows the usual clip rules: read-only, and deleted after the days set in Settings unless starred. Text the assistant wrote, such as a summary, goes in a note with `write`; `write` refuses to make a clip.
+- `draft_macro` drafts a macro from the page steps the chat already took, for you to review and save. The agent never writes the steps: they are built from its own clicks, typing and page saves, as Save as macro builds them, and it can only say where the task started and leave out a click it made by mistake.
 - `page_spreadsheet` — high-level Google Sheets editing that hides the Name-Box keyboard choreography. Google Sheets only. Intents: `set_cell`, `set_range` (fills a block, then reads it back to verify), `read_range`.
 - `page_layout` — change how the current page is displayed: sort or filter a list of repeated items (search results, videos, products, table rows), hide a region, or restyle one. `scan` numbers the page's regions (`r1`, `r2`, ...) and repeated collections (`c1`, `c2`, ...) and labels each item's text fields; `apply` then sorts, filters, hides or styles by those ids. Sorts, filters and item styles keep applying as more items load. Safeguards: the model sends ids and values, never code or selectors; styles are limited to an allowlist of layout and typography properties, and any value containing `url()` or similar is refused; items are never moved out of their own parent. Every change is reversible from the chat, from a bar on the page (which can be closed), or with `undo` and `reset`, and nothing survives a reload. Each reply that changed the page shows its changes under it with Undo, and on a later visit to the same site with Apply, which makes them again without calling the model. When several replies changed the same site, Apply all makes every change the chat left in place in one click, and Undo all removes them.
 - `page_guide` — hand one step to you instead of doing it: a ring around the control and a card beside it with the instruction and Done, I'm stuck and Stop. The assistant uses it for what it must not or cannot do (a password, a one-time code, card details, a CAPTCHA, a field in a payment frame, a choice that is yours) and when you ask to be shown how. Its turn ends there. Pressing Done, clicking the control it points at, writing in the chat, or clicking something that loads a new page answers it, and that reply tells the assistant what changed: the address, the title, whether the field is now filled in, and which dialogs opened. It never sends a field's value. When the assistant cannot tell which control it is, it says what to look for instead of highlighting a guess, and your reply names the controls you clicked. The chat panel steps aside while a step covers it.
@@ -210,6 +213,24 @@ In practice:
 - **Skills** are for procedures you don't want to retype: a step-by-step process the agent can re-apply on request. You say *"remember how to do X"*; the agent saves a skill. Later you can say *"do X for this data"* and the agent loads `/x` and follows it. You can also create, edit, and delete skills yourself in Settings → Agent → Manage Skills.
 - **Built-in guides** work like skills that ship with the extension. They hold the detailed instructions for some tools, so those instructions are sent only in chats that use the tools rather than with every request. The documents guide is split by task, so a chat carries only what it uses: `builtin-docx-pdf`, `builtin-xlsx-csv` and `builtin-pptx` for making files in those formats, and `builtin-docx-edit` for changing an attached Word file, each of which brings `builtin-documents`, the rules shared by every file. `builtin-html` covers HTML files and stands alone. The others are `builtin-page-layout`, for sorting, filtering, hiding, and restyling parts of the page; `builtin-images`, for generating images; and `builtin-spreadsheets`, for reading and writing Google Sheets cells. The agent reads a guide the first time it needs it in a chat, and a guide the chat already holds is not sent again. Guides are read-only, and the `builtin-` prefix is reserved, so it cannot be used for a skill's command.
 - **Long chats are condensed.** When a chat nears the model's context window, the oldest turns are folded into a summary that lists what was done, what is still pending and what was in progress, plus the skills those turns read, so the agent reads a skill again before applying it. Your last 2 messages and the replies to them always stay in full. To condense a chat yourself, send `/compact` on its own. It is handled by the extension and never reaches the model, so `compact` cannot be a skill's command. Its cost shows in the API call logs, not on a message.
+
+### Macros
+
+A macro repeats a task on one website with one click, with no AI involved unless you add an Ask AI step. Ask the agent to do the task once, then choose **Save as macro** under its reply. Or ask for it in the chat ("save my phone as 0803 555 0199 and make it a macro", or "make that a macro" after a task): the agent drafts the macro from the steps it took, doing the task first when nothing was done yet, and the review screen opens when it replies. Its reply also offers **Review macro** to open the draft again. The steps come from what the agent did: each one names a control by the words on it (a "Save phone" button, a "Phone number" field) and the proof that it worked (text that appears or goes away, the address changing, a dialog closing). You check and edit the steps before saving.
+
+- **Running one.** Open the Macros tab, which lists this site's macros first, and press Run. Or type its command in the chat box, such as `/update-phone 0803 555 0123`, where the text after the command fills the macro's one question. A card at the top of the panel shows each step as it runs, with a Stop button. A run carries on across page loads.
+- **It refuses to guess.** A step whose name matches two controls stops without clicking either. "Fix this step" offers the sections they sit in, so you can say which one. A step whose proof does not appear in time stops the run and says why. A click the page shows nothing for at first is not repeated while the step waits for its proof, so a slow site is never clicked twice; only a page that changed nothing at all gets a second, trusted click.
+- **It asks first.** A step that sends, saves, pays or deletes waits for your yes, unless you turn that off for the macro.
+
+- **Copying into a note.** A macro can copy a section of the page, found by its heading, and save it as a new note, as Markdown and with no AI. A chat like "save the transcript as a note" becomes "Copy text" of "Transcript" and "Save note" steps. The note's title and text can hold `{page title}`, `{page url}`, `{date}`, `{copied}` and `{ai}`. A "Save clip" step keeps what was copied as a clip instead, exactly as the page showed it and deleted after the days set in Settings unless starred; it does not use up the copied text, so one run can save the page as a clip and a summary as a note. Run again on an unchanged page, it adds nothing. A chat where the assistant used `page_save` becomes a copy step and a Save clip or Save note step. The copy takes only what you can see on the page, waits for the section to finish loading, and scrolls the section to load every row, as a long transcript, chat log or comment list needs. It scrolls for at most 2 minutes, then puts the scroll back where it was. While the list shows a spinner or a "Loading" line it keeps waiting, and for a site that shows nothing while it loads, the step's "Wait for more rows" gives it longer.
+
+- **Ask AI.** For a note the AI writes, such as a summary, an "Ask AI" step sends the copied text and your instruction to the helper model from Settings (or the chat model, if you pick it), and the note takes the answer as `{ai}`. Save as macro adds this step itself when the chat's note was a summary. Each run makes one call and costs money; the list marks such a macro "Uses AI", the run card shows the cost, and the call is in the API log.
+
+- **Saving a task that took a yes.** When your last message only answered the agent's question ("Shall I save it?" "yes"), Save as macro starts at your request before it, so the macro has every step and a proper name. "Steps from" on the review screen changes where it starts.
+
+- **When a run fails.** "Let the agent finish" hands the rest to the agent in a new chat, with "Finishing: <macro name>" above the message so you can see the link; it survives a reload. Once it is done, choose **Update macro** under its reply. The steps before the failure stay, the agent's steps take the place of the failed one and those after it, and your settings on a step it repeated carry over. If the agent did the same steps and they worked, the page was only slow, and the step just waits longer. You review the changes, marked New or Changed, before anything is saved.
+- **When it fails.** "Let the agent finish" puts a message in a new chat's box describing what was done and what is left. You read it and press Send.
+- **Limits.** A macro runs only on the site it was made on; from another site, "Open start page and run" loads its start page first. A macro with no start page, such as one that copies whatever video is open, runs on any page of its site. It cannot type passwords, one-time codes or card numbers, it does not act inside iframes, and it has no loops or branches. One macro runs per tab, and never alongside the agent in that tab.
 
 ### API call logs
 
@@ -400,6 +421,7 @@ agentic-browser-chat/
 │   ├── panelStateSync.js      # Cross-tab state sync
 │   ├── panelIcons.js          # Icon SVGs
 │   ├── panelHints.js          # Tips and error fixes: the catalog and the rules for showing them (pure, unit-tested)
+│   ├── panelMacros.js         # Macros tab: the list, the step editor, the run card, /command, Save as macro, Review macro and Update macro
 │   ├── images/                # Static images used inside the panel
 │   └── panel.css
 ├── agent/                     # The LLM agent loop
@@ -417,6 +439,8 @@ agentic-browser-chat/
 │   ├── compactor.js           # History compaction when context fills
 │   ├── researchMode.js        # Deep research: the floor, its progress count, the instructions
 │   ├── pageGuideRules.js      # page_guide: the step record, its note, the closing reply, the Guide me note (pure, unit-tested)
+│   ├── macroRules.js          # Macros: the format, matching a control by name, proof, steps from a chat (pure, unit-tested)
+│   ├── pageMarkdown.js        # Macros: a page section as Markdown, found by its heading (pure, unit-tested)
 │   ├── apiLogger.js           # Client side of the API log
 │   └── apiLogTurns.js         # How a run's turns are stored in the API log
 ├── shared/                    # Code used by both content scripts and the service worker
@@ -442,7 +466,7 @@ agentic-browser-chat/
 ├── utils/                     # Pure utilities
 │   ├── dom.js
 │   └── clipboard.js
-├── offscreen/                 # MV3 offscreen document (needed for DOM-only APIs)
+├── offscreen/                 # MV3 offscreen document: the agent loop, the macro runner, DOM-only APIs
 ├── print/                     # Blank print page and the one-time PDF printing consent window
 ├── lib/                       # Vendored third-party libraries (see THIRD_PARTY_NOTICES.md)
 ├── sounds/                    # Notification sounds
@@ -487,8 +511,9 @@ Highlights:
 
 ### Tests
 
-- `npm test` runs the unit tests in `tests/*.test.js` with Node's built-in runner. No install, no browser, a second or two.
-- `npm run test:browser` runs the browser suite in `tests/browser/` in a headless Chrome it starts itself: fixture pages for the page layout tool's scan, sort, filter and replay and for the page flattener, then the unpacked extension end to end on a local test site. It needs an installed Chrome (set `CHROME_PATH` if it is not in the default place) and takes about two and a half minutes. `node tests/browser/run.mjs` alone skips the extension suites, and `--only=name,name` picks suites.
+- `npm test` runs the unit tests in `tests/*.test.js` with Node's built-in runner. No install, no browser, about 3 seconds. A test file that loads `offscreen/agentRun.js` calls `ABChatOffscreen.setToolDisplayWaitForTest(0)` right after, so the loop does not hold each tool round on screen for 1.5 s; without that line the file sleeps through every round. `tests/agentRunTimers.test.js` covers the wait itself.
+- `npm run test:browser` runs the browser suite in `tests/browser/` in a headless Chrome it starts itself: fixture pages for the page layout tool's scan, sort, filter and replay and for the page flattener, then the unpacked extension end to end on a local test site. It needs an installed Chrome (set `CHROME_PATH` if it is not in the default place) and runs 4 suites at once, about 3.5 minutes in all. `npm run test:browser -- --jobs=1` runs one at a time, about 12 minutes. `node tests/browser/run.mjs` alone skips the extension suites, and `--only=name,name` picks suites.
+- Both time every test that passes and end by listing any that ran slower than usual on this machine. A slow test never fails the run. The limits and the history file are described in `docs/browser-tests.md`.
 
 ### Architectural rules
 

@@ -200,6 +200,28 @@
     webFetchCache:   'url'
   });
 
+  // Version 8: macros, saved page steps a user runs with one click, and their run history. A
+  // site's macros are a range on [origin+updatedAt], a /command lookup uses the unique slug index,
+  // and a macro's runs are read and trimmed newest first on [macroId+startedAt]. New tables only,
+  // so no upgrade function.
+  //
+  // Version 7 is not declared. An unreleased build used it for these tables under other names, and
+  // Dexie only warns when a schema changes without a new number, so a database that build opened
+  // would never get these tables at 7. Both it and a version 6 database upgrade to 8 from the
+  // version 6 schema, and Dexie deletes the old build's two tables on the way.
+  db.version(8).stores({
+    chats:           '++id, title, createdAt, updatedAt, isPinned',
+    messages:        '++id, chatId, role, createdAt, [chatId+createdAt]',
+    notes:           '++id, title, noteType, sourceChatId, createdAt, updatedAt',
+    noteVersions:    '++id, noteId, savedAt',
+    tasks:           '++id, title, dueAt, isCompleted, createdAt, updatedAt',
+    questions:       '++id, title, intervalStage, dueAt, isPaused, createdAt, updatedAt',
+    attachmentBlobs: '++id, createdAt, contentHash',
+    webFetchCache:   'url',
+    macros:          '++id, &slug, origin, updatedAt, [origin+updatedAt]',
+    macroRuns:       '++id, macroId, [macroId+startedAt]'
+  });
+
   ns.db = db;
   ns.messageHasAttachment = messageHasAttachmentForDb;
   globalScopeForDb.ABChatShared = ns;

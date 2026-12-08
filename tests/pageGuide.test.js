@@ -49,6 +49,8 @@ const gate = require('../agent/pageMutatorBatchGate.js');
 require('../agent/hooks/registry.js');
 require('../agent/hooks/builtin/guideMeGate.js');
 require('../offscreen/agentRun.js');
+// Tool rounds skip the loop's 1.5 s on-screen wait. agentRunTimers.test.js covers the wait.
+globalThis.ABChatOffscreen.setToolDisplayWaitForTest(0);
 require('../background/panelDataRepoImpl.js');
 const realRepoForTest = globalThis.ABChatShared.panelDataRepo;
 const secondaryModels = require('../shared/secondaryModels.js');

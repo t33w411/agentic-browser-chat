@@ -156,8 +156,12 @@ export function panelHelpers(ext, page) {
   // A real mouse click on the middle of the element, for controls that read the mousedown before
   // the click, as the model picker button does to know whether its menu was open. element.click()
   // fires no mousedown, so it can open that menu but never close it.
+  // It waits for the element to be in the panel with a size before measuring it. A list drawn again
+  // just before the click is missing that element for a moment, and on a busy machine the macros
+  // suite measured its Run button in that moment and sent the click nowhere.
   const mouseClick = async (selector) => {
-    const box = await inPanel(`const r = root.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 };`);
+    const box = await settle(() => inPanel(`const el = root.querySelector(${JSON.stringify(selector)}); if (!el) return null; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;`),
+      (b) => !!b && Number.isFinite(b.x) && Number.isFinite(b.y), 'No ' + selector + ' to click', STEP_TIMEOUT_MS);
     await chrome.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y }, page);
     await chrome.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: box.x, y: box.y, button: 'left', clickCount: 1 }, page);
     await chrome.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: box.x, y: box.y, button: 'left', clickCount: 1 }, page);

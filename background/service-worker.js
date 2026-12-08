@@ -2,6 +2,7 @@ importScripts(
   "../lib/dexie.min.js",
   "../shared/db.js",
   "../agent/pageGuideRules.js",
+  "../agent/macroRules.js",
   "./panelDataRepoImpl.js",
   "./apiLoggerImpl.js",
   "./pageActionLoggerImpl.js",
@@ -1284,6 +1285,7 @@ const dbOpMutationStoreMapForServiceWorker = {
   updateMessage:                'chats',
   bulkReplaceMessagesFromIndex: 'chats',
   createNote:                   'notes',
+  createClip:                   'notes',
   updateNote:                   'notes',
   deleteNote:                   'notes',
   deleteClipsOlderThan:         'notes',
@@ -1294,7 +1296,13 @@ const dbOpMutationStoreMapForServiceWorker = {
   createQuestion:               'questions',
   updateQuestion:               'questions',
   deleteQuestion:               'questions',
-  deleteQuestions:              'questions'
+  deleteQuestions:              'questions',
+  // No extractors for these: an empty ops list makes the receiving panel reload its macro list,
+  // which reads as many rows as it showed, 50 at a time.
+  createMacro:                  'macros',
+  updateMacro:                  'macros',
+  deleteMacro:                  'macros',
+  addMacroRun:                  'macros'
 };
 
 // Per-mutation extractors that turn the dbOp result + args into ops describing
@@ -1354,6 +1362,13 @@ const dbOpRecordExtractorForServiceWorker = {
   createNote: function (resultForExtractor) {
     if (!resultForExtractor || resultForExtractor.id == null) return [];
     return [{ op: 'create', id: Number(resultForExtractor.id) }];
+  },
+  createClip: function (resultForExtractor) {
+    // { clip, duplicate }. A duplicate added nothing, so receivers re-read that one row rather
+    // than the whole list.
+    var clipForExtractor = resultForExtractor && resultForExtractor.clip;
+    if (!clipForExtractor || clipForExtractor.id == null) return [{ op: 'bulk' }];
+    return [{ op: resultForExtractor.duplicate ? 'update' : 'create', id: Number(clipForExtractor.id) }];
   },
   updateNote: function (resultForExtractor, argsForExtractor) {
     var idForExtractor = Number(argsForExtractor[0]);
@@ -5237,6 +5252,9 @@ chrome.tabs.onUpdated.addListener((tabIdForServiceWorker, changeInfoForServiceWo
 
 chrome.tabs.onRemoved.addListener(function (tabIdForStreamCleanup /*, removeInfo */) {
   crossFrameRegistriesForServiceWorker.delete(tabIdForStreamCleanup);
+  // A macro run on a closed tab stops; its runner sees the tab gone and saves the run as stopped.
+  stopMacroRunOnTabForServiceWorker(tabIdForStreamCleanup);
+  macroRunSnapshotsForServiceWorker.delete(tabIdForStreamCleanup);
   if (typeof frameCopiesForServiceWorker.resetTab === "function") frameCopiesForServiceWorker.resetTab(tabIdForStreamCleanup);
   pruneAgentCreatedTabOnRemovedForServiceWorker(tabIdForStreamCleanup);
   enforceStoredPanelVisibilityForServiceWorker();
@@ -5402,6 +5420,301 @@ async function fetchImageAsDataUrlForServiceWorker(rawUrlForImageFetch) {
   } finally {
     clearTimeout(timeoutIdForImageFetch);
   }
+}
+
+// Runs a page tool in a tab's top frame and answers with { ok, result } or { ok, error }. Shared by
+// the agent loop's delegatePageTool and a macro run's page_act (offscreen/macroRun.js), so both
+// get the same navigation handling: a click that loads a new page answers with the landed page.
+// messageForServiceWorker: { tool, args, runId, toolCallId, iteration }. chatIdForDelegate is null
+// for a macro run.
+function runTopFramePageToolForServiceWorker(targetTabIdForDelegate, chatIdForDelegate, messageForServiceWorker, sendResponseForServiceWorker) {
+  // A click can navigate the page (a link or form submit), which tears down the target tab's
+  // content script mid-observation: the in-flight runDelegatedPageTool response is then lost
+  // (the message port closes). Rather than report that as an unreachable-tab error, watch the
+  // tab for a document load during the call and resolve with an honest "navigated" result so
+  // the model re-reads the new page instead of assuming the click failed. A same-document
+  // (pushState) soft-nav does not load a document, so the content script survives and returns
+  // its own result normally; only status==="loading" triggers this. Applies to the trusted page
+  // tools (page_act, page_spreadsheet); a page_act click that navigates away is allowed, and this
+  // watch turns the resulting page load into an honest "navigated" result.
+  const watchNavigationForDelegate = messageForServiceWorker.tool === "page_act"
+    || messageForServiceWorker.tool === "page_spreadsheet";
+  const actionLabelForDelegate = String((messageForServiceWorker.args && messageForServiceWorker.args.action) || "action");
+  // A click or Enter-press can trigger an async navigation that begins slightly AFTER the
+  // synthetic action returns its snapshot, so for those we also watch for a brief grace window
+  // after the tool responds (other actions finish immediately).
+  const navCapableActionForDelegate = messageForServiceWorker.tool === "page_act"
+    && (actionLabelForDelegate === "click" || actionLabelForDelegate === "press");
+  // The tools that can click can also open a tab; see watchTabsOpenedByActionForServiceWorker.
+  let openedTabWatchForDelegate = null;
+  (async function () {
+    try {
+      if (tabMessagingForServiceWorker && typeof tabMessagingForServiceWorker.ensureContentInjected === "function") {
+        await tabMessagingForServiceWorker.ensureContentInjected(targetTabIdForDelegate);
+      }
+      let settledForDelegate = false;
+      let navWatcherForDelegate = null;
+      let graceTimerForDelegate = null;
+      const beforeTabForDelegate = await getTabByIdForServiceWorker(targetTabIdForDelegate);
+      const beforeUrlForDelegate = (beforeTabForDelegate && beforeTabForDelegate.url) || "";
+      // After the waits above, which are where a stop can slip past the tab, and before anything
+      // is armed for the call.
+      if (messageForServiceWorker.runId != null && stoppedPageToolRunsForServiceWorker.has(messageForServiceWorker.runId)) {
+        sendResponseForServiceWorker({ ok: true, result: { ok: false, cancelled: true, error: "Cancelled" } });
+        return;
+      }
+      if (watchNavigationForDelegate) {
+        openedTabWatchForDelegate = watchTabsOpenedByActionForServiceWorker(targetTabIdForDelegate);
+      }
+      const respondForDelegate = function (responseForDelegate) {
+        attachOpenedTabsForServiceWorker(openedTabWatchForDelegate, responseForDelegate)
+          .then(function (withTabsForDelegate) { sendResponseForServiceWorker(withTabsForDelegate); });
+      };
+      const cleanupForDelegate = function () {
+        if (navWatcherForDelegate) {
+          try { chrome.tabs.onUpdated.removeListener(navWatcherForDelegate); } catch (eRemoveNavForDelegate) { /* ignore */ }
+          navWatcherForDelegate = null;
+        }
+        if (graceTimerForDelegate) { clearTimeout(graceTimerForDelegate); graceTimerForDelegate = null; }
+      };
+      const finishOkForDelegate = function (resultForDelegate) {
+        if (settledForDelegate) return;
+        settledForDelegate = true;
+        cleanupForDelegate();
+        respondForDelegate({ ok: true, result: resultForDelegate });
+      };
+      const finishErrForDelegate = function (errorMsgForDelegate) {
+        if (settledForDelegate) return;
+        settledForDelegate = true;
+        cleanupForDelegate();
+        respondForDelegate({ ok: false, error: errorMsgForDelegate });
+      };
+      // A detected navigation (during the action, in the grace window after it, or inferred
+      // from a closed port): wait for the landed page to finish loading, observe it, and return
+      // that so the model can confirm the outcome directly instead of re-reading a
+      // pre-navigation snapshot itself.
+      // Holds the in-page action's own result so its commit signals can be carried onto a
+      // navigated result instead of discarded. This is a mutable holder rather than a plain
+      // value because the navigation is almost always detected BEFORE the action replies: the
+      // tab reports loading the moment the click routes, while the content script is still in
+      // its post-action settle. Passing the value here would freeze in a null that the later
+      // reply can no longer fill, which is exactly what made the carry-over dead code. The
+      // landed-page settle reads .resp when it builds the result, by which point the reply has
+      // usually arrived. Stays null when the navigation tore the document down mid-action and
+      // there is genuinely no in-page result to carry.
+      const preNavHolderForDelegate = { resp: null, replyImpossible: false };
+      const handleNavDetectedForDelegate = function (newUrlForDelegate) {
+        if (settledForDelegate) return;
+        settledForDelegate = true;
+        cleanupForDelegate();
+        settleAndObserveLandedPageForServiceWorker(targetTabIdForDelegate, chatIdForDelegate, actionLabelForDelegate, newUrlForDelegate, preNavHolderForDelegate)
+          .then(function (landedResultForDelegate) {
+            respondForDelegate({ ok: true, result: landedResultForDelegate });
+          });
+      };
+      if (watchNavigationForDelegate) {
+        navWatcherForDelegate = function (updatedTabIdForDelegate, changeInfoForDelegate) {
+          if (updatedTabIdForDelegate !== targetTabIdForDelegate) return;
+          if (changeInfoForDelegate && changeInfoForDelegate.status === "loading") {
+            handleNavDetectedForDelegate(changeInfoForDelegate.url || "");
+          }
+        };
+        chrome.tabs.onUpdated.addListener(navWatcherForDelegate);
+      }
+      chrome.tabs.sendMessage(
+        targetTabIdForDelegate,
+        { action: "runDelegatedPageTool", tool: messageForServiceWorker.tool, args: messageForServiceWorker.args || {}, chatId: chatIdForDelegate, runId: messageForServiceWorker.runId != null ? messageForServiceWorker.runId : null, toolCallId: messageForServiceWorker.toolCallId != null ? messageForServiceWorker.toolCallId : null, iteration: messageForServiceWorker.iteration != null ? messageForServiceWorker.iteration : null }, { frameId: 0 },
+        function (respForDelegate) {
+          if (chrome.runtime.lastError) {
+            // The port closed, so no in-page result is ever coming. Say so, otherwise the
+            // landed-page settle would sit and wait for a reply that cannot arrive.
+            preNavHolderForDelegate.replyImpossible = true;
+            const portErrMsgForDelegate = chrome.runtime.lastError.message || "no response";
+            if (!watchNavigationForDelegate) {
+              finishErrForDelegate("The target tab could not be reached: " + portErrMsgForDelegate);
+              return;
+            }
+            // The port may have closed because the click navigated the page. Re-check the
+            // tab: if it is loading or its URL changed, treat it as a navigation; otherwise the
+            // tab is genuinely unreachable.
+            chrome.tabs.get(targetTabIdForDelegate, function (tabAfterForDelegate) {
+              if (chrome.runtime.lastError || !tabAfterForDelegate) {
+                finishErrForDelegate("The target tab could not be reached: " + portErrMsgForDelegate);
+                return;
+              }
+              if (tabAfterForDelegate.status === "loading" || (tabAfterForDelegate.url && tabAfterForDelegate.url !== beforeUrlForDelegate)) {
+                handleNavDetectedForDelegate(tabAfterForDelegate.url || "");
+              } else {
+                finishErrForDelegate("The target tab could not be reached: " + portErrMsgForDelegate);
+              }
+            });
+            return;
+          }
+          // Record the action's own commit signals BEFORE the settled check. When a navigation
+          // was already detected, this call is "late" only for deciding what to send back; the
+          // evidence it carries is still the best answer to "did this commit?" and the landed
+          // observation running concurrently is about to read it out of the holder.
+          preNavHolderForDelegate.resp = respForDelegate || null;
+          if (settledForDelegate) return;
+          // The action returned a normal snapshot. For a click/press that may still spawn an
+          // async navigation, hold: if the tab starts loading within the grace window,
+          // navWatcherForDelegate resolves with the landed page; otherwise return this snapshot.
+          // The window is longer for submit-like clicks whose JS-driven redirect can lag.
+          if (navCapableActionForDelegate) {
+            const graceMsForDelegate = computeNavGraceMsForServiceWorker(messageForServiceWorker.tool, messageForServiceWorker.args || {}, respForDelegate);
+            if (graceMsForDelegate > 0) {
+              graceTimerForDelegate = setTimeout(function () {
+                finishOkForDelegate(respForDelegate);
+              }, graceMsForDelegate);
+              return;
+            }
+          }
+          finishOkForDelegate(respForDelegate);
+        }
+      );
+    } catch (errForDelegate) {
+      if (openedTabWatchForDelegate) openedTabWatchForDelegate.stop();
+      sendResponseForServiceWorker({ ok: false, error: (errForDelegate && errForDelegate.message) || "Delegated page tool failed." });
+    }
+  })();
+}
+
+// ---- Macro runs (offscreen/macroRun.js) ----
+// A macro run acts on one tab with no model. One run per tab, and never beside an agent run on that
+// tab: both use the tab's one ref registry (agent/toolExec.js), so each would break the other's refs.
+// The maps are in memory, so a worker restart empties them; macroTabOp re-seeds a run's tab from
+// the run's own message, as delegatePageTool does for an agent run.
+const macroRunTabsForServiceWorker = new Map();
+// The latest progress of each tab's macro run, finished or not, for a panel that reloads mid-run.
+const macroRunSnapshotsForServiceWorker = new Map();
+const MACRO_DELIVER_MAX_RETRIES_FOR_SERVICE_WORKER = 8;
+const MACRO_DELIVER_RETRY_DELAY_MS_FOR_SERVICE_WORKER = 250;
+const MACRO_TAB_LOAD_CAP_MS_FOR_SERVICE_WORKER = 15000;
+
+function agentRunTargetsTabForServiceWorker(tabIdForCheck) {
+  let foundForCheck = false;
+  offscreenRunTargetTabsForServiceWorker.forEach(function (targetTabIdForCheck) {
+    if (targetTabIdForCheck === tabIdForCheck) foundForCheck = true;
+  });
+  return foundForCheck;
+}
+
+// Sends a message to the offscreen document until it answers { ok: true }. Right after the document
+// is created its scripts may still be loading, and a message sent then is dropped.
+function deliverToOffscreenForServiceWorker(messageForDeliver, attemptForDeliver, onGiveUpForDeliver) {
+  chrome.runtime.sendMessage(messageForDeliver, function (respForDeliver) {
+    const ackedForDeliver = !chrome.runtime.lastError && respForDeliver && respForDeliver.ok === true;
+    if (ackedForDeliver) return;
+    if (attemptForDeliver < MACRO_DELIVER_MAX_RETRIES_FOR_SERVICE_WORKER) {
+      setTimeout(function () {
+        deliverToOffscreenForServiceWorker(messageForDeliver, attemptForDeliver + 1, onGiveUpForDeliver);
+      }, MACRO_DELIVER_RETRY_DELAY_MS_FOR_SERVICE_WORKER);
+      return;
+    }
+    if (typeof onGiveUpForDeliver === "function") onGiveUpForDeliver();
+  });
+}
+
+function sendMacroUpdateToTabForServiceWorker(tabIdForUpdate, updateForTab) {
+  try {
+    chrome.tabs.sendMessage(tabIdForUpdate, { action: "macroRunUpdate", update: updateForTab }, { frameId: 0 }, function () {
+      void chrome.runtime.lastError;
+    });
+  } catch (eUpdateForTab) { /* the tab is gone */ }
+}
+
+// Ends the bookkeeping for a tab's run once its final update arrives, or when it could not start.
+function endMacroRunForServiceWorker(tabIdForEnd, runIdForEnd) {
+  const entryForEnd = macroRunTabsForServiceWorker.get(tabIdForEnd);
+  if (!entryForEnd || entryForEnd.runId !== runIdForEnd) return;
+  macroRunTabsForServiceWorker.delete(tabIdForEnd);
+  releaseOffscreenKeepAliveForServiceWorker();
+}
+
+// Stops a tab's macro run: tells the runner, and tells the tab to stop any step in progress.
+function stopMacroRunOnTabForServiceWorker(tabIdForStop) {
+  const entryForStop = macroRunTabsForServiceWorker.get(tabIdForStop);
+  if (!entryForStop) return false;
+  try {
+    chrome.runtime.sendMessage({ action: "macroRunCancel", runId: entryForStop.runId }, function () { void chrome.runtime.lastError; });
+  } catch (eCancelForStop) { /* the runner is gone */ }
+  forwardPageToolCancelForServiceWorker(null, entryForStop.runId, [tabIdForStop]);
+  return true;
+}
+
+// A find or wait step in the tab's top frame. When the tab's content script goes away mid-step
+// because the page is loading a new document, the answer says navigated so the runner can wait for
+// the new page and ask again there.
+function runMacroTabStepForServiceWorker(tabIdForStep, runIdForStep, toolForStep, argsForStep) {
+  return (async function () {
+    if (tabMessagingForServiceWorker && typeof tabMessagingForServiceWorker.ensureContentInjected === "function") {
+      await tabMessagingForServiceWorker.ensureContentInjected(tabIdForStep);
+    }
+    const beforeTabForStep = await getTabByIdForServiceWorker(tabIdForStep);
+    if (!beforeTabForStep) return { ok: false, gone: true, error: "The tab was closed." };
+    if (stoppedPageToolRunsForServiceWorker.has(runIdForStep)) return { ok: true, result: { ok: false, cancelled: true, error: "Cancelled" } };
+    return new Promise(function (resolveForStep) {
+      chrome.tabs.sendMessage(
+        tabIdForStep,
+        { action: "runDelegatedPageTool", tool: toolForStep, args: argsForStep || {}, chatId: null, runId: runIdForStep },
+        { frameId: 0 },
+        function (respForStep) {
+          if (!chrome.runtime.lastError) {
+            resolveForStep({ ok: true, result: respForStep || null });
+            return;
+          }
+          const portErrForStep = chrome.runtime.lastError.message || "no response";
+          chrome.tabs.get(tabIdForStep, function (tabAfterForStep) {
+            if (chrome.runtime.lastError || !tabAfterForStep) {
+              resolveForStep({ ok: false, gone: true, error: "The tab was closed." });
+              return;
+            }
+            if (tabAfterForStep.status === "loading" || (tabAfterForStep.url && tabAfterForStep.url !== beforeTabForStep.url)) {
+              resolveForStep({ ok: false, navigated: true, url: tabAfterForStep.url || "" });
+              return;
+            }
+            resolveForStep({ ok: false, error: "The page could not be reached: " + portErrForStep });
+          });
+        }
+      );
+    });
+  })().catch(function (errForStep) {
+    return { ok: false, error: (errForStep && errForStep.message) || "The page could not be reached." };
+  });
+}
+
+// Waits for the tab to finish loading, up to a cap, then makes sure its content script is there.
+function waitForMacroTabLoadForServiceWorker(tabIdForLoad, capMsForLoad) {
+  return new Promise(function (resolveForLoad) {
+    let doneForLoad = false;
+    let watcherForLoad = null;
+    let timerForLoad = null;
+    const finishForLoad = function () {
+      if (doneForLoad) return;
+      doneForLoad = true;
+      if (watcherForLoad) { try { chrome.tabs.onUpdated.removeListener(watcherForLoad); } catch (eRemoveForLoad) { /* ignore */ } }
+      if (timerForLoad) clearTimeout(timerForLoad);
+      (async function () {
+        const tabForLoad = await getTabByIdForServiceWorker(tabIdForLoad);
+        if (!tabForLoad) { resolveForLoad({ ok: false, gone: true, error: "The tab was closed." }); return; }
+        try {
+          if (tabMessagingForServiceWorker && typeof tabMessagingForServiceWorker.ensureContentInjected === "function") {
+            await tabMessagingForServiceWorker.ensureContentInjected(tabIdForLoad);
+          }
+        } catch (eInjectForLoad) { /* the next step reports it */ }
+        resolveForLoad({ ok: true, result: { url: tabForLoad.url || "", status: tabForLoad.status || "" } });
+      })();
+    };
+    watcherForLoad = function (updatedTabIdForLoad, changeInfoForLoad) {
+      if (updatedTabIdForLoad !== tabIdForLoad) return;
+      if (changeInfoForLoad && changeInfoForLoad.status === "complete") finishForLoad();
+    };
+    chrome.tabs.onUpdated.addListener(watcherForLoad);
+    timerForLoad = setTimeout(finishForLoad, Math.max(500, Math.min(MACRO_TAB_LOAD_CAP_MS_FOR_SERVICE_WORKER, Number(capMsForLoad) || MACRO_TAB_LOAD_CAP_MS_FOR_SERVICE_WORKER)));
+    getTabByIdForServiceWorker(tabIdForLoad).then(function (tabNowForLoad) {
+      if (!tabNowForLoad || tabNowForLoad.status === "complete") finishForLoad();
+    });
+  });
 }
 
 // Runs the agent loop stopped while a page tool was on its way to a tab. delegatePageTool waits
@@ -5582,6 +5895,177 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
     return false;
   }
 
+  // A macro run, started from a tab's panel (Run, or a /command). The worker checks the tab is free,
+  // then hands the run to the offscreen runner, which loads the macro from the database itself.
+  if (messageForServiceWorker.action === "macroRunStart") {
+    const tabIdForMacroStart = senderForServiceWorker && senderForServiceWorker.tab && typeof senderForServiceWorker.tab.id === "number"
+      ? senderForServiceWorker.tab.id
+      : null;
+    if (tabIdForMacroStart == null) return false;
+    if (agentRunTargetsTabForServiceWorker(tabIdForMacroStart)) {
+      sendResponseForServiceWorker({ ok: false, error: "The agent is working in this tab. Stop it or let it finish, then run the macro." });
+      return false;
+    }
+    if (macroRunTabsForServiceWorker.has(tabIdForMacroStart)) {
+      sendResponseForServiceWorker({ ok: false, error: "A macro is already running in this tab." });
+      return false;
+    }
+    const macroIdForStart = Number(messageForServiceWorker.macroId);
+    if (!Number.isFinite(macroIdForStart)) {
+      sendResponseForServiceWorker({ ok: false, error: "No macro was given." });
+      return false;
+    }
+    const runIdForMacroStart = "macro-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6);
+    macroRunTabsForServiceWorker.set(tabIdForMacroStart, { runId: runIdForMacroStart, macroId: macroIdForStart });
+    macroRunSnapshotsForServiceWorker.delete(tabIdForMacroStart);
+    acquireOffscreenKeepAliveForServiceWorker();
+    const valuesForMacroStart = messageForServiceWorker.values && typeof messageForServiceWorker.values === "object" ? messageForServiceWorker.values : {};
+    const failStartForMacro = function (reasonForFail) {
+      const updateForFail = { runId: runIdForMacroStart, macroId: macroIdForStart, state: "failed", final: true, reason: reasonForFail, steps: [] };
+      macroRunSnapshotsForServiceWorker.set(tabIdForMacroStart, updateForFail);
+      sendMacroUpdateToTabForServiceWorker(tabIdForMacroStart, updateForFail);
+      endMacroRunForServiceWorker(tabIdForMacroStart, runIdForMacroStart);
+    };
+    // An Ask AI step needs the key and the models, and the runner cannot read storage.
+    const secondaryForMacroStart = (globalThis.ABChatShared || {}).secondaryModels;
+    const cheapKeyForMacroStart = secondaryForMacroStart ? secondaryForMacroStart.STORAGE_KEYS.cheap : "abchat_selected_cheap_model";
+    chrome.storage.local.get(["abchatAutomationEnabled", "abchat_api_key", "abchat_selected_model", cheapKeyForMacroStart], function (storedForMacroStart) {
+      const readForMacroStart = !chrome.runtime.lastError && storedForMacroStart ? storedForMacroStart : {};
+      const automationForMacroStart = Boolean(readForMacroStart.abchatAutomationEnabled);
+      ensureOffscreenDocumentForServiceWorker().then(function (ensuredForMacroStart) {
+        if (!ensuredForMacroStart) { failStartForMacro("The macro runner could not start."); return; }
+        deliverToOffscreenForServiceWorker({
+          action: "macroRunBegin",
+          params: {
+            runId: runIdForMacroStart,
+            macroId: macroIdForStart,
+            tabId: tabIdForMacroStart,
+            values: valuesForMacroStart,
+            openStart: messageForServiceWorker.openStart === true,
+            automationEnabled: automationForMacroStart,
+            apiKey: typeof readForMacroStart.abchat_api_key === "string" ? readForMacroStart.abchat_api_key : "",
+            cheapModel: typeof readForMacroStart[cheapKeyForMacroStart] === "string" ? readForMacroStart[cheapKeyForMacroStart] : "",
+            chatModel: typeof readForMacroStart.abchat_selected_model === "string" ? readForMacroStart.abchat_selected_model : ""
+          }
+        }, 0, function () { failStartForMacro("The macro runner did not answer."); });
+      });
+    });
+    sendResponseForServiceWorker({ ok: true, runId: runIdForMacroStart });
+    return false;
+  }
+
+  // Stop, from the run card in the tab's panel.
+  if (messageForServiceWorker.action === "macroRunStop") {
+    const tabIdForMacroStop = senderForServiceWorker && senderForServiceWorker.tab ? senderForServiceWorker.tab.id : null;
+    if (typeof tabIdForMacroStop !== "number") return false;
+    sendResponseForServiceWorker({ ok: stopMacroRunOnTabForServiceWorker(tabIdForMacroStop) });
+    return false;
+  }
+
+  // The user's answer to "this step sends, saves, pays or deletes", from the run's own tab only.
+  if (messageForServiceWorker.action === "macroRunAnswer") {
+    const tabIdForMacroAnswer = senderForServiceWorker && senderForServiceWorker.tab ? senderForServiceWorker.tab.id : null;
+    const entryForMacroAnswer = typeof tabIdForMacroAnswer === "number" ? macroRunTabsForServiceWorker.get(tabIdForMacroAnswer) : null;
+    if (!entryForMacroAnswer || entryForMacroAnswer.runId !== messageForServiceWorker.runId) {
+      sendResponseForServiceWorker({ ok: false });
+      return false;
+    }
+    try {
+      chrome.runtime.sendMessage({ action: "macroRunAnswerDeliver", runId: entryForMacroAnswer.runId, yes: messageForServiceWorker.yes === true }, function () { void chrome.runtime.lastError; });
+    } catch (eAnswerForMacro) { /* the runner is gone */ }
+    sendResponseForServiceWorker({ ok: true });
+    return false;
+  }
+
+  // The latest progress of this tab's macro run, for a panel that loaded mid-run or after it.
+  if (messageForServiceWorker.action === "macroRunSnapshot") {
+    const tabIdForMacroSnapshot = senderForServiceWorker && senderForServiceWorker.tab ? senderForServiceWorker.tab.id : null;
+    sendResponseForServiceWorker({ ok: true, update: typeof tabIdForMacroSnapshot === "number" ? (macroRunSnapshotsForServiceWorker.get(tabIdForMacroSnapshot) || null) : null });
+    return false;
+  }
+
+  // Progress from the offscreen runner, passed to the run's tab.
+  if (messageForServiceWorker.action === "macroRunProgress") {
+    if (senderForServiceWorker && senderForServiceWorker.tab) return false;
+    const updateForProgress = messageForServiceWorker.update || null;
+    const tabIdForProgress = Number(messageForServiceWorker.tabId);
+    if (!updateForProgress || !Number.isInteger(tabIdForProgress)) return false;
+    macroRunSnapshotsForServiceWorker.set(tabIdForProgress, updateForProgress);
+    sendMacroUpdateToTabForServiceWorker(tabIdForProgress, updateForProgress);
+    if (updateForProgress.final === true) endMacroRunForServiceWorker(tabIdForProgress, updateForProgress.runId);
+    return false;
+  }
+
+  // A step of a macro run, from the offscreen runner: find, wait, page_act, or the tab's state.
+  if (messageForServiceWorker.action === "macroTabOp") {
+    if (senderForServiceWorker && senderForServiceWorker.tab) return false;
+    const tabIdForTabOp = Number(messageForServiceWorker.tabId);
+    const runIdForTabOp = String(messageForServiceWorker.runId || "");
+    const toolForTabOp = String(messageForServiceWorker.tool || "");
+    if (!Number.isInteger(tabIdForTabOp) || !runIdForTabOp) {
+      sendResponseForServiceWorker({ ok: false, error: "The step named no tab." });
+      return false;
+    }
+    const ownerForTabOp = macroRunTabsForServiceWorker.get(tabIdForTabOp);
+    if (ownerForTabOp && ownerForTabOp.runId !== runIdForTabOp) {
+      sendResponseForServiceWorker({ ok: false, error: "Another macro run has this tab." });
+      return false;
+    }
+    if (!ownerForTabOp) {
+      // The worker restarted mid-run and lost its map. The runner's message is the record.
+      if (agentRunTargetsTabForServiceWorker(tabIdForTabOp)) {
+        sendResponseForServiceWorker({ ok: false, error: "The agent is working in this tab." });
+        return false;
+      }
+      macroRunTabsForServiceWorker.set(tabIdForTabOp, { runId: runIdForTabOp, macroId: Number(messageForServiceWorker.macroId) || 0 });
+      acquireOffscreenKeepAliveForServiceWorker();
+    }
+    const argsForTabOp = messageForServiceWorker.args && typeof messageForServiceWorker.args === "object" ? messageForServiceWorker.args : {};
+    if (toolForTabOp === "page_act") {
+      runTopFramePageToolForServiceWorker(tabIdForTabOp, null, { tool: "page_act", args: argsForTabOp, runId: runIdForTabOp, toolCallId: null, iteration: null }, sendResponseForServiceWorker);
+      return true;
+    }
+    if (toolForTabOp === "__macro_find__" || toolForTabOp === "__macro_wait__" || toolForTabOp === "__macro_copy__") {
+      runMacroTabStepForServiceWorker(tabIdForTabOp, runIdForTabOp, toolForTabOp, argsForTabOp).then(sendResponseForServiceWorker);
+      return true;
+    }
+    if (toolForTabOp === "__tab_state__") {
+      getTabByIdForServiceWorker(tabIdForTabOp).then(function (tabForState) {
+        sendResponseForServiceWorker(tabForState
+          ? { ok: true, result: { url: tabForState.url || "", title: tabForState.title || "", status: tabForState.status || "" } }
+          : { ok: false, gone: true, error: "The tab was closed." });
+      });
+      return true;
+    }
+    if (toolForTabOp === "__tab_load__") {
+      waitForMacroTabLoadForServiceWorker(tabIdForTabOp, argsForTabOp.timeoutMs).then(sendResponseForServiceWorker);
+      return true;
+    }
+    if (toolForTabOp === "__open_start__") {
+      // The runner sends the macro's own start page, read from the database. It is still checked
+      // here to be a web address, since this loads it in the user's tab.
+      let startUrlForOpen = "";
+      try {
+        const parsedForOpen = new URL(String(argsForTabOp.url || ""));
+        if (parsedForOpen.protocol === "https:" || parsedForOpen.protocol === "http:") startUrlForOpen = parsedForOpen.href;
+      } catch (eUrlForOpen) { startUrlForOpen = ""; }
+      if (!startUrlForOpen) {
+        sendResponseForServiceWorker({ ok: false, error: "The start page is not a web address." });
+        return false;
+      }
+      chrome.tabs.update(tabIdForTabOp, { url: startUrlForOpen }, function () {
+        if (chrome.runtime.lastError) {
+          sendResponseForServiceWorker({ ok: false, error: chrome.runtime.lastError.message || "The start page could not be opened." });
+          return;
+        }
+        waitForMacroTabLoadForServiceWorker(tabIdForTabOp, MACRO_TAB_LOAD_CAP_MS_FOR_SERVICE_WORKER).then(sendResponseForServiceWorker);
+      });
+      return true;
+    }
+    sendResponseForServiceWorker({ ok: false, error: "Unknown macro step." });
+    return false;
+  }
+
   // Offscreen-hosted agent run start. The initiator content script does its send-init
   // DOM work (render the user message, persist it), then hands the run to the offscreen
   // document via the SW. The SW records which tab the run targets (for page-DOM tool
@@ -5593,6 +6077,9 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
       : null;
     const paramsForRunStart = messageForServiceWorker.params || {};
     const chatIdForRunStart = Number(paramsForRunStart.chatId);
+    // The panel refuses to send while a macro runs in its tab. Should a run start anyway, the
+    // macro stops, since the two would break each other's refs.
+    if (senderTabIdForRunStart != null) stopMacroRunOnTabForServiceWorker(senderTabIdForRunStart);
     if (Number.isFinite(chatIdForRunStart) && senderTabIdForRunStart != null) {
       offscreenRunTargetTabsForServiceWorker.set(chatIdForRunStart, senderTabIdForRunStart);
       offscreenRunInitiatorTabsForServiceWorker.set(chatIdForRunStart, senderTabIdForRunStart);
@@ -5856,6 +6343,9 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
       sendResponseForServiceWorker({ ok: false, error: "No target tab is associated with this run." });
       return false;
     }
+    // An agent run that moved to a tab where a macro is running stops the macro, since the two
+    // would break each other's refs.
+    stopMacroRunOnTabForServiceWorker(targetTabIdForDelegate);
     // Embedded frames: a call naming a frame copy's refs, a page_read, or a look over a frame's
     // refs. page_observe merges frames in runMergedObserveForServiceWorker below.
     const frameAwareForDelegate = runFrameAwarePageToolForServiceWorker(targetTabIdForDelegate, chatIdForDelegate, messageForServiceWorker);
@@ -5910,155 +6400,7 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
       ).then(function (respForMergedObserve) { sendResponseForServiceWorker(respForMergedObserve); });
       return true;
     }
-    // A click can navigate the page (a link or form submit), which tears down the target tab's
-    // content script mid-observation: the in-flight runDelegatedPageTool response is then lost
-    // (the message port closes). Rather than report that as an unreachable-tab error, watch the
-    // tab for a document load during the call and resolve with an honest "navigated" result so
-    // the model re-reads the new page instead of assuming the click failed. A same-document
-    // (pushState) soft-nav does not load a document, so the content script survives and returns
-    // its own result normally; only status==="loading" triggers this. Applies to the trusted page
-    // tools (page_act, page_spreadsheet); a page_act click that navigates away is allowed, and this
-    // watch turns the resulting page load into an honest "navigated" result.
-    const watchNavigationForDelegate = messageForServiceWorker.tool === "page_act"
-      || messageForServiceWorker.tool === "page_spreadsheet";
-    const actionLabelForDelegate = String((messageForServiceWorker.args && messageForServiceWorker.args.action) || "action");
-    // A click or Enter-press can trigger an async navigation that begins slightly AFTER the
-    // synthetic action returns its snapshot, so for those we also watch for a brief grace window
-    // after the tool responds (other actions finish immediately).
-    const navCapableActionForDelegate = messageForServiceWorker.tool === "page_act"
-      && (actionLabelForDelegate === "click" || actionLabelForDelegate === "press");
-    // The tools that can click can also open a tab; see watchTabsOpenedByActionForServiceWorker.
-    let openedTabWatchForDelegate = null;
-    (async function () {
-      try {
-        if (tabMessagingForServiceWorker && typeof tabMessagingForServiceWorker.ensureContentInjected === "function") {
-          await tabMessagingForServiceWorker.ensureContentInjected(targetTabIdForDelegate);
-        }
-        let settledForDelegate = false;
-        let navWatcherForDelegate = null;
-        let graceTimerForDelegate = null;
-        const beforeTabForDelegate = await getTabByIdForServiceWorker(targetTabIdForDelegate);
-        const beforeUrlForDelegate = (beforeTabForDelegate && beforeTabForDelegate.url) || "";
-        // After the waits above, which are where a stop can slip past the tab, and before anything
-        // is armed for the call.
-        if (messageForServiceWorker.runId != null && stoppedPageToolRunsForServiceWorker.has(messageForServiceWorker.runId)) {
-          sendResponseForServiceWorker({ ok: true, result: { ok: false, cancelled: true, error: "Cancelled" } });
-          return;
-        }
-        if (watchNavigationForDelegate) {
-          openedTabWatchForDelegate = watchTabsOpenedByActionForServiceWorker(targetTabIdForDelegate);
-        }
-        const respondForDelegate = function (responseForDelegate) {
-          attachOpenedTabsForServiceWorker(openedTabWatchForDelegate, responseForDelegate)
-            .then(function (withTabsForDelegate) { sendResponseForServiceWorker(withTabsForDelegate); });
-        };
-        const cleanupForDelegate = function () {
-          if (navWatcherForDelegate) {
-            try { chrome.tabs.onUpdated.removeListener(navWatcherForDelegate); } catch (eRemoveNavForDelegate) { /* ignore */ }
-            navWatcherForDelegate = null;
-          }
-          if (graceTimerForDelegate) { clearTimeout(graceTimerForDelegate); graceTimerForDelegate = null; }
-        };
-        const finishOkForDelegate = function (resultForDelegate) {
-          if (settledForDelegate) return;
-          settledForDelegate = true;
-          cleanupForDelegate();
-          respondForDelegate({ ok: true, result: resultForDelegate });
-        };
-        const finishErrForDelegate = function (errorMsgForDelegate) {
-          if (settledForDelegate) return;
-          settledForDelegate = true;
-          cleanupForDelegate();
-          respondForDelegate({ ok: false, error: errorMsgForDelegate });
-        };
-        // A detected navigation (during the action, in the grace window after it, or inferred
-        // from a closed port): wait for the landed page to finish loading, observe it, and return
-        // that so the model can confirm the outcome directly instead of re-reading a
-        // pre-navigation snapshot itself.
-        // Holds the in-page action's own result so its commit signals can be carried onto a
-        // navigated result instead of discarded. This is a mutable holder rather than a plain
-        // value because the navigation is almost always detected BEFORE the action replies: the
-        // tab reports loading the moment the click routes, while the content script is still in
-        // its post-action settle. Passing the value here would freeze in a null that the later
-        // reply can no longer fill, which is exactly what made the carry-over dead code. The
-        // landed-page settle reads .resp when it builds the result, by which point the reply has
-        // usually arrived. Stays null when the navigation tore the document down mid-action and
-        // there is genuinely no in-page result to carry.
-        const preNavHolderForDelegate = { resp: null, replyImpossible: false };
-        const handleNavDetectedForDelegate = function (newUrlForDelegate) {
-          if (settledForDelegate) return;
-          settledForDelegate = true;
-          cleanupForDelegate();
-          settleAndObserveLandedPageForServiceWorker(targetTabIdForDelegate, chatIdForDelegate, actionLabelForDelegate, newUrlForDelegate, preNavHolderForDelegate)
-            .then(function (landedResultForDelegate) {
-              respondForDelegate({ ok: true, result: landedResultForDelegate });
-            });
-        };
-        if (watchNavigationForDelegate) {
-          navWatcherForDelegate = function (updatedTabIdForDelegate, changeInfoForDelegate) {
-            if (updatedTabIdForDelegate !== targetTabIdForDelegate) return;
-            if (changeInfoForDelegate && changeInfoForDelegate.status === "loading") {
-              handleNavDetectedForDelegate(changeInfoForDelegate.url || "");
-            }
-          };
-          chrome.tabs.onUpdated.addListener(navWatcherForDelegate);
-        }
-        chrome.tabs.sendMessage(
-          targetTabIdForDelegate,
-          { action: "runDelegatedPageTool", tool: messageForServiceWorker.tool, args: messageForServiceWorker.args || {}, chatId: chatIdForDelegate, runId: messageForServiceWorker.runId != null ? messageForServiceWorker.runId : null, toolCallId: messageForServiceWorker.toolCallId != null ? messageForServiceWorker.toolCallId : null, iteration: messageForServiceWorker.iteration != null ? messageForServiceWorker.iteration : null }, { frameId: 0 },
-          function (respForDelegate) {
-            if (chrome.runtime.lastError) {
-              // The port closed, so no in-page result is ever coming. Say so, otherwise the
-              // landed-page settle would sit and wait for a reply that cannot arrive.
-              preNavHolderForDelegate.replyImpossible = true;
-              const portErrMsgForDelegate = chrome.runtime.lastError.message || "no response";
-              if (!watchNavigationForDelegate) {
-                finishErrForDelegate("The target tab could not be reached: " + portErrMsgForDelegate);
-                return;
-              }
-              // The port may have closed because the click navigated the page. Re-check the
-              // tab: if it is loading or its URL changed, treat it as a navigation; otherwise the
-              // tab is genuinely unreachable.
-              chrome.tabs.get(targetTabIdForDelegate, function (tabAfterForDelegate) {
-                if (chrome.runtime.lastError || !tabAfterForDelegate) {
-                  finishErrForDelegate("The target tab could not be reached: " + portErrMsgForDelegate);
-                  return;
-                }
-                if (tabAfterForDelegate.status === "loading" || (tabAfterForDelegate.url && tabAfterForDelegate.url !== beforeUrlForDelegate)) {
-                  handleNavDetectedForDelegate(tabAfterForDelegate.url || "");
-                } else {
-                  finishErrForDelegate("The target tab could not be reached: " + portErrMsgForDelegate);
-                }
-              });
-              return;
-            }
-            // Record the action's own commit signals BEFORE the settled check. When a navigation
-            // was already detected, this call is "late" only for deciding what to send back; the
-            // evidence it carries is still the best answer to "did this commit?" and the landed
-            // observation running concurrently is about to read it out of the holder.
-            preNavHolderForDelegate.resp = respForDelegate || null;
-            if (settledForDelegate) return;
-            // The action returned a normal snapshot. For a click/press that may still spawn an
-            // async navigation, hold: if the tab starts loading within the grace window,
-            // navWatcherForDelegate resolves with the landed page; otherwise return this snapshot.
-            // The window is longer for submit-like clicks whose JS-driven redirect can lag.
-            if (navCapableActionForDelegate) {
-              const graceMsForDelegate = computeNavGraceMsForServiceWorker(messageForServiceWorker.tool, messageForServiceWorker.args || {}, respForDelegate);
-              if (graceMsForDelegate > 0) {
-                graceTimerForDelegate = setTimeout(function () {
-                  finishOkForDelegate(respForDelegate);
-                }, graceMsForDelegate);
-                return;
-              }
-            }
-            finishOkForDelegate(respForDelegate);
-          }
-        );
-      } catch (errForDelegate) {
-        if (openedTabWatchForDelegate) openedTabWatchForDelegate.stop();
-        sendResponseForServiceWorker({ ok: false, error: (errForDelegate && errForDelegate.message) || "Delegated page tool failed." });
-      }
-    })();
+    runTopFramePageToolForServiceWorker(targetTabIdForDelegate, chatIdForDelegate, messageForServiceWorker, sendResponseForServiceWorker);
     return true;
   }
 

@@ -56,7 +56,7 @@
             rev: { type: 'string', description: 'Required when id is provided: the revision token from your most recent read of that item. Guards against overwriting changes you have not seen; a stale rev is rejected.' },
             title: { type: 'string', description: 'Item title. Required when creating a new item; optional when overwriting (the existing title is kept if omitted).' },
             content: { type: 'string', description: 'Full content to write. For notes and tasks this is the body text. On overwrite this replaces the entire existing body.' },
-            noteType: { type: 'string', enum: ['user', 'agent'], description: "Notes only: ignored if provided for other types. noteType to assign. Defaults to 'user'. Clips cannot be created here: they are snapshots the user captures from a page, and their content is read-only." },
+            noteType: { type: 'string', enum: ['user', 'agent'], description: "Notes only: ignored if provided for other types. noteType to assign. Defaults to 'user'. Clips cannot be created here: a clip is an exact, read-only copy of a page, made with page_save." },
             tags: { type: 'array', items: { type: 'string' }, description: "Notes only: ignored if provided for other types. Array of tag strings." },
             due_at: { type: 'string', description: "Tasks only: ignored if provided for other types. ISO 8601 due date/time string. Defaults to tomorrow if omitted. Unless you also provide reminder_at, the reminder is set automatically to fire before this due date/time (using the user's reminder lead time)." },
             reminder_at: { type: 'string', description: "Tasks only: ignored if provided for other types. ISO 8601 reminder date/time string. Must be before due_at, otherwise the call is rejected. If omitted, the reminder is derived automatically to fire before the due date/time." },
@@ -262,6 +262,39 @@
             max_headings: { type: 'integer', description: 'For mode "context": maximum headings in the outline. Default 40, maximum 120.' }
           },
           required: ['mode']
+        }
+      }
+    },
+
+    {
+      type: 'function',
+      function: {
+        name: 'page_save',
+        description: 'Save part of the current page, or all of it, as a clip or a note, copied straight from the page. The extension copies the text itself as Markdown (visible text only; a long section is scrolled to load all its rows, and the user\'s scroll is put back), so you never type the content out, and it is saved exactly as the page shows it. Use it when the user asks to save, keep or clip page content, such as a transcript, an article or a comment thread. A clip is a read-only copy in the Clips list, deleted after a few days unless the user stars it: right for raw page text to read or attach later. A note is kept until deleted and can be edited. Text you wrote yourself, such as a summary, is not a copy of the page: save it as a note with write. Name the section by its heading exactly as the page shows it (page_read with mode "context" lists the headings), or omit it for the whole page. A heading the page has twice, or not at all, fails and names the close ones. Returns { ok, saved_as, id, title, chars, page: { title, url } }, with duplicate: true when the same clip was already saved (nothing new is added), truncated: true when the copy stopped at 500,000 characters, and scrolled: true when the section was scrolled to load its rows.',
+        parameters: {
+          type: 'object',
+          properties: {
+            save_as: { type: 'string', enum: ['clip', 'note'], description: 'Where to save it: "clip" unless the user asked for a note.' },
+            title: { type: 'string', description: 'Title of the clip or note, up to 200 characters, naming what it is and the page, e.g. "Transcript: <video title>".' },
+            section: { type: 'string', description: 'The heading of the part to save, as the page shows it. Omit to save the whole page.' }
+          },
+          required: ['save_as', 'title']
+        }
+      }
+    },
+
+    {
+      type: 'function',
+      function: {
+        name: 'draft_macro',
+        description: 'Draft a macro from the page steps already taken in this chat. A macro repeats clicks, typing and page saves on one site with no AI, when the user runs it. Use it when the user asks for a macro, or asks you to do a task and save it as one; a skill is for steps that need judgment each time. You never write the steps: they come from your earlier page_act and page_save calls, read from the chat. When asked for a macro, call this first, on its own, before acting on the page: if nothing was done yet, it says so, and you do the task and call it again. The user reviews and saves the draft on a screen that opens when your reply ends. Returns { ok, drafted, starts_at, steps, asked_each_run, problems, left_out, next }; follow next.',
+        parameters: {
+          type: 'object',
+          properties: {
+            starts_at: { type: 'string', description: 'The first words of the user\'s message that asked for the task, when it was an earlier message than their latest one. Omit to start at their latest request.' },
+            leave_out: { type: 'array', items: { type: 'integer' }, description: 'Numbers of steps in your last draft that were mistakes, such as a click on the wrong link. Only click, type, choose, press and point steps.' },
+            title: { type: 'string', description: 'A short name for the macro, without the values typed: "Update my phone number", not "Update my phone to 0803 555 0101".' }
+          }
         }
       }
     },
@@ -813,7 +846,7 @@
       type: 'function',
       function: {
         name: 'skill',
-        description: "Manage saved skills and read built-in guides. Use 'create' when the user asks you to remember a detailed procedure or how-to. Use 'read' to load a skill's or a built-in guide's full instructions before applying it. Use 'update' to revise an existing skill. Use 'delete' to remove a skill. Built-in guides (slugs starting with 'builtin-') are read-only.",
+        description: "Manage saved skills and read built-in guides. Use 'create' when the user asks you to remember a detailed procedure or how-to. For a macro, page steps repeated with no AI, use draft_macro instead. Use 'read' to load a skill's or a built-in guide's full instructions before applying it. Use 'update' to revise an existing skill. Use 'delete' to remove a skill. Built-in guides (slugs starting with 'builtin-') are read-only.",
         parameters: {
           type: 'object',
           properties: {
