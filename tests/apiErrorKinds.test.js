@@ -81,6 +81,26 @@ test('every kind the classifier returns has a fix in the panel, and every fix ha
   assert.deepStrictEqual(Object.keys(hints.FIX_HINTS).sort(), apiErrorKinds.KINDS.slice().sort());
 });
 
+// The test above compares KINDS with FIX_HINTS, so a kind classify() returns but KINDS leaves out
+// passes it and shows the error with no fix. This reads the kinds off classify()'s returns instead.
+// Checked in a scratch copy by making classify() return 'teapot' for a 418: this test fails there
+// and the one above passes.
+test('every kind classify() can return is listed in KINDS', function () {
+  const source = fs.readFileSync(path.join(ROOT_FOR_TEST, 'agent', 'apiErrorKinds.js'), 'utf8');
+  const at = source.indexOf('function classifyForApiErrorKinds(');
+  const end = source.indexOf('\n  }\n', at);
+  assert.ok(at !== -1 && end !== -1);
+  const returned = new Set();
+  source.slice(at, end).replace(/(?:return|\?|:)\s*'([a-z-]+)'/g, function (match, kind) {
+    returned.add(kind);
+    return match;
+  });
+  assert.ok(returned.size >= apiErrorKinds.KINDS.length, 'read ' + returned.size + ' kinds off classify()');
+  returned.forEach(function (kind) {
+    assert.ok(apiErrorKinds.KINDS.indexOf(kind) !== -1, kind + ' is returned by classify() but missing from KINDS');
+  });
+});
+
 test('the free model rule matches the panel\'s free model notice', function () {
   const panelSource = fs.readFileSync(path.join(ROOT_FOR_TEST, 'panel', 'panelRuntime.js'), 'utf8');
   assert.ok(panelSource.indexOf("const FREE_ROUTER_MODEL_ID_FOR_PANEL_RUNTIME = 'openrouter/free';") !== -1);

@@ -968,8 +968,8 @@
     }
   }
 
-  // Strip base64 image data before a messages array is stored in the API log (CLAUDE.md
-  // section 30). Non-mutating: the real messages sent to the API are untouched.
+  // Strip base64 image data before a messages array is stored in the API log, which never
+  // keeps image bytes. Non-mutating: the real messages sent to the API are untouched.
   function sanitizeMessagesForLogForAgentRun(messagesForSanitize) {
     if (!Array.isArray(messagesForSanitize)) return messagesForSanitize;
     return messagesForSanitize.map(function (msgForSanitize) {

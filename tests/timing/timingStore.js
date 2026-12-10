@@ -1,6 +1,6 @@
 // Reads and writes the timing history in tests/.timings/, one file per runner. The folder is
-// ignored by git, since times belong to the machine that took them, and scripts/package.sh leaves
-// out tests/, so it never ships.
+// ignored by git, since times belong to the machine that took them, and the extension package
+// leaves out tests/, so it never ships.
 'use strict';
 
 const fs = require('node:fs');

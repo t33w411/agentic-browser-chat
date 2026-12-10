@@ -104,6 +104,12 @@
       text: 'The assistant can click, type and fill in forms on this page. Ask it to do the task, not only explain it.'
     },
     {
+      id: 'site-notes',
+      text: "When a page action works, the assistant notes what it clicked and what the page did, and reads those notes the next time it's on that site. See or clear them in Settings.",
+      button: { label: 'See site notes', action: 'open-settings-at', data: { target: 'settings-site-notes-row' } },
+      requires: ['siteNotes']
+    },
+    {
       id: 'remember',
       text: 'Start a message with /remember to keep a fact or preference for every future chat.',
       button: { label: 'See memory', action: 'set-tab', data: { tab: 'memory' } },
@@ -134,6 +140,12 @@
       feature: 'skills'
     },
     {
+      id: 'macros',
+      text: 'Do the same task on a site often? Have the assistant do it once, then choose Save as macro under its reply. After that it runs with one click, with no AI.',
+      button: { label: 'Open Macros', action: 'set-tab', data: { tab: 'macros' } },
+      feature: 'macros'
+    },
+    {
       id: 'attach-file',
       text: 'Attach PDF, Word, Excel, PowerPoint and CSV files, then ask about them.',
       button: { label: 'Upload a file', action: 'open-file-upload' },
@@ -148,6 +160,10 @@
     {
       id: 'page-layout',
       text: "Ask it to change how this page looks for you. It can sort a long list, hide a sidebar or make the text bigger. The site itself isn't changed, and you can undo it."
+    },
+    {
+      id: 'save-images',
+      text: 'Ask it to save the pictures on this page, or in one section of it, to your Downloads folder.'
     },
     {
       id: 'add-selection',
@@ -205,6 +221,10 @@
       feature: 'clips'
     },
     {
+      id: 'save-page',
+      text: "Ask it to save part of this page, or all of it, as a note or a clip. The page's own text is copied as it is, so nothing is retyped or summarized by mistake."
+    },
+    {
       id: 'fork',
       text: 'Fork a chat from any message to try another direction and keep the original.',
       feature: 'fork'
@@ -212,6 +232,11 @@
     {
       id: 'task-reminders',
       text: "Ask it to add a task with a reminder. Chrome notifies you when it's due."
+    },
+    {
+      id: 'run-notice',
+      text: 'Start a long task, then get on with other work. When the reply is ready or the assistant needs your answer, Chrome shows a notification.',
+      requires: ['runNotice']
     },
     {
       id: 'quiz',
@@ -266,9 +291,12 @@
     'toggle-voice-input': 'voice',
     'read-message-aloud': 'read-aloud',
     'record-panel-shortcut': 'shortcut',
-    'send-inline-message': 'quick-question'
+    'send-inline-message': 'quick-question',
+    'save-as-macro': 'macros',
+    'macro-editor-save': 'macros',
+    'macro-run': 'macros'
   };
-  const CODE_FEATURES_FOR_HINTS = ['shortcut', 'quick-question', 'add-selection', 'clips', 'remember', 'skills', 'compact'];
+  const CODE_FEATURES_FOR_HINTS = ['shortcut', 'quick-question', 'add-selection', 'clips', 'remember', 'skills', 'compact', 'macros'];
 
   const TIP_BY_ID_FOR_HINTS = {};
   TIPS_FOR_HINTS.forEach(function (tipForIndex) { TIP_BY_ID_FOR_HINTS[tipForIndex.id] = tipForIndex; });
@@ -348,7 +376,9 @@
     };
   }
 
-  // ctxForFit: { shortcut, vision, effort, customInstructionsSet }, each truthy or not.
+  // ctxForFit: { shortcut, vision, effort, customInstructionsSet, runNotice, siteNotes }, each truthy
+  // or not. A flag a tip names must be set by the panel's buildTipContextForPanelRuntime, or a tip
+  // that requires it never shows.
   function fitsContextForHints(tipForFit, ctxForFit) {
     const safeCtxForFit = ctxForFit || {};
     const requiresForFit = Array.isArray(tipForFit.requires) ? tipForFit.requires : [];

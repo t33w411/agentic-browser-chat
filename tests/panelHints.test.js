@@ -7,7 +7,10 @@
 // were checked by breaking one link at a time in a scratch copy, each failing its test: renaming
 // the 'open-tab-picker' case, renaming the 'settings-agent-rules-input' id, and removing the
 // shortcut hook in ui/floatingPanel.js, the quick-question hook in openInlineChat, or the hint
-// hook at the top of the delegated click handler.
+// hook at the top of the delegated click handler. The context flag test and the run-notice and
+// site-notes cases were checked the same way: removing runNotice from the panel's tip context, or
+// the requires line from either tip, fails its test, and removing the /command macro hook fails
+// the feature hook test.
 
 const test = require('node:test');
 const assert = require('node:assert');
@@ -34,6 +37,8 @@ function ctxFor(overrides) {
     vision: true,
     effort: true,
     customInstructionsSet: false,
+    runNotice: true,
+    siteNotes: true,
     clipDays: 7
   }, overrides || {});
 }
@@ -81,6 +86,22 @@ test('every settings field a button opens exists, and every tab a button opens e
     if (entry.button.action === 'set-tab') {
       assert.ok(templateSource.indexOf('data-tab="' + data.tab + '"') !== -1, entry.where + ': no tab ' + data.tab);
     }
+  });
+});
+
+// A flag the panel never sets reads as false, so a tip that requires it never shows, with no error.
+test('every flag a tip requires or hides on is one the panel\'s tip context sets', function () {
+  const at = runtimeSource.indexOf('function buildTipContextForPanelRuntime(');
+  const end = runtimeSource.indexOf('\n    }\n', at);
+  assert.ok(at !== -1 && end !== -1);
+  const body = runtimeSource.slice(at, end);
+  const flags = new Set();
+  hints.TIPS.forEach(function (tip) {
+    (tip.requires || []).concat(tip.hideIf || []).forEach(function (flag) { flags.add(flag); });
+  });
+  assert.ok(flags.size > 0);
+  flags.forEach(function (flag) {
+    assert.ok(new RegExp('\\n\\s+' + flag + ': ').test(body), 'the tip context never sets ' + flag);
   });
 });
 
@@ -230,7 +251,7 @@ test('using a feature retires its tip, in view or not', function () {
   assert.strictEqual(hints.markUsed(used, 'not-a-feature'), used);
 });
 
-test('a tip that needs the shortcut, vision or effort levels waits until it applies', function () {
+test('a tip that needs the shortcut, vision, effort levels, run notifications or site notes waits until it applies', function () {
   const noShortcut = hints.drawTip(freshState(), ctxFor({ shortcut: false, shortcutLabel: '' }));
   assert.notStrictEqual(noShortcut.tip.id, 'shortcut');
   const tipIdsWithout = function (ctx) {
@@ -247,6 +268,12 @@ test('a tip that needs the shortcut, vision or effort levels waits until it appl
   assert.strictEqual(tipIdsWithout(ctxFor({ vision: false })).indexOf('screenshot'), -1);
   assert.strictEqual(tipIdsWithout(ctxFor({ effort: false })).indexOf('effort'), -1);
   assert.strictEqual(tipIdsWithout(ctxFor({ customInstructionsSet: true })).indexOf('custom-instructions'), -1);
+  // Each tip about a setting shows while that setting is on, and not once it is off.
+  const allOn = tipIdsWithout(ctxFor());
+  assert.notStrictEqual(allOn.indexOf('run-notice'), -1);
+  assert.notStrictEqual(allOn.indexOf('site-notes'), -1);
+  assert.strictEqual(tipIdsWithout(ctxFor({ runNotice: false })).indexOf('run-notice'), -1);
+  assert.strictEqual(tipIdsWithout(ctxFor({ siteNotes: false })).indexOf('site-notes'), -1);
 });
 
 test('placeholders are filled from the context', function () {

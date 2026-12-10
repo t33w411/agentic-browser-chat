@@ -1933,6 +1933,8 @@
     let tipsEnabledForPanelRuntime = true;
     let tipsSettingLoadedForPanelRuntime = false;
     let customInstructionsSetForPanelRuntime = false;
+    let runNoticeOnForTipsForPanelRuntime = true;
+    let siteNotesOnForTipsForPanelRuntime = true;
     let tipsDisposedForPanelRuntime = false;
     let tipWriteChainForPanelRuntime = Promise.resolve();
     let tipStateStorageSyncListenerForPanelRuntime = null;
@@ -2051,6 +2053,8 @@
         vision: !isModelKnownNonVisionForPanelRuntime(chatSelectForTipCtx ? chatSelectForTipCtx.value : ''),
         effort: Boolean(effortWrapForTipCtx && !effortWrapForTipCtx.classList.contains('hidden')),
         customInstructionsSet: customInstructionsSetForPanelRuntime,
+        runNotice: runNoticeOnForTipsForPanelRuntime,
+        siteNotes: siteNotesOnForTipsForPanelRuntime,
         clipDays: clipRetentionDaysForPanelRuntime
       };
     }
@@ -4751,7 +4755,7 @@
       });
       // Render across the whole shadow root so all four top-level elements
       // (#panel-host, #inline-overlay, #picker-overlay, #attach-preview-overlay)
-      // are covered, per CLAUDE.md §20.
+      // are covered.
       renderMermaidWhenVisibleForContainerForPanelRuntime(root, 12);
     }
 
@@ -20415,6 +20419,7 @@
       if (!isResendForPanelRuntime && macrosUiForPanelRuntime && /^\/[a-z0-9-]+(\s|$)/.test(text)) {
         const ranMacroForSend = await macrosUiForPanelRuntime.runCommand(text, optsForPanelRuntime.trusted === true).catch(function () { return false; });
         if (ranMacroForSend) {
+          noteFeatureUseForPanelRuntime('macros');
           chatTaForSend.value = '';
           updateAutoExpandForTextareaForPanelRuntime(chatTaForSend);
           try { await saveDraftForPanelRuntime(); } catch (errForMacroDraft) { /* the next keystroke saves it */ }
@@ -21269,6 +21274,8 @@
       paintPanelShortcutSettingForPanelRuntime(settingsForBehaviour.panelShortcut);
       tipsEnabledForPanelRuntime = settingsForBehaviour.showTips !== false;
       customInstructionsSetForPanelRuntime = Boolean(String(settingsForBehaviour.agentRules || '').trim());
+      runNoticeOnForTipsForPanelRuntime = settingsForBehaviour.notifyRunFinished !== false;
+      siteNotesOnForTipsForPanelRuntime = settingsForBehaviour.learnSiteNotes !== false;
       const showTipsToggleForBehaviour = root.getElementById('settings-show-tips-toggle');
       if (showTipsToggleForBehaviour) showTipsToggleForBehaviour.checked = tipsEnabledForPanelRuntime;
       // The first load may draw: until it lands, the setting is unknown and no tip shows.
