@@ -2,7 +2,7 @@
 // suite needs nothing beyond Node and an installed Chrome. Also serves a directory over HTTP for
 // the suites that load the unpacked extension, since content scripts do not run on file:// pages.
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { extname, join, normalize, sep } from 'node:path';
@@ -44,8 +44,16 @@ export function chromePath() {
 }
 
 // extensionDebugging adds the flag that lets Extensions.loadUnpacked work over the pipe.
-export async function launchChrome({ windowSize = '1280,900', extensionDebugging = false } = {}) {
+// preferences: Chrome's settings for the new profile, written before it starts, such as
+// { download: { default_directory } } so a suite's downloads land in a folder it owns. CDP's
+// Browser.setDownloadBehavior is no substitute: it renames what chrome.downloads saves and skips
+// Chrome's refusal of a second download a page starts on its own.
+export async function launchChrome({ windowSize = '1280,900', extensionDebugging = false, preferences = null } = {}) {
   const profileDir = mkdtempSync(join(tmpdir(), 'abchat-browser-test-'));
+  if (preferences) {
+    mkdirSync(join(profileDir, 'Default'), { recursive: true });
+    writeFileSync(join(profileDir, 'Default', 'Preferences'), JSON.stringify(preferences));
+  }
   const args = [
     '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
     '--allow-file-access-from-files', '--user-data-dir=' + profileDir, '--remote-debugging-pipe',

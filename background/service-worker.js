@@ -34,6 +34,7 @@ importScripts(
   "./frameCopies.js",
   "./cdpAutomation.js",
   "./documentPrinter.js",
+  "./downloadSaver.js",
   "./fetchBody.js"
 );
 
@@ -6061,6 +6062,11 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
       runTopFramePageToolForServiceWorker(tabIdForTabOp, null, { tool: "page_act", args: argsForTabOp, runId: runIdForTabOp, toolCallId: null, iteration: null }, sendResponseForServiceWorker);
       return true;
     }
+    // A Save images step lists the page's images in the tab, as the agent's page_download does.
+    if (toolForTabOp === "__page_download_collect__") {
+      runTopFramePageToolForServiceWorker(tabIdForTabOp, null, { tool: "__page_download_collect__", args: argsForTabOp, runId: runIdForTabOp, toolCallId: null, iteration: null }, sendResponseForServiceWorker);
+      return true;
+    }
     if (toolForTabOp === "__macro_find__" || toolForTabOp === "__macro_wait__" || toolForTabOp === "__macro_copy__") {
       runMacroTabStepForServiceWorker(tabIdForTabOp, runIdForTabOp, toolForTabOp, argsForTabOp).then(sendResponseForServiceWorker);
       return true;
@@ -6842,6 +6848,64 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
     cdpAutomationForServiceWorker.setAutomationEnabled(false).then(function () {
       sendResponseForServiceWorker({ ok: true, enabled: false });
     });
+    return true;
+  }
+
+  // page_download and a macro's Save images step (background/downloadSaver.js). The permission
+  // check and the save come from the offscreen document only: a content script never starts a
+  // download or opens the consent window through them.
+  if (messageForServiceWorker.action === (actionsForServiceWorker.downloadsPermission || "downloadsPermission")) {
+    var saverForPermission = backgroundNamespaceForServiceWorker.downloadSaver;
+    if (!saverForPermission || (senderForServiceWorker && senderForServiceWorker.tab)) {
+      sendResponseForServiceWorker({ ok: false, state: "unavailable" });
+      return false;
+    }
+    saverForPermission.permissionState(messageForServiceWorker.ask === true).then(function (stateForPermission) {
+      sendResponseForServiceWorker({ ok: true, state: stateForPermission });
+    }, function () {
+      sendResponseForServiceWorker({ ok: false, state: "unavailable" });
+    });
+    return true;
+  }
+
+  if (messageForServiceWorker.action === (actionsForServiceWorker.downloadsSave || "downloadsSave")) {
+    var saverForSave = backgroundNamespaceForServiceWorker.downloadSaver;
+    var filesForSave = Array.isArray(messageForServiceWorker.files) ? messageForServiceWorker.files : [];
+    if (!saverForSave || (senderForServiceWorker && senderForServiceWorker.tab) || !filesForSave.length || !filesForSave.every(saverForSave.isSafeFile)) {
+      sendResponseForServiceWorker({ ok: false, error: "The files could not be saved this way." });
+      return false;
+    }
+    saverForSave.saveFiles(filesForSave).then(function (statesForSave) {
+      sendResponseForServiceWorker(statesForSave ? { ok: true, states: statesForSave } : { ok: false, error: "The downloads permission is not held." });
+    }, function (errForSave) {
+      sendResponseForServiceWorker({ ok: false, error: (errForSave && errForSave.message) || "The files could not be saved." });
+    });
+    return true;
+  }
+
+  // The panel's Settings switch, and a saved macro with a Save images step. On and the macro open
+  // the consent window (the macro only when the user has not answered); the answer reaches the
+  // switch through abchatDownloadsAllowed. Off gives the permission back.
+  if (messageForServiceWorker.action === (actionsForServiceWorker.downloadsSettingOn || "downloadsSettingOn")
+    || messageForServiceWorker.action === (actionsForServiceWorker.downloadsAskForMacro || "downloadsAskForMacro")) {
+    var saverForAsk = backgroundNamespaceForServiceWorker.downloadSaver;
+    if (!saverForAsk) {
+      sendResponseForServiceWorker({ ok: false, error: "Downloads are not available." });
+      return false;
+    }
+    if (messageForServiceWorker.action === (actionsForServiceWorker.downloadsSettingOn || "downloadsSettingOn")) saverForAsk.askNow();
+    else saverForAsk.permissionState(true);
+    sendResponseForServiceWorker({ ok: true });
+    return false;
+  }
+
+  if (messageForServiceWorker.action === (actionsForServiceWorker.downloadsSettingOff || "downloadsSettingOff")) {
+    var saverForOff = backgroundNamespaceForServiceWorker.downloadSaver;
+    if (!saverForOff) {
+      sendResponseForServiceWorker({ ok: false, error: "Downloads are not available." });
+      return false;
+    }
+    saverForOff.turnOff().then(function () { sendResponseForServiceWorker({ ok: true }); });
     return true;
   }
 

@@ -227,7 +227,7 @@ test('each malformed part is refused with a reason', function () {
     [{ startUrl: 'https://evil.test/' }, /start page must be on/],
     [{ slug: 'compact' }, /built-in command/],
     [{ title: '' }, /name is required/],
-    [{ format: 7 }, /newer format/],
+    [{ format: 8 }, /newer format/],
     [{ steps: [{ action: 'copy' }, { action: 'note', title: '  ' }] }, /needs the note's title/],
     [{ steps: [{ action: 'copy' }, { action: 'note', title: 'Notes for {pagetitle}' }] }, /\{pagetitle\} is not a value a note can use/],
     [{ steps: [{ action: 'note', title: '{page title}', body: '{copied}' }, { action: 'copy' }] }, /no step before it copies text/],
@@ -646,7 +646,7 @@ test('an Ask AI step keeps its instruction and model, and a note takes its answe
   assert.deepStrictEqual(checked.macro.steps[2], { action: 'ai', prompt: 'Translate it' }, 'any model other than the chat model reads as the helper model');
   assert.strictEqual(rules.describeStep(checked.macro.steps[1], checked.macro), 'Ask AI: "Summarize {page title} in five bullets" (chat model)');
   assert.strictEqual(rules.fillNote('{AI}\n{copied}', { ai: 'Short.', copied: 'Long.' }), 'Short.\nLong.');
-  assert.strictEqual(rules.FORMAT, 6);
+  assert.strictEqual(rules.FORMAT, 7);
 });
 
 test('a step can wait longer for its control to appear', function () {
@@ -1438,4 +1438,69 @@ test('a held-back Enter keeps its field, and a navigation ends the wait for the 
   assert.match(built.problems[0].text, /since pressing Enter in "Search" sends/);
   assert.deepStrictEqual(built.steps.map(function (step) { return step.action + ' ' + step.target.name; }),
     ['press Search', 'click Submit order', 'click Next page', 'click Submit order'], 'a Submit order on another page is another step');
+});
+
+// ---- The images step (format 7) ----
+// Checked against the rules before this step existed: validateMacro refused "images" as not an
+// action a macro can take, and stepsFromRun dropped a page_download without a word, so every test
+// below failed.
+
+test('an images step keeps its section, its smallest size and optional, and nothing else', function () {
+  const checked = rules.validateMacro(validMacro({ format: 7, inputs: [], steps: [
+    { action: 'images', from: '  Gallery ', minSize: 400, optional: true, title: 'dropped', url: 'https://evil.test/x.exe' },
+    { action: 'images' }
+  ] }));
+  assert.strictEqual(checked.ok, true, checked.errors.join('; '));
+  assert.deepStrictEqual(checked.macro.steps, [{ action: 'images', from: 'Gallery', minSize: 400, optional: true }, { action: 'images' }]);
+  assert.strictEqual(rules.describeStep(checked.macro.steps[0], checked.macro), 'Save the images in "Gallery" to Downloads, skipping any under 400 px (skipped when not there)');
+  assert.strictEqual(rules.describeStep(checked.macro.steps[1], checked.macro), 'Save the images on the page to Downloads');
+  assert.strictEqual(rules.FORMAT, 7);
+  [[{ action: 'images', minSize: 2.5 }, /smallest size must be a whole number/], [{ action: 'images', minSize: 20000 }, /smallest size/], [{ action: 'images', from: 'x'.repeat(121) }, /section name is longer/]].forEach(function (entry) {
+    const bad = rules.validateMacro(validMacro({ inputs: [], steps: [entry[0]] }));
+    assert.strictEqual(bad.ok, false, JSON.stringify(entry[0]));
+    assert.ok(bad.errors.some(function (error) { return entry[1].test(error); }), bad.errors.join('; '));
+  });
+  const newer = rules.validateMacro(validMacro({ format: 8, inputs: [], steps: [{ action: 'images' }] }));
+  assert.ok(newer.errors.some(function (error) { return /newer format/.test(error); }));
+});
+
+function pageDownloadRun(downloadArgs, downloadResult) {
+  const result = downloadResult.ok === false ? downloadResult : Object.assign({ page: { title: 'Trip', url: 'https://photos.example.com/trip' } }, downloadResult);
+  return [
+    { id: 1, role: 'user', content: 'download the photos in the gallery' },
+    { id: 2, role: 'assistant', content: '', tool_calls: [call('d', 'page_download', downloadArgs)] },
+    toolMessage(3, 'd', result),
+    { id: 4, role: 'assistant', content: 'Saved the photos.' }
+  ];
+}
+
+test('Save as macro turns a page_download into a Save images step with its section and size', function () {
+  const built = rules.stepsFromRun(pageDownloadRun({ section: 'Gallery', min_size: 300 }, { ok: true, saved: 12, as: 'zip', where: 'the Downloads folder', confirmed: false, items: [] }), 4);
+  assert.deepStrictEqual(built.steps, [{ action: 'images', from: 'Gallery', minSize: 300 }]);
+  assert.strictEqual(built.origin, 'https://photos.example.com');
+  assert.strictEqual(built.problems.length, 0, JSON.stringify(built.problems));
+  const checked = rules.validateMacro(Object.assign(validMacro({ inputs: built.inputs, steps: built.steps }), { origin: built.origin, startUrl: built.startUrl }));
+  assert.strictEqual(checked.ok, true, checked.errors.join('; '));
+});
+
+test('a page_download by page_view numbers saves the whole page and says so, and a failed one adds nothing', function () {
+  const byNumber = rules.stepsFromRun(pageDownloadRun({ items: [2, 5] }, { ok: true, saved: 2, as: 'files', where: 'Downloads/ABChat/photos.example.com', confirmed: true, items: [] }), 4);
+  assert.deepStrictEqual(byNumber.steps, [{ action: 'images' }]);
+  assert.ok(byNumber.problems.some(function (problem) { return problem.step === 1 && problem.own === true && /numbers on the page/.test(problem.text); }), JSON.stringify(byNumber.problems));
+  const failed = rules.stepsFromRun(pageDownloadRun({ section: 'Nope' }, { ok: false, error: 'No heading named "Nope" on the page, so nothing was saved.' }), 4);
+  assert.deepStrictEqual(failed.steps, []);
+});
+
+test('a page_download in the turn before counts as acting on the page when the user answers yes', function () {
+  const messages = [
+    { id: 1, role: 'user', content: 'save the photos' },
+    { id: 2, role: 'assistant', content: '', tool_calls: [call('d', 'page_download', { section: 'Gallery' })] },
+    toolMessage(3, 'd', { ok: true, saved: 3, page: { title: 'T', url: 'https://example.com/' } }),
+    { id: 4, role: 'assistant', content: 'Saved. Shall I save the ones under Extras too?' },
+    { id: 5, role: 'user', content: 'yes' },
+    { id: 6, role: 'assistant', content: '', tool_calls: [call('e', 'page_download', { section: 'Extras' })] },
+    toolMessage(7, 'e', { ok: true, saved: 2, page: { title: 'T', url: 'https://example.com/' } }),
+    { id: 8, role: 'assistant', content: 'Done.' }
+  ];
+  assert.strictEqual(rules.turnStarts(messages, 8).guess, 1);
 });

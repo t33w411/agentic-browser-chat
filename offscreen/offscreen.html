@@ -45,6 +45,10 @@
        page's items with the same file, so it is in the manifest and tabMessaging.js lists too. -->
   <script src="../agent/fileViewRules.js"></script>
   <script src="../agent/pageViewRules.js"></script>
+  <!-- page_download and a macro's Save images step: which images to save, what each file is, and
+       how they reach Chrome. Read by the tool here (toolExec.js), which macroRun.js shares; the
+       page side lists images with tools/pageView.js and needs none of it, so it is in no other list. -->
+  <script src="../agent/pageDownloadRules.js"></script>
   <!-- page_act and page_observe looks: when the loop shows the screen with refs drawn on it, and
        where each tag goes. Read by agentRun.js and fileViewRender.js only, so it is in no other list. -->
   <script src="../agent/pageLookRules.js"></script>

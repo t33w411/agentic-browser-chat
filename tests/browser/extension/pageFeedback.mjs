@@ -278,8 +278,22 @@ export async function run({ extPath, urls }) {
     await chrome.evaluate(worker, `new Promise((r) => chrome.storage.sync.get('abchatSettings', (v) => chrome.storage.sync.set({ abchatSettings: Object.assign({}, v.abchatSettings, { learnSiteNotes: true }) }, r)))`);
     await checkSoon('turning it on in another tab repaints the toggle here', siteRows, (s) => !!s && s.toggle === true);
 
+    // A row's Delete asks first, and No keeps the site. Verified against the old one-click delete,
+    // where the prompt never appeared and the row was gone after the first click.
+    const promptState = () => inPanel(`
+      const prompt = root.querySelector('#settings-site-notes-row .confirm-prompt');
+      const yes = prompt && prompt.querySelector('.confirm-prompt-yes');
+      return { text: prompt ? prompt.querySelector('.confirm-prompt-text').textContent : null, yesBg: yes ? getComputedStyle(yes).backgroundColor : null, count: root.querySelectorAll('#settings-site-notes-row .stg-site-note').length };`);
     await inPanel(`root.querySelector('.stg-site-note button[data-site-origin="https://site0.test"]').click(); return 1;`);
-    await checkSoon('Delete on a row removes that site from the list and the store', siteRows, (s) => !!s && s.items.length === 3 && !s.items.some((i) => i.text === 'site0.test'));
+    const asked = await checkSoon('Delete on a row asks before deleting, naming the site', promptState, (v) => !!v && v.text === 'Delete the notes for site0.test? This cannot be undone.');
+    check('while it asks, the site is still in the list', asked && asked.count === 4, asked);
+    check('the prompt\'s Delete button is red', asked && asked.yesBg === 'rgb(220, 38, 38)', asked);
+    await shoot('site-notes-delete-confirm.png');
+    await inPanel(`root.querySelector('#settings-site-notes-row .confirm-prompt-no').click(); return 1;`);
+    await checkSoon('No closes the prompt and keeps the site', siteRows, (s) => !!s && s.items.length === 4 && s.items.some((i) => i.text === 'site0.test'));
+    check('No leaves the site in the store', (await chrome.evaluate(worker, `ABChatBackground.siteNotesStore.listSites(10, 0).then((p) => p.sites.some((x) => x.origin === 'https://site0.test'))`)) === true);
+    await inPanel(`root.querySelector('.stg-site-note button[data-site-origin="https://site0.test"]').click(); await sleep(50); root.querySelector('#settings-site-notes-row .confirm-prompt-yes').click(); return 1;`);
+    await checkSoon('Yes removes that site from the list and the store', siteRows, (s) => !!s && s.items.length === 3 && !s.items.some((i) => i.text === 'site0.test'));
     return checks;
   } finally {
     await chrome.close();

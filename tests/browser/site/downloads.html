@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Trip photos</title>
+  <style>
+    body { font: 15px/1.5 system-ui, sans-serif; margin: 24px; color: #18181b; }
+    section { margin: 0 0 28px; }
+    img { margin: 0 12px 12px 0; vertical-align: top; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <!-- page_download's fixture (tests/browser/extension/pageDownload.mjs). The Gallery's first image
+       is a thumbnail that links to its full-size file, which is the one to save. Extras holds an
+       icon smaller than the suite's min_size and an SVG drawing, which is never saved. Videos holds
+       cards whose titles name the saved files. -->
+  <h1>Trip photos</h1>
+  <section>
+    <h2>Gallery</h2>
+    <a href="downloads/full-1.png"><img src="downloads/thumb-1.png" width="240" height="160" alt="Beach"></a>
+    <img src="downloads/photo-2.png" width="200" height="150" alt="Hill">
+    <img src="downloads/photo-3.png" width="200" height="150" alt="Lake">
+  </section>
+  <section>
+    <h2>Videos</h2>
+    <!-- Cards shaped like YouTube's: every thumbnail is hq.png, in a folder named for its video, in
+         a link that holds only the video's length. The first two cards have a second link to the
+         same video holding its title, one with a different tracking parameter (pp), and the last
+         two have none. -->
+    <div class="card">
+      <a href="watch.html?v=abc&amp;pp=one"><img src="downloads/v/abc/hq.png" width="200" height="150" alt="Video A"><span>5:04</span></a>
+      <h3><a href="watch.html?v=abc&amp;pp=two">He Can&rsquo;t Be Stopped</a></h3>
+    </div>
+    <div class="card">
+      <a href="watch.html?v=def"><img src="downloads/v/def/hq.png" width="200" height="150" alt="Video B"><span>8:57</span></a>
+      <h3><a href="watch.html?v=def">Caf&eacute; tour, part 2</a></h3>
+    </div>
+    <div class="card">
+      <a href="watch.html?v=ghi"><img src="downloads/v/ghi/hq.png" width="200" height="150" alt="Video C"><span>0:57</span></a>
+    </div>
+    <div class="card">
+      <a href="watch.html?v=jkl"><img src="downloads/v/jkl/hq.png" width="200" height="150" alt="Video D"><span>1:02</span></a>
+    </div>
+  </section>
+  <section>
+    <h2>Extras</h2>
+    <img src="downloads/icon.png" width="48" height="48" alt="Icon">
+    <img src="media/tile-1.svg" width="120" height="120" alt="Drawing">
+  </section>
+</body>
+</html>

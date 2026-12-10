@@ -935,7 +935,7 @@ export async function run({ extPath, urls }) {
     await mouseClick('[data-action="macro-editor-save"]');
     const savedCopy = await checkSoon('Save stores the copy and note steps with no start page',
       () => chrome.evaluate(worker, `ABChatShared.panelDataRepo.getMacroBySlug('save-the-transcript-as-a-note').then((m) => m ? { id: m.id, format: m.format, startUrl: m.startUrl, steps: m.steps } : null)`),
-      (x) => !!x && x.format === 6 && x.startUrl === '' && x.steps.map((s) => s.action).join() === 'click,click,copy,note' && x.steps[2].from === 'Transcript' && x.steps[0].optional === true);
+      (x) => !!x && x.format === 7 && x.startUrl === '' && x.steps.map((s) => s.action).join() === 'click,click,copy,note' && x.steps[2].from === 'Transcript' && x.steps[0].optional === true);
 
     const noteBodyWanted = 'Source: ' + transcriptUrl + '\n\n## Transcript\n\n### Chapter 1: Water\n\n0:00 Fill a big pot with water. [music]\n\n0:07 Bring it to a rolling boil.\n\n### Chapter 2: Salt\n\n0:15 Add salt, about 2 tbsp \\*per\\* pot.\n\n0:24 Taste the water before the pasta goes in.';
     const transcriptNotes = () => chrome.evaluate(worker, `ABChatShared.panelDataRepo.listNotes().then((notes) => notes.filter((n) => n.title === 'Transcript: Pasta night basics (Chef Ada)').map((n) => ({ body: n.body, noteType: n.noteType })))`);

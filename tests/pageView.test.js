@@ -232,6 +232,23 @@ test('an item summary keeps short addresses only and says when the picture is no
   assert.strictEqual(rules.moreNote({}, 'screen', 9), '');
 });
 
+// The title is text, so it stays in later requests after the grid picture is left out. A model
+// that read "He Can't Be Stopped" off a thumbnail, with only "5:04" and a link left in the
+// result, decided in its next reply that it had made the title up. Checked to fail against the
+// summary before the title was listed.
+test('an item lists the title of what it links to, before its alt text, and no caption that repeats it', function () {
+  const video = rules.itemSummary({ n: 1, kind: 'image', onScreen: true, from: 'screen', meta: { alt: '', caption: '5:04', title: 'He Can’t Be Stopped', link: 'https://www.youtube.com/watch?v=UiZvk0CbId4', width: 720, height: 404 } });
+  assert.deepStrictEqual(Object.keys(video), ['n', 'kind', 'title', 'caption', 'link', 'size']);
+  assert.strictEqual(video.title, 'He Can’t Be Stopped');
+  assert.strictEqual(video.caption, '5:04');
+  const product = rules.itemSummary({ n: 2, kind: 'image', onScreen: true, from: 'screen', meta: { alt: 'Shirt', caption: 'Blue linen shirt', title: 'Blue linen shirt', link: 'https://shop.test/p/9' } });
+  assert.strictEqual(product.title, 'Blue linen shirt');
+  assert.strictEqual(product.caption, undefined);
+  const sameAsAlt = rules.itemSummary({ n: 3, kind: 'image', onScreen: true, from: 'screen', meta: { alt: 'Lake', title: 'Lake' } });
+  assert.strictEqual(sameAsAlt.title, undefined);
+  assert.strictEqual(rules.notShownSummary({ n: 4, kind: 'image', meta: { title: 'Lake at dawn' } }, 'Not loaded.').title, 'Lake at dawn');
+});
+
 // ---------------------------------------------------------------------------
 // agent/fileViewRules.js: what page_view adds to the shared picture rules
 // ---------------------------------------------------------------------------

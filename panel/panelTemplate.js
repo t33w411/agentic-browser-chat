@@ -126,7 +126,7 @@
               <button class="lfb-clear" data-action="clear-list-filters" data-list="chats" title="Clear filters">Clear</button>
             </div>
             <div class="chat-bulk-bar hidden" id="chat-bulk-bar">
-              <button class="btn-ghost btn-sm hidden" id="chat-delete-selected-btn" data-action="delete-selected-chats">Delete selected</button>
+              <button class="btn-ghost btn-sm btn-delete hidden" id="chat-delete-selected-btn" data-action="delete-selected-chats">Delete selected</button>
               <button class="btn-ghost btn-sm" data-action="exit-chat-select-mode">Done</button>
             </div>
           </div>
@@ -740,7 +740,7 @@
               <div class="stg-site-notes">
                 <div class="stg-site-notes-head">
                   <span class="stg-site-notes-summary" id="settings-site-notes-summary">No sites noted yet</span>
-                  <button class="btn-ghost btn-sm hidden" id="settings-site-notes-clear-btn" data-action="clear-site-notes">Clear all</button>
+                  <button class="btn-ghost btn-sm btn-delete hidden" id="settings-site-notes-clear-btn" data-action="clear-site-notes">Clear all</button>
                 </div>
                 <ul class="stg-site-notes-list" id="settings-site-notes-list"></ul>
                 <button class="btn-ghost btn-sm hidden" id="settings-site-notes-more-btn" data-action="more-site-notes">Show more</button>
@@ -793,6 +793,17 @@
                 <span>Proper fonts for any language and cleaner layout, and the assistant can check how its Word files, decks, and web pages look. While a PDF prints or a file is checked, a tab opens briefly and Chrome shows a "debugging this browser" banner. Off uses the built-in writer, which has standard fonts and Western European characters only.</span>
               </div>
               <label class="ts"><input type="checkbox" id="settings-pdf-print-toggle" data-action="toggle-pdf-print"><span class="ts-slider"></span></label>
+            </div>
+          </div>
+
+          <div class="stg-section">
+            <div class="stg-section-title">Downloads</div>
+            <div class="stg-row">
+              <div class="stg-label">
+                <strong>Save images straight to Downloads</strong>
+                <span>When the assistant or a macro saves a page's images, one image comes as a file and several as one zip. On, they go into Downloads/ABChat, one folder per site, and the extension checks that each one saved. Chrome asks you to let the extension manage your downloads. Off, they still save into Downloads, through Chrome's usual download.</span>
+              </div>
+              <label class="ts"><input type="checkbox" id="settings-downloads-toggle" data-action="toggle-downloads"><span class="ts-slider"></span></label>
             </div>
           </div>
 
@@ -871,7 +882,7 @@
               <div class="stg-kept-shots">
                 <div class="stg-kept-shots-head">
                   <span class="stg-kept-shots-summary" id="settings-kept-shots-summary">No screenshots kept</span>
-                  <button class="btn-ghost btn-sm hidden" id="settings-kept-shots-clear-btn" data-action="clear-kept-screenshots">Delete all</button>
+                  <button class="btn-ghost btn-sm btn-delete hidden" id="settings-kept-shots-clear-btn" data-action="clear-kept-screenshots">Delete all</button>
                 </div>
               </div>
             </div>
@@ -892,8 +903,8 @@
           <button class="logs-back-btn" data-action="set-tab" data-tab="settings">&#8592; Settings</button>
           <span class="logs-topbar-title">API Logs</span>
           <label class="logs-select-all"><input type="checkbox" data-action="toggle-select-all-api-logs" id="api-logs-select-all"> Select all</label>
-          <button class="btn-ghost btn-sm hidden" data-action="delete-selected-api-logs" id="api-logs-delete-selected-btn">Delete selected</button>
-          <button class="btn-ghost btn-sm" data-action="clear-api-logs">Clear all</button>
+          <button class="btn-ghost btn-sm btn-delete hidden" data-action="delete-selected-api-logs" id="api-logs-delete-selected-btn">Delete selected</button>
+          <button class="btn-ghost btn-sm btn-delete" data-action="clear-api-logs">Clear all</button>
         </div>
         <div class="logs-list-container" id="logs-list-container">
           <div class="logs-empty" id="logs-empty-state">No API logs recorded yet.</div>
@@ -921,9 +932,9 @@
           <button class="logs-back-btn" data-action="set-tab" data-tab="settings">&#8592; Settings</button>
           <span class="logs-topbar-title">Page Action Logs</span>
           <label class="logs-select-all"><input type="checkbox" data-action="toggle-select-all-pa-logs" id="pa-logs-select-all"> Select all</label>
-          <button class="btn-ghost btn-sm hidden" data-action="delete-selected-pa-logs" id="pa-logs-delete-selected-btn">Delete selected</button>
+          <button class="btn-ghost btn-sm btn-delete hidden" data-action="delete-selected-pa-logs" id="pa-logs-delete-selected-btn">Delete selected</button>
           <button class="btn-ghost btn-sm" data-action="export-all-pa-logs">Export all</button>
-          <button class="btn-ghost btn-sm" data-action="clear-page-action-logs">Clear all</button>
+          <button class="btn-ghost btn-sm btn-delete" data-action="clear-page-action-logs">Clear all</button>
         </div>
         <div class="logs-list-container" id="pa-logs-list-container">
           <div class="logs-empty" id="pa-logs-empty-state">No page action logs recorded yet.</div>
@@ -1065,7 +1076,7 @@
             </div>
             <div class="quiz-bulk-bar hidden" id="quiz-bulk-bar">
               <label class="quiz-select-all-label"><input type="checkbox" data-action="toggle-select-all-questions" id="quiz-select-all"> Select all</label>
-              <button class="btn-ghost btn-sm hidden" data-action="delete-selected-questions" id="quiz-delete-selected-btn">Delete selected</button>
+              <button class="btn-ghost btn-sm btn-delete hidden" data-action="delete-selected-questions" id="quiz-delete-selected-btn">Delete selected</button>
               <button class="btn-ghost btn-sm" data-action="exit-quiz-select-mode">Done</button>
             </div>
           </div>

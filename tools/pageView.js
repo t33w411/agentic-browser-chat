@@ -8,7 +8,10 @@
 //
 // It changes nothing on the page and scrolls nothing: scrolling would move the user's view and
 // set off lazy loading. It holds no listener, timer or element, only the last numbering, so a
-// later call can show some of those items full size.
+// later call can show some of those items full size, and page_download can save them by number.
+//
+// page_download's collector ('__page_download_collect__', at the end) uses the same finder to list
+// the images to save, with their addresses; the offscreen document downloads and saves them.
 (function () {
   const globalScopeForPageView = globalThis;
   const contentNamespaceForPageView = globalScopeForPageView.ABChatContent || {};
@@ -140,6 +143,81 @@
     return '';
   }
 
+  // The title the page shows for what an image links to: the text of another link to the same
+  // address close by, as a video card's title or a shop's product name beside its picture. The
+  // image's own link often holds only an overlay, such as a video's length, which is the caption.
+  // Up to TITLE_LEVELS ancestors are searched, stopping at one with so many links that it is a list
+  // rather than a card. Of the links found at the first level that has any, one inside a heading
+  // wins, then the shortest text: on YouTube a channel card has a link to the channel around its
+  // whole text (name, handle, subscribers and description) beside the short one with its name.
+  // "Read more" and the like are skipped. A link whose text shows on several lines, as that channel
+  // card's does, gives its first line, the name. With no such link, the image's link's own label or
+  // title names it.
+  const TITLE_LEVELS_FOR_PAGE_VIEW = 6;
+  const TITLE_MAX_LINKS_FOR_PAGE_VIEW = 40;
+  const DURATION_TEXT_FOR_PAGE_VIEW = /^\d{1,2}(:\d{2}){1,2}$/;
+  const GENERIC_LINK_TEXT_FOR_PAGE_VIEW = /^(read more|more|see more|learn more|view|view more|details|watch|watch now|play|shop now|buy now|open)$/i;
+  const HEADING_SELECTOR_FOR_PAGE_VIEW = 'h1, h2, h3, h4, h5, h6, [role="heading"]';
+  // Parameters that track the click rather than name the page, which two links to the same video
+  // or product can carry with different values.
+  const TRACKING_PARAMS_FOR_PAGE_VIEW = /^(utm_.*|pp|si|feature|ref|ref_src|fbclid|gclid|spm)$/i;
+
+  function linkKeyForPageView(hrefForKey) {
+    try {
+      const parsed = new URL(hrefForKey);
+      const kept = [];
+      parsed.searchParams.forEach(function (value, key) {
+        if (!TRACKING_PARAMS_FOR_PAGE_VIEW.test(key)) kept.push(key + '=' + value);
+      });
+      kept.sort();
+      return parsed.origin + parsed.pathname + (kept.length ? '?' + kept.join('&') : '');
+    } catch (err) {
+      return '';
+    }
+  }
+
+  function titleTextForPageView(textForTitle) {
+    const text = String(textForTitle || '').replace(/\s+/g, ' ').trim();
+    return text.length >= 2 && !DURATION_TEXT_FOR_PAGE_VIEW.test(text) && !GENERIC_LINK_TEXT_FOR_PAGE_VIEW.test(text) ? text : '';
+  }
+
+  function linkTitleForPageView(elementForTitle) {
+    const link = elementForTitle.closest ? elementForTitle.closest('a[href]') : null;
+    if (!link) return '';
+    const href = absoluteUrlForPageView(link.getAttribute('href'));
+    const key = isHttpUrlForPageView(href) ? linkKeyForPageView(href) : '';
+    if (!key) return '';
+    let node = link.parentElement;
+    for (let level = 0; node && level < TITLE_LEVELS_FOR_PAGE_VIEW; level++, node = node.parentElement) {
+      if (node === document.body || node === document.documentElement) break;
+      let anchors = [];
+      try { anchors = node.querySelectorAll('a[href]'); } catch (err) { anchors = []; }
+      if (anchors.length > TITLE_MAX_LINKS_FOR_PAGE_VIEW) break;
+      let best = null;
+      for (let i = 0; i < anchors.length; i++) {
+        const other = anchors[i];
+        if (other === link || other.contains(elementForTitle)) continue;
+        const otherHref = absoluteUrlForPageView(other.getAttribute('href'));
+        if (!isHttpUrlForPageView(otherHref) || linkKeyForPageView(otherHref) !== key) continue;
+        const text = titleTextForPageView(textOfForPageView(other)) || titleTextForPageView(other.getAttribute('title') || other.getAttribute('aria-label'));
+        if (!text) continue;
+        let inHeading = false;
+        try { inHeading = !!(other.closest(HEADING_SELECTOR_FOR_PAGE_VIEW) || other.querySelector(HEADING_SELECTOR_FOR_PAGE_VIEW)); } catch (err) { inHeading = false; }
+        if (!best || (inHeading && !best.inHeading) || (inHeading === best.inHeading && text.length < best.text.length)) {
+          best = { text: text, inHeading: inHeading, element: other };
+        }
+      }
+      if (best) {
+        // innerText follows the layout, so its line breaks are the ones the user sees. Read for the
+        // chosen link only, since it costs a layout.
+        let lines = [];
+        try { lines = String(best.element.innerText || '').split(/\n+/).map(titleTextForPageView).filter(Boolean); } catch (err) { lines = []; }
+        return lines.length > 1 ? lines[0] : best.text;
+      }
+    }
+    return titleTextForPageView(link.getAttribute('aria-label') || link.getAttribute('title'));
+  }
+
   function linkForPageView(elementForLink) {
     const link = elementForLink.closest ? elementForLink.closest('a[href]') : null;
     const href = link ? absoluteUrlForPageView(link.getAttribute('href')) : '';
@@ -204,6 +282,7 @@
       meta.alt = elementForDescribe.getAttribute('alt') || '';
       meta.caption = captionForPageView(elementForDescribe);
       meta.link = linkForPageView(elementForDescribe);
+      if (meta.link) meta.title = linkTitleForPageView(elementForDescribe);
       meta.src = isHttpUrlForPageView(src) ? src : '';
       meta.width = elementForDescribe.naturalWidth || 0;
       meta.height = elementForDescribe.naturalHeight || 0;
@@ -213,6 +292,7 @@
       candidate.src = backgroundUrlForDescribe || '';
       meta.caption = elementForDescribe.getAttribute('aria-label') || elementForDescribe.getAttribute('title') || '';
       meta.link = linkForPageView(elementForDescribe);
+      if (meta.link) meta.title = linkTitleForPageView(elementForDescribe);
       meta.src = isHttpUrlForPageView(candidate.src) ? candidate.src : '';
       candidate.offScreenSource = isHttpUrlForPageView(candidate.src);
     } else if (kindForDescribe === 'canvas') {
@@ -545,8 +625,174 @@
     };
   }
 
+  // ---- page_download's collector ----
+  // The images to save: those the last page_view call numbered, or every image on the page or in
+  // one section, in reading order, each with the address to download it from and the link around
+  // it, which the offscreen side follows when it points at a larger image file. It changes nothing,
+  // scrolls nothing and captures nothing, like the collector above.
+
+  const DOWNLOAD_KINDS_FOR_PAGE_VIEW = { image: true, background: true };
+  const DOWNLOAD_KIND_WORDS_FOR_PAGE_VIEW = { video: 'a video', embed: 'a video player', canvas: 'a drawing on a canvas', svg: 'an SVG drawing' };
+
+  function sleepForPageView(msForSleep) {
+    return new Promise(function (resolve) { setTimeout(resolve, msForSleep); });
+  }
+
+  // Whether an element is inside one of a section's nodes, across the shadow roots it sits in.
+  function withinNodesForPageView(elementForWithin, nodesForWithin) {
+    let node = elementForWithin;
+    while (node) {
+      for (let i = 0; i < nodesForWithin.length; i++) {
+        const sectionNode = nodesForWithin[i];
+        if (sectionNode === node || (sectionNode.contains && sectionNode.contains(node))) return true;
+      }
+      const rootOfNode = node.getRootNode ? node.getRootNode() : null;
+      node = rootOfNode && rootOfNode.host ? rootOfNode.host : null;
+    }
+    return false;
+  }
+
+  // The address to save an image from. Unlike the address page_view draws from, the largest srcset
+  // candidate wins over the one the screen chose, since a saved file should be the largest.
+  function downloadSourceForPageView(candidateForSource, elementForSource) {
+    if (candidateForSource.kind === 'image' && elementForSource && elementForSource.getAttribute) {
+      const srcset = elementForSource.getAttribute('srcset') || elementForSource.getAttribute('data-srcset') || '';
+      const largest = absoluteUrlForPageView(largestSrcsetUrlForPageView(srcset));
+      if (isHttpUrlForPageView(largest)) return largest;
+    }
+    return String(candidateForSource.src || '');
+  }
+
+  // One image as the offscreen side needs it, or { reason } when it cannot be saved.
+  async function downloadEntryForPageView(numberForEntry, candidateForEntry, elementForEntry, rules) {
+    const meta = candidateForEntry.meta || {};
+    const entry = {
+      n: numberForEntry,
+      kind: candidateForEntry.kind,
+      link: meta.link || '',
+      title: rules.trimText(meta.title || ''),
+      alt: rules.trimText(meta.alt || ''),
+      caption: rules.trimText(meta.caption || ''),
+      width: meta.width || 0,
+      height: meta.height || 0
+    };
+    const src = downloadSourceForPageView(candidateForEntry, elementForEntry);
+    if (isHttpUrlForPageView(src)) {
+      entry.url = src;
+      return entry;
+    }
+    if (/^data:image\//i.test(src)) {
+      if (src.length < 400) return { reason: 'It is a placeholder the page has not filled yet. Scroll to it and call again.' };
+      if (src.length > rules.LIMITS.inlineMaxChars) return { reason: 'It is held in the page itself and is too large to hand over.' };
+      entry.dataUrl = src;
+      return entry;
+    }
+    if (/^blob:/i.test(src)) {
+      const data = await blobUrlDataForPageView(src, rules);
+      if (!data) return { reason: 'It is held in the page itself and is too large to hand over, or not an image.' };
+      entry.dataUrl = data;
+      return entry;
+    }
+    return { reason: 'It has no address to download it from.' };
+  }
+
+  // args: { items, section, timeoutMs, max }. Resolves to { ok, page, images, skipped, counts:
+  // { found, overMax } }, or { ok: false, not_found, similar }, { ok: false, ambiguous, count } or
+  // { ok: false, error }.
+  async function collectForDownloadForPageView(argsForDownload) {
+    const rules = rulesForPageView();
+    if (!rules) return { ok: false, error: 'page_download is not ready in this tab yet. The page may still be loading.' };
+    const args = argsForDownload || {};
+    if (String(document.contentType || '').toLowerCase() === 'application/pdf') {
+      return { ok: false, error: 'This tab shows a PDF, which has no images to save one by one.' };
+    }
+    const max = Math.max(1, Math.min(500, Math.floor(Number(args.max) || 100)));
+    const page = { url: location.href, title: document.title || '' };
+    const images = [];
+    const skipped = [];
+    const counts = { found: 0, overMax: 0 };
+
+    if (Array.isArray(args.items) && args.items.length) {
+      if (!lastNumberingForPageView) return { ok: false, error: rules.MESSAGES.nothingNumbered };
+      if (lastNumberingForPageView.url !== location.href) return { ok: false, error: rules.MESSAGES.pageChanged };
+      for (let i = 0; i < args.items.length; i++) {
+        const number = Number(args.items[i]);
+        const numbered = lastNumberingForPageView.byLabel.get(number);
+        if (!numbered) {
+          skipped.push({ n: number, reason: 'The last page_view call numbered ' + lastNumberingForPageView.byLabel.size + ' items, so there is no item ' + number + '.' });
+          continue;
+        }
+        if (!DOWNLOAD_KINDS_FOR_PAGE_VIEW[numbered.kind]) {
+          skipped.push({ n: number, reason: 'It is ' + (DOWNLOAD_KIND_WORDS_FOR_PAGE_VIEW[numbered.kind] || 'not an image') + ', which has no image file to save.' });
+          continue;
+        }
+        const element = numbered.ref.deref();
+        if (!element || !element.isConnected) {
+          skipped.push({ n: number, reason: rules.MESSAGES.gone });
+          continue;
+        }
+        const candidate = describeElementForPageView(element, numbered.kind, rules, numbered.kind === 'background' ? numbered.src : '');
+        if (!candidate) {
+          skipped.push({ n: number, reason: 'It is now hidden or too small.' });
+          continue;
+        }
+        const entry = await downloadEntryForPageView(number, candidate, element, rules);
+        if (entry.reason) skipped.push({ n: number, reason: entry.reason });
+        else images.push(entry);
+      }
+      counts.found = args.items.length;
+      return { ok: true, page: page, images: images, skipped: skipped, counts: counts };
+    }
+
+    const section = String(args.section || '').trim();
+    let nodes = null;
+    if (section) {
+      const sectionFn = (globalScopeForPageView.ABChatAgent || {}).pageSectionNodes;
+      if (typeof sectionFn !== 'function') return { ok: false, error: 'The page rules are not loaded in this tab.' };
+      const waitMs = Math.max(0, Math.min(60000, Number(args.timeoutMs) || 0));
+      const startedAt = Date.now();
+      let found = null;
+      while (true) {
+        found = sectionFn(section);
+        if (found.error || found.ambiguous || found.nodes) break;
+        if (Date.now() - startedAt >= waitMs) break;
+        await sleepForPageView(250);
+      }
+      if (found.error) return { ok: false, error: found.error };
+      if (found.ambiguous) return { ok: false, ambiguous: true, count: found.count };
+      if (!found.nodes) return { ok: false, not_found: true, similar: found.similar || [] };
+      nodes = found.nodes;
+    }
+
+    const gathered = gatherCandidatesForPageView(rules);
+    const pool = [];
+    const seenSources = {};
+    gathered.list.forEach(function (candidate) {
+      if (!DOWNLOAD_KINDS_FOR_PAGE_VIEW[candidate.kind]) return;
+      const element = gathered.elements.get(candidate.id);
+      if (nodes && !withinNodesForPageView(element, nodes)) return;
+      const source = downloadSourceForPageView(candidate, element);
+      if (source) {
+        if (seenSources[source]) return;
+        seenSources[source] = true;
+      }
+      pool.push({ candidate: candidate, element: element, top: candidate.top, left: candidate.left, height: candidate.rect.height });
+    });
+    const ordered = rules.readingOrder(pool);
+    counts.found = ordered.length;
+    counts.overMax = Math.max(0, ordered.length - max);
+    const taken = ordered.slice(0, max);
+    for (let i = 0; i < taken.length; i++) {
+      const entry = await downloadEntryForPageView(i + 1, taken[i].candidate, taken[i].element, rules);
+      if (entry.reason) skipped.push({ n: i + 1, reason: entry.reason });
+      else images.push(entry);
+    }
+    return { ok: true, page: page, images: images, skipped: skipped, counts: counts, section: section };
+  }
+
   contentNamespaceForPageView.pageView = {
-    collect: collectForPageView
+    collect: collectForPageView,
+    collectForDownload: collectForDownloadForPageView
   };
   globalScopeForPageView.ABChatContent = contentNamespaceForPageView;
 })();

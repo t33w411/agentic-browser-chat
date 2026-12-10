@@ -25,6 +25,10 @@
 // - A clip is a capture, never written text, so a clip step holds no {ai} and no text of its own.
 //   It takes what was copied since the last clip or note, and leaves it for a later note and Ask AI
 //   step, so "copy, Ask AI, clip, note" keeps the page as a clip and the summary as a note.
+// - One step saves files. "images" saves the images on the page, or in one section found by its
+//   heading as a copy finds it, to the user's Downloads folder, through the same code as the
+//   agent's page_download. It fails when it saves none, so a page that stopped showing them is a
+//   failed run, not a quiet one.
 // - One step calls a model. "ai" sends what the copy steps took to the helper model with an
 //   instruction, with no tools, and a later note holds the answer as {ai}. It is how a run that
 //   summarized a page is repeated; nothing it returns acts on the page.
@@ -48,9 +52,9 @@
   const nsForMacroRules = globalScopeForMacroRules.ABChatAgent || {};
 
   // 2 added the copy and note steps; 3 the ai step and a step's findTimeoutMs; 4 a copy step's
-  // growMs; 5 the clip step; 6 a value asked each run, as {key}, in a step's proof. Older records
-  // are still read as they are, braces in their proofs as text.
-  const FORMAT_FOR_MACRO_RULES = 6;
+  // growMs; 5 the clip step; 6 a value asked each run, as {key}, in a step's proof; 7 the images
+  // step. Older records are still read as they are, braces in their proofs as text.
+  const FORMAT_FOR_MACRO_RULES = 7;
 
   const LIMITS_FOR_MACRO_RULES = Object.freeze({
     steps: 100,
@@ -101,11 +105,13 @@
     trustedClickAfterMs: 2000,
     // The agent's draft_macro calls in one run: enough to find nothing, do the task, draft, and
     // leave out a mistake, with one more to redo a missing step.
-    draftCallsPerRun: 4
+    draftCallsPerRun: 4,
+    // An images step's smallest shorter side, in pixels, as page_download's min_size allows.
+    imageMinSizeMax: 10000
   });
 
   const PAGE_ACTIONS_FOR_MACRO_RULES = Object.freeze(['click', 'type', 'select', 'press', 'hover']);
-  const ACTIONS_FOR_MACRO_RULES = Object.freeze(PAGE_ACTIONS_FOR_MACRO_RULES.concat(['copy', 'note', 'clip', 'ai']));
+  const ACTIONS_FOR_MACRO_RULES = Object.freeze(PAGE_ACTIONS_FOR_MACRO_RULES.concat(['copy', 'note', 'clip', 'ai', 'images']));
   // What a note step's title and text can hold. Anything else in braces is refused when the macro is
   // saved, so a typo never lands in a note as written.
   const NOTE_VALUES_FOR_MACRO_RULES = Object.freeze(['page title', 'page url', 'date', 'copied', 'ai']);
@@ -559,6 +565,22 @@
         steps.push(step);
         return;
       }
+      if (action === 'images') {
+        const imagesFrom = cleanStringForMacroRules(stepIn.from);
+        if (imagesFrom.length > LIMITS_FOR_MACRO_RULES.fromChars) errors.push(where + ': the section name is longer than ' + LIMITS_FOR_MACRO_RULES.fromChars + ' characters.');
+        else if (imagesFrom) step.from = imagesFrom;
+        if (stepIn.minSize != null && stepIn.minSize !== 0) {
+          const minSize = Number(stepIn.minSize);
+          if (!Number.isInteger(minSize) || minSize < 1 || minSize > LIMITS_FOR_MACRO_RULES.imageMinSizeMax) {
+            errors.push(where + ': the smallest size must be a whole number of pixels from 1 to ' + LIMITS_FOR_MACRO_RULES.imageMinSizeMax + '.');
+          } else {
+            step.minSize = minSize;
+          }
+        }
+        if (stepIn.optional === true) step.optional = true;
+        steps.push(step);
+        return;
+      }
       if (action === 'clip') {
         const clipTitle = cleanStringForMacroRules(stepIn.title);
         if (!clipTitle) errors.push(where + ' needs the clip\'s title.');
@@ -777,6 +799,10 @@
     }
     if (step.action === 'note') return 'Save a note titled ' + quoteForMacroRules(step.title || '', 60);
     if (step.action === 'clip') return 'Save a clip titled ' + quoteForMacroRules(step.title || '', 60);
+    if (step.action === 'images') {
+      return (step.from ? 'Save the images in ' + quoteForMacroRules(step.from) : 'Save the images on the page') + ' to Downloads' +
+        (step.minSize ? ', skipping any under ' + step.minSize + ' px' : '') + (step.optional ? ' (skipped when not there)' : '');
+    }
     if (step.action === 'ai') return 'Ask AI: ' + quoteForMacroRules(step.prompt || '', 70) + (step.model === 'chat' ? ' (chat model)' : '');
     let text = '';
     if (step.action === 'click') text = 'Click ' + describeTargetForMacroRules(step.target);
@@ -1439,7 +1465,7 @@
         if (text && !lastText) lastText = text;
         (Array.isArray(message.tool_calls) ? message.tool_calls : []).forEach(function (toolCall) {
           const name = toolCall && toolCall.function ? toolCall.function.name : '';
-          if (name === 'page_act' || name === 'page_read' || name === 'page_save') actedOnPage = true;
+          if (name === 'page_act' || name === 'page_read' || name === 'page_save' || name === 'page_download') actedOnPage = true;
         });
       }
       // A question mark at the end, before any closing quote, bracket or Markdown emphasis.
@@ -1606,6 +1632,25 @@
               : 'The clip\'s title is the same on every run. Put {page title} in it to name each clip after its page.');
           }
           out.steps.push(savedAsNote ? { action: 'note', title: savedTitle, body: '{copied}' } : { action: 'clip', title: savedTitle });
+          continue;
+        }
+        if (toolName === 'page_download') {
+          // The agent saved the page's images, by section or all of them, which a Save images step
+          // repeats with nothing to guess. Numbers from page_view change with every visit, so a call
+          // that named items becomes a step for the whole page, with a problem saying so.
+          if (result.ok === false) continue;
+          const downloadPage = result.page && typeof result.page === 'object' ? result.page : {};
+          if (!pageUrl && downloadPage.url) pageUrl = String(downloadPage.url);
+          const imagesStep = { action: 'images' };
+          const sectionForImages = cleanStringForMacroRules(args.section);
+          if (sectionForImages) imagesStep.from = clipForMacroRules(sectionForImages, LIMITS_FOR_MACRO_RULES.fromChars);
+          const minSizeForImages = Number(args.min_size);
+          if (Number.isInteger(minSizeForImages) && minSizeForImages >= 1 && minSizeForImages <= LIMITS_FOR_MACRO_RULES.imageMinSizeMax) imagesStep.minSize = minSizeForImages;
+          const pickedByNumber = Array.isArray(args.items) ? args.items.length > 0 : (typeof args.items === 'string' && args.items.trim() !== '');
+          if (pickedByNumber) {
+            addProblem('The run picked these images by their numbers on the page, which change from one visit to the next. This step saves every image on the page instead; name a section, or set a smallest size, to narrow it.', true);
+          }
+          out.steps.push(imagesStep);
           continue;
         }
         if (toolName === 'write') {
@@ -1955,7 +2000,7 @@
   // Whether two steps do the same thing on the same control or section, whatever else they set.
   function sameStepTargetForMacroRules(oldStep, newStep) {
     if (!oldStep || !newStep || oldStep.action !== newStep.action) return false;
-    if (oldStep.action === 'copy') return normalizeForMacroRules(oldStep.from || '') === normalizeForMacroRules(newStep.from || '');
+    if (oldStep.action === 'copy' || oldStep.action === 'images') return normalizeForMacroRules(oldStep.from || '') === normalizeForMacroRules(newStep.from || '');
     if (oldStep.action === 'note' || oldStep.action === 'clip' || oldStep.action === 'ai') return true;
     const oldTarget = oldStep.target || null;
     const newTarget = newStep.target || null;
@@ -1971,10 +2016,10 @@
 
   // An agent's step for a control an old step also used: the agent's step, with what the old one set
   // by hand kept (skip when absent, the send-or-save mark, the section it sits in, which match, its
-  // waits, the value it asks for). A copy, note, clip or ai step keeps the old one whole: its
-  // section, templates and instruction were the user's, and the converter's guesses are rougher.
+  // waits, the value it asks for). A copy, note, clip, ai or images step keeps the old one whole:
+  // its section, templates and instruction were the user's, and the converter's guesses are rougher.
   function carryOverForMacroRules(oldStep, newStep, inputKeyFor) {
-    if (oldStep.action === 'copy' || oldStep.action === 'note' || oldStep.action === 'clip' || oldStep.action === 'ai') return cloneStepForMacroRules(oldStep);
+    if (oldStep.action === 'copy' || oldStep.action === 'note' || oldStep.action === 'clip' || oldStep.action === 'ai' || oldStep.action === 'images') return cloneStepForMacroRules(oldStep);
     const step = cloneStepForMacroRules(newStep);
     if (step.target && oldStep.target) {
       if (!step.target.role && oldStep.target.role) step.target.role = oldStep.target.role;

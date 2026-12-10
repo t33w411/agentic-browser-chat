@@ -41,6 +41,9 @@
   // page_save's copy waits for its section, then may scroll it for two minutes (the macro copy's
   // copyScrollMs) to load its rows, so the flat 90 s would cut a long transcript off unsaved.
   var ITER_TOOL_PAGE_SAVE_TIMEOUT_MS_FOR_AGENT_RUN = 3 * 60 * 1000;
+  // page_download may wait up to a minute for the user's answer in the downloads consent window,
+  // download up to 100 images (300 MB), and wait up to a minute for Chrome to save them.
+  var ITER_TOOL_PAGE_DOWNLOAD_TIMEOUT_MS_FOR_AGENT_RUN = 5 * 60 * 1000;
   // The tools whose result may carry pictures for the chat model in _viewImages. The loop sends
   // them in the next request only and saves the result without them. A tool missing here has its
   // pictures dropped with no error; one that is here but should not be could put a page's bytes in
@@ -95,7 +98,7 @@
   // mutate only for specific operations.
   var MUTATING_TOOL_NAMES_FOR_AGENT_RUN = {
     write: true, edit: true, create_document: true, edit_document: true, convert_document: true, generate_image: true,
-    generate_questions: true, page_act: true, memory: true, page_spreadsheet: true
+    generate_questions: true, page_act: true, memory: true, page_spreadsheet: true, page_download: true
   };
   function isMutatingToolCallForAgentRun(nameForMutCheck, parsedArgsForMutCheck) {
     if (MUTATING_TOOL_NAMES_FOR_AGENT_RUN[nameForMutCheck]) return true;
@@ -442,6 +445,14 @@
 
   // page_view's collector runs in the target tab's content script, which can see the page and
   // capture its screen; the tool that draws the pictures runs here (agent/toolExec.js).
+  // page_download's collector runs in the target tab too (tools/pageView.js): it lists the images
+  // and their addresses, and the tool downloads and saves them here.
+  function buildCollectPageImagesForAgentRun(chatIdForCollect) {
+    return function collectPageImagesDelegatedForAgentRun(argsForCollect) {
+      return delegatePageToolForAgentRun('__page_download_collect__', argsForCollect || {}, chatIdForCollect);
+    };
+  }
+
   function buildCollectPageMediaForAgentRun(chatIdForCollect) {
     return function collectPageMediaDelegatedForAgentRun(argsForCollect) {
       return delegatePageToolForAgentRun('__page_view_collect__', argsForCollect || {}, chatIdForCollect);
@@ -1278,6 +1289,7 @@
       else if (toolNameForCut === 'page_act') errorForCut += ' It may already have acted on the page, so check the page before repeating it.';
       else if (toolNameForCut === 'page_read' && toolArgsForCut && toolArgsForCut.expand === true) errorForCut += ' It may already have opened some replies on the page.';
       else if (toolNameForCut === 'page_save') errorForCut += ' It may already have saved, so check the clips or notes before saving again.';
+      else if (toolNameForCut === 'page_download') errorForCut += ' Chrome may already have been handed some of the images, so ask the user before saving them again.';
       return { ok: false, cancelled: true, error: errorForCut };
     }
 
@@ -2198,6 +2210,7 @@
                 ? keepingCaptureForAgentRun(captureScreenshotForRun, { chatId: chatId, toolCallId: tc.id, iteration: iterCount })
                 : captureScreenshotForRun,
               collectPageMedia: collectPageMediaForRun,
+              collectPageImages: buildCollectPageImagesForAgentRun(chatId),
               copyPage: buildCopyPageForAgentRun(chatId, { runId: runIdForRun, toolCallId: tc.id, iteration: iterCount }),
               // draft_macro reads the steps from the chat's saved messages, up to the message that
               // holds the call, which was saved before the round's tools ran.
@@ -2229,6 +2242,8 @@
             toolExecTimeoutMsForRun = Math.max(toolExecTimeoutMsForRun, ITER_TOOL_VIEW_TIMEOUT_MS_FOR_AGENT_RUN);
           } else if (nameForTimeout === 'page_save') {
             toolExecTimeoutMsForRun = Math.max(toolExecTimeoutMsForRun, ITER_TOOL_PAGE_SAVE_TIMEOUT_MS_FOR_AGENT_RUN);
+          } else if (nameForTimeout === 'page_download') {
+            toolExecTimeoutMsForRun = Math.max(toolExecTimeoutMsForRun, ITER_TOOL_PAGE_DOWNLOAD_TIMEOUT_MS_FOR_AGENT_RUN);
           } else if (nameForTimeout === 'generate_questions') {
             toolExecTimeoutMsForRun = Math.max(toolExecTimeoutMsForRun, ITER_TOOL_QUIZ_TIMEOUT_MS_FOR_AGENT_RUN);
           } else if (nameForTimeout === 'page_spreadsheet' && agentNsForRun && typeof agentNsForRun.spreadsheetStepLimitMs === 'function') {

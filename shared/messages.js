@@ -86,6 +86,19 @@
     cdpAutomationStatus: "cdpAutomationStatus",
     cdpAutomationEnable: "cdpAutomationEnable",
     cdpAutomationDisable: "cdpAutomationDisable",
+    // Saving a page's images (page_download, a macro's Save images step) with the optional
+    // downloads permission (background/downloadSaver.js). The switch's state reaches the panel
+    // through the local key abchatDownloadsAllowed.
+    //   downloadsPermission:  offscreen → SW, { ask }, returns { state }; ask may open the consent window.
+    //   downloadsSave:        offscreen → SW, { files: [{ url, filename }] }, returns { ok, states }.
+    //   downloadsSettingOn:   content → SW, opens the consent window.
+    //   downloadsSettingOff:  content → SW, gives the permission back and remembers the no.
+    //   downloadsAskForMacro: content → SW, opens the consent window unless the user has answered.
+    downloadsPermission: "downloadsPermission",
+    downloadsSave: "downloadsSave",
+    downloadsSettingOn: "downloadsSettingOn",
+    downloadsSettingOff: "downloadsSettingOff",
+    downloadsAskForMacro: "downloadsAskForMacro",
     // Umbrella action for agent-driven CDP session ops, dispatched by op in the
     // service worker: acquire | release | detach | state | command.
     cdpAutomation: "cdpAutomation",

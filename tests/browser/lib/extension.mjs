@@ -2,8 +2,8 @@
 // agent does: the service worker sends runDelegatedPageTool to the tab's content scripts.
 import { launchChrome, passes, wait, waitUntil } from './cdp.mjs';
 
-export async function startWithExtension(extPath, { windowSize } = {}) {
-  const chrome = await launchChrome({ windowSize, extensionDebugging: true });
+export async function startWithExtension(extPath, { windowSize, preferences } = {}) {
+  const chrome = await launchChrome({ windowSize, extensionDebugging: true, preferences });
   const loaded = await chrome.send('Extensions.loadUnpacked', { path: extPath });
   const extId = loaded.result && loaded.result.id;
 

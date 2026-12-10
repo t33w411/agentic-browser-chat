@@ -185,6 +185,12 @@ test('a saved result\'s pictures field is rewritten to the outcome, and nothing 
   assert.strictEqual(shown.note, 'kept');
   assert.strictEqual(shown.result_ref, 9);
   assert.match(rules.PICTURE_STATES.shown, /You looked at them then/);
+  // A model read a title off a page's thumbnail and later told the user it could not verify it,
+  // so the shown text says to rely on the note and not to take it back. Checked to fail against
+  // the earlier wording, which is now the first of PICTURE_SHOWN_EARLIER.
+  assert.match(rules.PICTURE_STATES.shown, /rely on it: do not call it unverified or take it back because they are gone/);
+  assert.match(rules.PICTURE_STATES.shown, /Correct it only if a later result shows it was wrong\.$/);
+  assert.ok(!/rely on it/.test(rules.PICTURE_SHOWN_EARLIER[0]));
   assert.match(rules.PICTURE_STATES.refused, /have not seen this file/);
   assert.match(rules.PICTURE_STATES.unsent, /have not seen this file/);
   // Not a view_file result with pictures, not JSON, or an unknown state: unchanged.

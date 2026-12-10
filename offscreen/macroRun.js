@@ -399,6 +399,45 @@
     return { status: 'ok', detail: 'Saved the clip "' + shown + '".' };
   }
 
+  // Saves the images on the page, or in the step's section, to the Downloads folder, through the
+  // same code as the agent's page_download (agent/toolExec.js). The tab lists them, waiting for the
+  // section as a copy step does; the downloads and the hand-over to Chrome happen here. A run never
+  // opens the downloads consent window: the macro editor asked when the step was saved, and without
+  // the permission the files go through Chrome's usual download. Saving none fails the step.
+  async function imagesStepForMacroRun(runForStep, stepForRun) {
+    var rules = rulesForMacroRun();
+    var downloadNs = (globalScopeForMacroRun.ABChatAgent || {}).pageDownload;
+    var downloadRules = (globalScopeForMacroRun.ABChatAgent || {}).pageDownloadRules;
+    if (!downloadNs || typeof downloadNs.run !== 'function' || !downloadRules) return { status: 'failed', detail: 'Saving images is not available right now. Try again.' };
+    var signal = runForStep.controller.signal;
+    var from = stepForRun.from || '';
+    var result = await downloadNs.run({ items: null, section: from, minSize: Number(stepForRun.minSize) || 0 }, {
+      signal: signal,
+      ask: false,
+      findMs: stepForRun.optional ? rules.LIMITS.optionalFindTimeoutMs : rules.LIMITS.findTimeoutMs,
+      collect: async function (argsForCollect) {
+        var reply = await pageStepForMacroRun(runForStep, '__page_download_collect__', argsForCollect);
+        if (!reply || !reply.ok) return { ok: false, error: (reply && reply.error) || 'The page could not be reached.' };
+        return reply.result || { ok: false, error: 'The page did not answer.' };
+      }
+    });
+    if (signal.aborted || (result && result.cancelled)) return { status: 'stopped', detail: runForStep.stopReason || 'Stopped.' };
+    if (!result || result.ok !== true) {
+      if (result && result.not_found && stepForRun.optional) return { status: 'skipped', detail: 'Not on the page, so skipped.' };
+      if (result && result.not_found) {
+        var similar = Array.isArray(result.similar) ? result.similar : [];
+        return {
+          status: 'failed',
+          detail: 'Could not find a section named "' + from + '" on the page.' +
+            (similar.length ? ' Close names on the page: ' + similar.map(function (name) { return '"' + name + '"'; }).join(', ') + '.' : '')
+        };
+      }
+      var firstSkipped = result && Array.isArray(result.skipped) && result.skipped[0] ? ' Image ' + result.skipped[0].n + ': ' + result.skipped[0].reason : '';
+      return { status: 'failed', detail: ((result && result.error) || 'The images could not be saved.') + firstSkipped };
+    }
+    return { status: 'ok', detail: downloadRules.stepDetail(result) };
+  }
+
   // Runs one step. Resolves with { status: 'ok' | 'skipped' | 'failed' | 'stopped', detail, ambiguous? }.
   async function runStepForMacroRun(runForStep, macroForStep, stepForRun, indexForStep) {
     var rules = rulesForMacroRun();
@@ -409,6 +448,7 @@
     if (stepForRun.action === 'note') return noteStepForMacroRun(runForStep, stepForRun);
     if (stepForRun.action === 'clip') return clipStepForMacroRun(runForStep, stepForRun);
     if (stepForRun.action === 'ai') return aiStepForMacroRun(runForStep, stepForRun);
+    if (stepForRun.action === 'images') return imagesStepForMacroRun(runForStep, stepForRun);
     // A {key} in the proof becomes this run's value before the find counts the proof text, so the
     // step waits for the value typed this time, not the one the macro was made with.
     if (stepForRun.expect) stepForRun = Object.assign({}, stepForRun, { expect: rules.fillProof(stepForRun.expect, macroForStep, runForStep.values) });

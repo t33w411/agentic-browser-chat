@@ -597,6 +597,22 @@
           });
         return true;
       }
+      // page_download's collector, and a macro's Save images step's (tools/pageView.js): the images
+      // to save and their addresses. The offscreen document downloads and saves them. It reads the
+      // page only, so it needs no mounted panel.
+      if (delegatedToolForContentMain === '__page_download_collect__') {
+        var pageViewNsForDownload = contentNamespaceForContentMain.pageView;
+        if (!pageViewNsForDownload || typeof pageViewNsForDownload.collectForDownload !== 'function') {
+          sendResponseForContentMain({ ok: false, error: 'page_download is not available in this tab yet. The page may still be loading.' });
+          return true;
+        }
+        Promise.resolve(pageViewNsForDownload.collectForDownload(delegatedArgsForContentMain))
+          .then(function (resultForDownload) { sendResponseForContentMain(resultForDownload); })
+          .catch(function (errForDownload) {
+            sendResponseForContentMain({ ok: false, error: (errForDownload && errForDownload.message) || 'page_download could not read the page.' });
+          });
+        return true;
+      }
       // A page_act or page_observe look: the screen and the box of each ref the result listed. The
       // agent loop asks for it after the tool's result and draws the boxes itself. It hides the
       // panel for the capture on its own, so it needs no mounted panel.

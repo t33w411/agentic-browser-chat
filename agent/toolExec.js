@@ -17546,6 +17546,7 @@ self.onmessage = function (e) {
       case 'page_act':              return pageActRefToolForToolExec(args, context);
       case 'page_read':             return pageReadToolForToolExec(args, context);
       case 'page_save':             return pageSaveToolForToolExec(args, context);
+      case 'page_download':         return pageDownloadToolForToolExec(args, context);
       case 'draft_macro':           return draftMacroToolForToolExec(args, context);
       case 'page_spreadsheet':      return runLoggedPageMutatorForToolExec('page_spreadsheet', args, context, pageSpreadsheetToolForToolExec);
       case 'page_guide':            return pageGuideToolForToolExec(args, context);
@@ -18303,6 +18304,29 @@ self.onmessage = function (e) {
     };
   }
 
+  // The nodes of the one section a heading names, found as a copy step finds it, for page_download's
+  // collector (tools/pageView.js), which saves the images in it. An empty name is the whole page.
+  // Returns { nodes }, { not_found, similar }, { ambiguous, count } or { error }; two headings with
+  // the name are refused, never resolved to the first.
+  function pageSectionNodesForToolExec(fromForSection) {
+    var rulesForSection = macroRulesForToolExec();
+    var markdownForSection = (globalThis.ABChatAgent || {}).pageMarkdown;
+    if (typeof document === 'undefined' || !document.body) return { error: 'No document body available.' };
+    var fromText = String(fromForSection || '').trim();
+    if (!fromText) return { nodes: [document.body] };
+    if (!rulesForSection || !markdownForSection) return { error: 'The page rules are not loaded in this tab.' };
+    var foundForSection = markdownForSection.findSections(document.body, fromText, {
+      look: macroCopyLookForToolExec,
+      kids: macroCopyKidsForToolExec,
+      labelOf: macroCopyLabelOfForToolExec,
+      isVisible: macroCopyVisibleForToolExec,
+      nameMatches: rulesForSection.nameMatches
+    });
+    if (foundForSection.sections.length > 1) return { ambiguous: true, count: foundForSection.sections.length };
+    if (!foundForSection.sections.length) return { not_found: true, similar: foundForSection.similar || [] };
+    return { nodes: foundForSection.sections[0].nodes };
+  }
+
   // ---- Tool: page_save ----
   // Saves a section of the page, or all of it, as a clip or a note. The copy is a macro copy step's
   // (macroCopyForToolExec: visible text only, as Markdown, a long section scrolled to load its rows),
@@ -18405,6 +18429,273 @@ self.onmessage = function (e) {
       resultForSave.notice = (resultForSave.notice ? resultForSave.notice + ' ' : '') + 'Scrolling the section stopped at the time limit, so rows after that are not in it.';
     }
     return resultForSave;
+  }
+
+  // ---- Tool: page_download ----
+  // Saves the images on the run's page to the user's computer (the rules are in
+  // agent/pageDownloadRules.js). The page side (tools/pageView.js, through
+  // '__page_download_collect__') lists them with their addresses. Here, in the offscreen document,
+  // each is downloaded, checked by its own bytes, and handed to Chrome: through the worker's
+  // chrome.downloads when the user let the extension manage downloads, which reports whether each
+  // file saved, or as a link clicked in this document, which reports nothing. A macro's Save images
+  // step runs the same code through ns.pageDownload.run.
+
+  function pageDownloadRulesForToolExec() {
+    return (globalThis.ABChatAgent || {}).pageDownloadRules || null;
+  }
+
+  // The permission check, through the worker: 'allowed', 'declined', 'closed', 'timeout',
+  // 'not-asked' or 'unavailable'. ask opens the consent window when the user has not answered yet.
+  function downloadsPermissionForToolExec(askForPermission) {
+    return runtimeAnswerForToolExec({ action: 'downloadsPermission', ask: askForPermission === true }).then(function (answerForPermission) {
+      return answerForPermission && typeof answerForPermission.state === 'string' ? answerForPermission.state : 'unavailable';
+    });
+  }
+
+  // Hands files to chrome.downloads through the worker. files: [{ url, filename }], where url is a
+  // blob: address of this document, which the worker's download can read. Resolves to Chrome's
+  // answer for each file, [{ state, error }], or null when the worker could not use the API.
+  function saveWithDownloadsForToolExec(filesForSave) {
+    return runtimeAnswerForToolExec({ action: 'downloadsSave', files: filesForSave }).then(function (answerForSave) {
+      return answerForSave && answerForSave.ok === true && Array.isArray(answerForSave.states) ? answerForSave.states : null;
+    });
+  }
+
+  // Frees blob: addresses after keepMs. The timer never holds a Node test process open.
+  function revokeLaterForToolExec(urlsForRevoke, keepMsForRevoke) {
+    var timerForRevoke = setTimeout(function () {
+      urlsForRevoke.forEach(function (urlForRevoke) { try { URL.revokeObjectURL(urlForRevoke); } catch (errForRevoke) { /* gone */ } });
+    }, keepMsForRevoke);
+    if (timerForRevoke && typeof timerForRevoke.unref === 'function') timerForRevoke.unref();
+  }
+
+  // Hands one file to Chrome as a link clicked in this document, the way a page offers a download.
+  // Chrome says nothing back. Started here rather than in the tab, it is not the page's download,
+  // so Chrome's question about a site downloading several files is not asked of the page. The file
+  // stays readable for keepMs, for a "Save as" dialog left open.
+  function saveWithLinkForToolExec(blobForLink, nameForLink, keepMsForLink) {
+    var urlForLink = URL.createObjectURL(blobForLink);
+    var anchorForLink = document.createElement('a');
+    anchorForLink.href = urlForLink;
+    anchorForLink.download = nameForLink;
+    anchorForLink.rel = 'noopener';
+    anchorForLink.style.display = 'none';
+    (document.body || document.documentElement).appendChild(anchorForLink);
+    anchorForLink.click();
+    anchorForLink.remove();
+    revokeLaterForToolExec([urlForLink], keepMsForLink);
+  }
+
+  // One zip of the files, stored without compression: photos are compressed already, and storing
+  // keeps a 300 MB zip quick to make. files: [{ name, blob }].
+  async function makeZipForPageDownloadForToolExec(filesForZip) {
+    var JSZipForZip = globalThis.JSZip;
+    if (typeof JSZipForZip !== 'function') throw new Error('the zip library is not loaded');
+    // JSZip reads a Blob with FileReader, which a page has and Node does not.
+    var blobsReadable = Boolean(JSZipForZip.support && JSZipForZip.support.blob) && typeof FileReader === 'function';
+    var zipForFiles = new JSZipForZip();
+    for (var i = 0; i < filesForZip.length; i++) {
+      var dataForZip = blobsReadable ? filesForZip[i].blob : new Uint8Array(await filesForZip[i].blob.arrayBuffer());
+      zipForFiles.file(filesForZip[i].name, dataForZip, { binary: true });
+    }
+    if (blobsReadable) return zipForFiles.generateAsync({ type: 'blob', compression: 'STORE', mimeType: 'application/zip' });
+    var bytesForZip = await zipForFiles.generateAsync({ type: 'uint8array', compression: 'STORE' });
+    return new Blob([bytesForZip], { type: 'application/zip' });
+  }
+
+  // Downloads one image, trying its sources in order (its link's larger file, then the image), and
+  // checks the bytes. Resolves to { ok, blob, ext, mime, width, height, bytes, from, url },
+  // { reason } or { cancelled }.
+  async function fetchImageForPageDownloadForToolExec(tryForFetch, pageUrlForFetch, minSizeForFetch, signalForFetch, rulesForFetch, viewRulesForFetch) {
+    var lastReason = '';
+    for (var i = 0; i < tryForFetch.sources.length; i++) {
+      var source = tryForFetch.sources[i];
+      var blob = null;
+      var contentType = '';
+      if (source.dataUrl) {
+        try {
+          blob = await (await fetch(source.dataUrl)).blob();
+          contentType = blob.type || '';
+        } catch (errForInline) {
+          lastReason = 'The image the page held could not be read.';
+          continue;
+        }
+      } else {
+        var fetched = await fetchForPageViewForToolExec(source.url, {
+          credentials: viewRulesForFetch.credentialsFor(source.url, pageUrlForFetch),
+          maxBytes: rulesForFetch.LIMITS.maxImageBytes,
+          timeoutMs: rulesForFetch.LIMITS.fetchTimeoutMs,
+          signal: signalForFetch
+        });
+        if (fetched.cancelled) return { cancelled: true };
+        if (fetched.error) { lastReason = fetched.error; continue; }
+        blob = fetched.blob;
+        contentType = fetched.type || '';
+      }
+      var head = new Uint8Array(await blob.slice(0, rulesForFetch.LIMITS.headBytes).arrayBuffer());
+      var type = rulesForFetch.sniffImageType(head);
+      if (!type) {
+        lastReason = rulesForFetch.isSvg(head, contentType)
+          ? 'It is an SVG drawing, which is left out: opened from disk, an SVG can run script.'
+          : 'Its address gave ' + (contentType ? contentType.split(';')[0] : 'a file') + ', not an image.';
+        continue;
+      }
+      var size = rulesForFetch.imageSize(head, type.ext);
+      // The link's file is the larger copy, so when it is too small the image is too.
+      if (minSizeForFetch > 0 && size && Math.min(size.width, size.height) < minSizeForFetch) {
+        return { reason: 'It is ' + size.width + ' x ' + size.height + ', smaller than min_size (' + minSizeForFetch + ').' };
+      }
+      return {
+        ok: true,
+        // Typed by its bytes: a JPEG a site labels image/png is saved as a JPEG.
+        blob: blob.type === type.mime ? blob : new Blob([blob], { type: type.mime }),
+        ext: type.ext,
+        mime: type.mime,
+        width: size ? size.width : 0,
+        height: size ? size.height : 0,
+        bytes: blob.size,
+        from: source.from,
+        url: source.url || ''
+      };
+    }
+    return { reason: lastReason || 'It could not be downloaded.' };
+  }
+
+  // The files to hand to Chrome: one zip, or one file per image. Returns [{ blob, name }].
+  async function packForPageDownloadForToolExec(savedForPack, asForPack, zipNameForPack, makeZipForPack) {
+    if (asForPack !== 'zip') return savedForPack.map(function (item) { return { blob: item.blob, name: item.name }; });
+    var zipBlob = await makeZipForPack(savedForPack.map(function (item) { return { name: item.name, blob: item.blob }; }));
+    return [{ blob: zipBlob, name: zipNameForPack }];
+  }
+
+  // parsed: pageDownloadRules.parseArgs's { items, section, minSize }. deps: { collect(args), the
+  // page side's collector; signal; ask, to open the consent window when the user has not answered;
+  // findMs, how long to wait for the section; and, for tests, permission, saveWithDownloads,
+  // saveWithLink, makeZip, now }. Resolves to the result the model reads, or { ok: false, error }.
+  async function pageDownloadRunForToolExec(parsedForRun, depsForRun) {
+    var rules = pageDownloadRulesForToolExec();
+    var viewRules = (globalThis.ABChatAgent || {}).pageViewRules;
+    if (!rules || !viewRules) return { ok: false, error: 'page_download is not loaded here.' };
+    var deps = depsForRun || {};
+    var parsed = parsedForRun || {};
+    var signal = deps.signal || null;
+    if (typeof deps.collect !== 'function') return { ok: false, error: 'page_download is not available here: it runs in the agent loop, with a page to save from.' };
+    var section = String(parsed.section || '');
+    var collected = await deps.collect({
+      items: parsed.items || null,
+      section: section,
+      timeoutMs: deps.findMs || rules.LIMITS.findMs,
+      max: rules.LIMITS.maxImages
+    });
+    if (isAbortedForToolExec(signal) || (collected && collected.cancelled)) return cancelledResultForToolExec();
+    if (!collected || collected.ok !== true) {
+      if (collected && collected.not_found) {
+        var similar = Array.isArray(collected.similar) ? collected.similar.slice(0, 8) : [];
+        return {
+          ok: false,
+          not_found: true,
+          similar: similar,
+          error: 'No heading named "' + section + '" on the page, so nothing was saved.' +
+            (similar.length ? ' Headings with close names: ' + similar.map(function (name) { return '"' + name + '"'; }).join(', ') + '.' : '') +
+            ' Use page_read with mode "context" to see the headings, or omit section for the whole page.'
+        };
+      }
+      if (collected && collected.ambiguous) {
+        return { ok: false, ambiguous: true, error: 'The page has ' + (collected.count || 2) + ' headings named "' + section + '", so nothing was saved. Name a heading only one section has.' };
+      }
+      return { ok: false, error: (collected && collected.error) || 'The page could not be read.' };
+    }
+    var page = collected.page || {};
+    var counts = collected.counts || {};
+    var plan = rules.planFetches(collected.images);
+    var skipped = (Array.isArray(collected.skipped) ? collected.skipped : []).concat(plan.skipped);
+    if (!plan.tries.length) {
+      if (!skipped.length) {
+        return { ok: false, error: section ? 'The section "' + section + '" has no images large enough to save.' : 'No images large enough to save were found on the page.' };
+      }
+      return { ok: false, error: 'None of the images could be saved.', skipped: skipped.slice(0, rules.LIMITS.listed), page: page };
+    }
+    // The user may take a while to answer the consent window, so the downloads start meanwhile.
+    var permissionFn = typeof deps.permission === 'function' ? deps.permission : downloadsPermissionForToolExec;
+    var permissionPromise = Promise.resolve().then(function () { return permissionFn(deps.ask === true); }).catch(function () { return 'unavailable'; });
+    var minSize = Number(parsed.minSize) || 0;
+    var fetchedList = await mapLimitedForToolExec(plan.tries, rules.LIMITS.fetchConcurrency, function (tryForImage) {
+      if (isAbortedForToolExec(signal)) return Promise.resolve({ cancelled: true });
+      return fetchImageForPageDownloadForToolExec(tryForImage, page.url, minSize, signal, rules, viewRules).catch(function (errForImage) {
+        return { reason: 'It could not be downloaded (' + ((errForImage && errForImage.message) || 'unknown error') + ').' };
+      });
+    });
+    if (isAbortedForToolExec(signal)) return cancelledResultForToolExec();
+    var saved = [];
+    var totalBytes = 0;
+    fetchedList.forEach(function (fetchedImage, index) {
+      var number = plan.tries[index].n;
+      if (!fetchedImage || fetchedImage.cancelled) { skipped.push({ n: number, reason: 'Stopped.' }); return; }
+      if (!fetchedImage.ok) { skipped.push({ n: number, reason: fetchedImage.reason }); return; }
+      if (totalBytes + fetchedImage.bytes > rules.LIMITS.maxTotalBytes) {
+        skipped.push({ n: number, reason: 'Left out: one call saves at most ' + Math.round(rules.LIMITS.maxTotalBytes / 1048576) + ' MB.' });
+        return;
+      }
+      totalBytes += fetchedImage.bytes;
+      var imageForSaved = plan.tries[index].image || {};
+      saved.push(Object.assign({ n: number, title: String(imageForSaved.title || '') }, fetchedImage));
+    });
+    skipped.sort(function (a, b) { return (Number(a.n) || 0) - (Number(b.n) || 0); });
+    if (!saved.length) return { ok: false, error: 'None of the images could be saved.', skipped: skipped.slice(0, rules.LIMITS.listed), page: page };
+    // Named by the title the page gives each image, or by its address (pageDownloadRules.fileNames).
+    var names = rules.fileNames(saved.map(function (item) { return { url: item.url || '', ext: item.ext, n: item.n, title: item.title }; }));
+    saved.forEach(function (item, index) { item.name = names[index]; });
+
+    var permission = await permissionPromise;
+    if (isAbortedForToolExec(signal)) return cancelledResultForToolExec();
+    var allowed = permission === 'allowed';
+    var nowForRun = typeof deps.now === 'function' ? deps.now() : new Date();
+    var makeZip = typeof deps.makeZip === 'function' ? deps.makeZip : makeZipForPageDownloadForToolExec;
+    var folder = rules.folderFor(page.url);
+    var zipName = rules.zipName(page.url, nowForRun);
+    var as = rules.planDelivery(saved.length);
+    var outputs;
+    try {
+      outputs = await packForPageDownloadForToolExec(saved, as, zipName, makeZip);
+    } catch (errForZip) {
+      return { ok: false, error: 'The zip could not be made (' + ((errForZip && errForZip.message) || 'unknown error') + ').', page: page };
+    }
+    // A stop after this point would leave files half handed over, so it is checked once more here.
+    if (isAbortedForToolExec(signal)) return cancelledResultForToolExec();
+    if (allowed) {
+      var saveWithDownloads = typeof deps.saveWithDownloads === 'function' ? deps.saveWithDownloads : saveWithDownloadsForToolExec;
+      var urls = outputs.map(function (output) { return URL.createObjectURL(output.blob); });
+      var states = null;
+      try {
+        states = await saveWithDownloads(outputs.map(function (output, index) { return { url: urls[index], filename: folder + '/' + output.name }; }));
+      } catch (errForDownloads) {
+        states = null;
+      }
+      revokeLaterForToolExec(urls, rules.LIMITS.blobKeepMs);
+      if (states) {
+        return rules.buildResult({ page: page, saved: saved, skipped: skipped, permission: permission, overMax: counts.overMax, delivery: { as: as, allowed: true, folder: folder, zipName: zipName, states: states } });
+      }
+      // The worker could not use chrome.downloads, as when the permission was taken back since the
+      // check, so the same file goes the other way.
+      permission = 'unavailable';
+    }
+    var saveWithLink = typeof deps.saveWithLink === 'function' ? deps.saveWithLink : saveWithLinkForToolExec;
+    try {
+      outputs.forEach(function (output) { saveWithLink(output.blob, output.name, rules.LIMITS.blobKeepMs); });
+    } catch (errForLink) {
+      return { ok: false, error: 'The file could not be handed to Chrome (' + ((errForLink && errForLink.message) || 'unknown error') + ').', page: page };
+    }
+    return rules.buildResult({ page: page, saved: saved, skipped: skipped, permission: permission, overMax: counts.overMax, delivery: { as: as, allowed: false, folder: folder, zipName: zipName } });
+  }
+
+  async function pageDownloadToolForToolExec(argsForTool, contextForTool) {
+    var rules = pageDownloadRulesForToolExec();
+    if (!rules) return { ok: false, error: 'page_download is not loaded here.' };
+    var parsed = rules.parseArgs(argsForTool);
+    if (parsed.error) return { ok: false, error: parsed.error };
+    var ctx = contextForTool || {};
+    if (typeof ctx.collectPageImages !== 'function') return { ok: false, error: 'page_download is not available here: it runs in the agent loop, with a page to save from.' };
+    return pageDownloadRunForToolExec(parsed, { collect: ctx.collectPageImages, signal: getAbortSignalForToolExec(ctx), ask: true });
   }
 
   // ---- Tool: draft_macro ----
@@ -18532,5 +18823,9 @@ self.onmessage = function (e) {
   };
   // A macro run's find, wait and copy steps, run by content/pageToolRunner.js for offscreen/macroRun.js.
   ns.macroOps = { find: macroFindForToolExec, wait: macroWaitForToolExec, copy: macroCopyForToolExec };
+  // In the tab, for page_download's collector (tools/pageView.js), which loads after this file.
+  ns.pageSectionNodes = pageSectionNodesForToolExec;
+  // In the offscreen document, for a macro's Save images step (offscreen/macroRun.js).
+  ns.pageDownload = { run: pageDownloadRunForToolExec };
   globalScopeForToolExec.ABChatAgent = ns;
 })();

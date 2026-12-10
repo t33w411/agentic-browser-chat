@@ -540,10 +540,14 @@
     else if (item.onScreen === false) out.on_screen = false;
     if (item.from === 'poster') out.shows = 'the video\'s poster, not its current frame';
     else if (item.from === 'url') out.shows = 'the image downloaded from its address';
+    // The title of what the item links to, from the text of the page's other link to it (a video's
+    // or product's title). It is text, so it stays in later requests after the picture is gone.
     const alt = trimTextForPageView(meta.alt);
+    const title = trimTextForPageView(meta.title);
+    if (title && title !== alt) out.title = title;
     if (alt) out.alt = alt;
     const caption = trimTextForPageView(meta.caption);
-    if (caption && caption !== alt) out.caption = caption;
+    if (caption && caption !== alt && caption !== title) out.caption = caption;
     const link = shortUrlForPageView(meta.link);
     if (link) out.link = link;
     const src = shortUrlForPageView(meta.src);
@@ -558,7 +562,7 @@
     const item = itemForNotShown || {};
     const summary = itemSummaryForPageView(item);
     const out = { n: summary.n, kind: summary.kind };
-    ['alt', 'caption', 'link', 'src', 'time', 'state'].forEach(function (key) {
+    ['title', 'alt', 'caption', 'link', 'src', 'time', 'state'].forEach(function (key) {
       if (summary[key] != null) out[key] = summary[key];
     });
     out.reason = String(reasonForNotShown || 'It could not be drawn.');

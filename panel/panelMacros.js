@@ -13,7 +13,7 @@
 
   const PAGE_SIZE_FOR_MACROS = 50;
   const ROLE_CHOICES_FOR_MACROS = ['', 'button', 'link', 'textbox', 'select', 'checkbox', 'radio', 'tab', 'menuitem', 'combobox', 'clickable'];
-  const ACTION_LABELS_FOR_MACROS = { click: 'Click', type: 'Type', select: 'Choose', press: 'Press a key', hover: 'Point at', copy: 'Copy text', ai: 'Ask AI', note: 'Save note', clip: 'Save clip' };
+  const ACTION_LABELS_FOR_MACROS = { click: 'Click', type: 'Type', select: 'Choose', press: 'Press a key', hover: 'Point at', copy: 'Copy text', ai: 'Ask AI', note: 'Save note', clip: 'Save clip', images: 'Save images' };
   // The marks Update macro puts on a step it added or changed.
   const CHANGE_LABELS_FOR_MACROS = { new: 'New', changed: 'Changed' };
   const PROOF_LABELS_FOR_MACROS = { '': 'No proof', textAppears: 'Text appears', textGone: 'Text goes away', urlIncludes: 'Address includes', dialogClosed: 'Dialog closes' };
@@ -136,7 +136,7 @@
             '<button class="macro-run-btn" data-action="macro-run" data-macro-id="' + Number(row.id) + '"' + (canOpen ? ' data-open-start="1"' : '') +
               ' title="' + esc(runTitle) + '">' +
               (ic.play11 || '') + '<span>' + (canOpen ? 'Open and run' : 'Run') + '</span></button>' +
-            '<button class="btn-icon macro-del-btn" data-action="macro-delete" data-macro-id="' + Number(row.id) + '" title="Delete macro" aria-label="Delete macro">' + (ic.trash11 || '&times;') + '</button>' +
+            '<button class="btn-icon btn-delete macro-del-btn" data-action="macro-delete" data-macro-id="' + Number(row.id) + '" title="Delete macro" aria-label="Delete macro">' + (ic.trash11 || '&times;') + '</button>' +
           '</div>' +
         '</div>';
     }
@@ -275,6 +275,7 @@
         aiModel: step.model === 'chat' ? 'chat' : '',
         findSeconds: step.findTimeoutMs ? String(Math.round(step.findTimeoutMs / 1000)) : '',
         growSeconds: step.growMs ? String(Math.round(step.growMs / 100) / 10) : '',
+        minSize: step.minSize ? String(step.minSize) : '',
         // Set by Update macro on a step it added or changed; travels with the row when it moves.
         change: CHANGE_LABELS_FOR_MACROS[step.change] ? step.change : ''
       };
@@ -290,6 +291,14 @@
       }
       if (row.action === 'note') return { action: 'note', title: String(row.noteTitle || ''), body: String(row.noteBody || '') };
       if (row.action === 'clip') return { action: 'clip', title: String(row.noteTitle || '') };
+      if (row.action === 'images') {
+        const imagesStep = { action: 'images' };
+        if (String(row.from || '').trim()) imagesStep.from = String(row.from).trim();
+        // Left as typed, so a bad number reaches validateMacro and is named there, not dropped.
+        if (String(row.minSize || '').trim()) imagesStep.minSize = Number(row.minSize);
+        if (row.optional) imagesStep.optional = true;
+        return imagesStep;
+      }
       if (row.action === 'ai') {
         const aiStep = { action: 'ai', prompt: String(row.aiPrompt || '') };
         if (row.aiModel === 'chat') aiStep.model = 'chat';
@@ -432,13 +441,13 @@
         '<span class="macro-step-tools">' +
           '<button class="btn-icon macro-step-edit-tool" data-action="macro-step-up" data-step-index="' + index + '" title="Move up" aria-label="Move step ' + number + ' up"' + (index === 0 ? ' disabled' : '') + '>' + (ic.arrowUp12 || '&uarr;') + '</button>' +
           '<button class="btn-icon macro-step-edit-tool" data-action="macro-step-down" data-step-index="' + index + '" title="Move down" aria-label="Move step ' + number + ' down"' + (index === count - 1 ? ' disabled' : '') + '>' + (ic.arrowDown12 || '&darr;') + '</button>' +
-          '<button class="btn-icon macro-step-edit-tool" data-action="macro-step-remove" data-step-index="' + index + '" title="Remove step" aria-label="Remove step ' + number + '">' + (ic.trash11 || '&times;') + '</button>' +
+          '<button class="btn-icon btn-delete macro-step-edit-tool" data-action="macro-step-remove" data-step-index="' + index + '" title="Remove step" aria-label="Remove step ' + number + '">' + (ic.trash11 || '&times;') + '</button>' +
           '<button class="btn-icon macro-step-toggle" data-action="macro-step-toggle" data-step-index="' + index + '" aria-expanded="' + (open ? 'true' : 'false') + '" title="' + (open ? 'Close step' : 'Edit step') + '" aria-label="' + (open ? 'Close step ' : 'Edit step ') + number + '">' +
             (open ? (ic.chevronUp12 || '&minus;') : (ic.chevronDown12 || '+')) + '</button>' +
         '</span>' +
       '</div>';
       html += '<div class="macro-step-body">';
-      if (row.action === 'copy' || row.action === 'note' || row.action === 'clip' || row.action === 'ai') return html + readStepEditorHtml(row) + '</div></div>';
+      if (row.action === 'copy' || row.action === 'note' || row.action === 'clip' || row.action === 'ai' || row.action === 'images') return html + readStepEditorHtml(row) + '</div></div>';
       html += '<div class="macro-step-grid">';
       html += '<label class="macro-field macro-field-wide"><span>' + (row.targetKind === 'hint' ? 'Icon (no name on the page)' : (row.action === 'press' ? 'Control (empty sends the key to the focused control)' : 'Control name, as on the page')) + '</span>' +
         '<input class="stg-input" data-field="name" value="' + esc(row.name) + '" maxlength="120" autocomplete="off" spellcheck="false"></label>';
@@ -581,6 +590,18 @@
           '</select></label>' +
           '</div>' +
           '<div class="macro-step-hint">Each run sends the text the copy steps before this one took, with this instruction, to the model. Its answer is {ai} in a later note. {page title}, {page url} and {date} can go in the instruction. The helper model is the default; both are the ones picked in Settings.</div>';
+      }
+      if (row.action === 'images') {
+        return '<div class="macro-step-grid">' +
+          '<label class="macro-field macro-field-wide"><span>Section with the images</span>' +
+          '<input class="stg-input" data-field="from" value="' + esc(row.from) + '" maxlength="120" placeholder="Whole page" autocomplete="off" spellcheck="false"></label>' +
+          '<label class="macro-field"><span>Smallest size (px)</span>' +
+          '<input class="stg-input" data-field="minSize" type="number" min="1" max="10000" step="1" value="' + esc(row.minSize) + '" placeholder="Any"></label>' +
+          '</div>' +
+          '<div class="macro-step-hint">Saves up to 100 images from this section, found by its heading as the page shows it, or from the whole page when it is empty. An image that links straight to a larger file is saved from the link. Images whose shorter side is under the smallest size, such as icons, are left out. One image comes as a file and several as one zip, in Downloads/ABChat when "Save images straight to Downloads" is on in Settings.</div>' +
+          '<div class="macro-step-checks">' +
+            '<label class="macro-check"><input type="checkbox" data-field="optional"' + (row.optional ? ' checked' : '') + '> Skip when the section is not on the page</label>' +
+          '</div>';
       }
       if (row.action === 'clip') {
         return '<div class="macro-step-grid">' +
@@ -762,6 +783,11 @@
         return;
       }
       const wasRepair = Boolean(editorState.repair);
+      // A macro that saves images asks for the downloads permission now, while the user is here,
+      // so a run never stops to ask. The worker opens the window only when they have not answered.
+      if (checked.macro.steps.some(function (step) { return step.action === 'images'; })) {
+        sendRuntime({ action: 'downloadsAskForMacro' });
+      }
       closeEditor();
       toast(wasRepair ? 'Macro updated. Run it again to check it.' : 'Macro saved. Run it from this list or with /' + checked.macro.slug + '.');
       loadList();

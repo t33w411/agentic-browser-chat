@@ -275,6 +275,23 @@ function imageResultForTest(callId, pictures) {
 
 test('the panel\'s copy of the "shown" text is the text the agent loop writes', function () {
   assert.strictEqual(generatedFileLinksForTest.SHOWN_PICTURES_TEXT, fileViewRulesForTest.PICTURE_STATES.shown);
+  assert.deepStrictEqual(generatedFileLinksForTest.SHOWN_PICTURES_EARLIER, Array.from(fileViewRulesForTest.PICTURE_SHOWN_EARLIER));
+  assert.ok(fileViewRulesForTest.PICTURE_SHOWN_EARLIER.indexOf(fileViewRulesForTest.PICTURE_STATES.shown) === -1, 'the current wording is not also an earlier one');
+});
+
+// The shown text changed once already. An image a chat was shown under the earlier wording is
+// still not attached again. Checked to fail against the panel matching the current wording only.
+test('an image shown under an earlier wording of the shown text is not attached again', function () {
+  const messagesForTest = [
+    userMessageForTest('draw a lighthouse and a boat'),
+    toolCallMessageForTest('g1', 'generate_image'),
+    imageResultForTest('g1', fileViewRulesForTest.PICTURE_SHOWN_EARLIER[0]),
+    imageResultForTest('g2', fileViewRulesForTest.PICTURE_STATES.shown),
+    pictureMessageForTest('g1', 31),
+    pictureMessageForTest('g2', 32),
+    replyMessageForTest('Here are your two pictures.')
+  ];
+  assert.deepStrictEqual(generatedFileLinksForTest.imagesToStage(messagesForTest), []);
 });
 
 test('an image the model was shown is not attached to the next message; one it was not shown is', function () {

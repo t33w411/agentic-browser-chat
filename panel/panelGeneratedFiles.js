@@ -56,11 +56,19 @@
     /(?<!!)\[[^\]]*\]\(\s*<?#abchat-docblob-(\d+)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g;
 
   // The `pictures` text the agent loop writes into a result once the model has been shown its
-  // pictures: PICTURE_STATES.shown in agent/fileViewRules.js. A copy, because that file is loaded
-  // only in the offscreen document; tests/generatedFileLinks.test.js fails when the two differ. Any
-  // other text, including an older wording of this one, means the image is attached as before.
+  // pictures: PICTURE_STATES.shown in agent/fileViewRules.js, and its earlier wordings
+  // (PICTURE_SHOWN_EARLIER), which results saved before a change still hold. Copies, because that
+  // file is loaded only in the offscreen document; tests/generatedFileLinks.test.js fails when they
+  // differ. Any other text means the image is attached as before. Drop an earlier wording here and
+  // every image a chat was shown under it is attached to the next message again.
   const SHOWN_PICTURES_TEXT_FOR_GENERATED_FILES = 'Shown to you once, in the message after this result. Later requests leave them out, so you will not see them again. '
-    + 'You looked at them then, and the note you wrote right after is your record of what you saw.';
+    + 'You looked at them then, and the note you wrote right after is your record of what you saw. '
+    + 'It was written while you could see them, so rely on it: do not call it unverified or take it back because they are gone. '
+    + 'Correct it only if a later result shows it was wrong.';
+  const SHOWN_PICTURES_EARLIER_FOR_GENERATED_FILES = [
+    'Shown to you once, in the message after this result. Later requests leave them out, so you will not see them again. '
+      + 'You looked at them then, and the note you wrote right after is your record of what you saw.'
+  ];
 
   // The blob marker as the panel has always matched it when attaching images: anywhere in md.
   const STAGED_BLOB_PATTERN_FOR_GENERATED_FILES = /__blob:(\d+)__/;
@@ -161,7 +169,8 @@
     try {
       const parsedForShown = JSON.parse(contentForShown);
       return !!parsedForShown && typeof parsedForShown === 'object'
-        && parsedForShown.pictures === SHOWN_PICTURES_TEXT_FOR_GENERATED_FILES;
+        && (parsedForShown.pictures === SHOWN_PICTURES_TEXT_FOR_GENERATED_FILES
+          || SHOWN_PICTURES_EARLIER_FOR_GENERATED_FILES.indexOf(parsedForShown.pictures) !== -1);
     } catch (errForShown) {
       return false;
     }
@@ -203,7 +212,8 @@
   nsForGeneratedFiles.generatedFileLinks = {
     hiddenDisplayIndexes: hiddenDisplayIndexesForGeneratedFiles,
     imagesToStage: imagesToStageForGeneratedFiles,
-    SHOWN_PICTURES_TEXT: SHOWN_PICTURES_TEXT_FOR_GENERATED_FILES
+    SHOWN_PICTURES_TEXT: SHOWN_PICTURES_TEXT_FOR_GENERATED_FILES,
+    SHOWN_PICTURES_EARLIER: SHOWN_PICTURES_EARLIER_FOR_GENERATED_FILES
   };
   globalScopeForGeneratedFiles.ABChatContent = nsForGeneratedFiles;
 

@@ -4045,8 +4045,8 @@
               else if (classifiedForBadge === 'skill') memoryActionsSinceLastUserMsgForRender.skill = true;
               const fnForMacroBadge = msg.tool_calls[tcIdxForBadge] && msg.tool_calls[tcIdxForBadge].function;
               // page_save copies and saves in one call, which Save as macro turns into a copy step and
-              // a clip or note step.
-              if (fnForMacroBadge && (fnForMacroBadge.name === 'page_act' || fnForMacroBadge.name === 'page_save')) pageActSinceLastUserMsgForRender = true;
+              // a clip or note step, and page_download becomes a Save images step.
+              if (fnForMacroBadge && (fnForMacroBadge.name === 'page_act' || fnForMacroBadge.name === 'page_save' || fnForMacroBadge.name === 'page_download')) pageActSinceLastUserMsgForRender = true;
               if (fnForMacroBadge && fnForMacroBadge.name === 'page_read') pageReadSinceLastUserMsgForRender = true;
               if (fnForMacroBadge && fnForMacroBadge.name === 'draft_macro') {
                 macroDraftCallForRender = { callId: String(msg.tool_calls[tcIdxForBadge].id), messageId: Number(msg.id) || 0 };
@@ -12122,7 +12122,10 @@
     /* ============================================================
       NOTE EDITOR MODE SWITCHING
     ============================================================ */
-    function showConfirmPromptForPanelRuntime(container, message, yesLabel, onConfirm, onCancel) {
+    // The yes button is red, since most prompts guard a delete or a discard. A prompt that destroys
+    // nothing passes { neutral: true } and keeps the blue button.
+    function showConfirmPromptForPanelRuntime(container, message, yesLabel, onConfirm, onCancel, optionsForPrompt) {
+      const yesClassForPrompt = optionsForPrompt && optionsForPrompt.neutral ? 'confirm-prompt-yes' : 'confirm-prompt-yes is-danger';
       const existingForPrompt = container.querySelector('.confirm-prompt');
       if (existingForPrompt) existingForPrompt.remove();
       const promptForPanelRuntime = document.createElement('div');
@@ -12130,7 +12133,7 @@
       promptForPanelRuntime.innerHTML =
         '<p class="confirm-prompt-text">' + message + '</p>' +
         '<div class="confirm-prompt-btns">' +
-          '<button class="confirm-prompt-yes" type="button">' + (yesLabel || 'Yes') + '</button>' +
+          '<button class="' + yesClassForPrompt + '" type="button">' + (yesLabel || 'Yes') + '</button>' +
           '<button class="confirm-prompt-no" type="button">No</button>' +
         '</div>';
       container.appendChild(promptForPanelRuntime);
@@ -12524,7 +12527,9 @@
         modalForHistory,
         'Restore this version? The note’s current title, body and attachments will be replaced. A new version is saved, so you can undo this.',
         'Restore',
-        function () { restoreNoteVersionForPanelRuntime(noteIdForHistory, versionIdForHistory); }
+        function () { restoreNoteVersionForPanelRuntime(noteIdForHistory, versionIdForHistory); },
+        null,
+        { neutral: true }
       );
     }
 
@@ -18078,6 +18083,12 @@
           const sectionForSave = typeof args.section === 'string' ? args.section.trim() : '';
           return (savingAsNote ? 'Saving a note' : 'Saving a clip') + (sectionForSave ? ' of “' + trunc(sectionForSave, 24) + '”' : ' of the page');
         }
+        case 'page_download': {
+          const downloadItemsForLt = Array.isArray(args.items) ? args.items.filter(function (n) { return Number.isInteger(Number(n)) && Number(n) > 0; }) : [];
+          const downloadSectionForLt = typeof args.section === 'string' ? args.section.trim() : '';
+          if (downloadItemsForLt.length) return 'Saving ' + downloadItemsForLt.length + (downloadItemsForLt.length === 1 ? ' image' : ' images');
+          return 'Saving the images' + (downloadSectionForLt ? ' in “' + trunc(downloadSectionForLt, 24) + '”' : ' on the page');
+        }
         case 'draft_macro':
           return 'Drafting a macro';
         case 'page_spreadsheet': {
@@ -19863,7 +19874,7 @@
             (previewForRow ? '<div class="agent-item-preview">' + escapeHtmlForPanelRuntime(previewForRow) + '</div>' : '') +
           '</div>' +
           '<div class="agent-item-actions">' +
-            '<button class="btn-icon agent-item-del" data-action="skill-delete" data-skill-id="' + noteForRow.id + '" title="Delete skill">' + ic.trash11 + '</button>' +
+            '<button class="btn-icon btn-delete agent-item-del" data-action="skill-delete" data-skill-id="' + noteForRow.id + '" title="Delete skill">' + ic.trash11 + '</button>' +
           '</div>' +
         '</div>';
     }
@@ -20015,7 +20026,7 @@
             '<div class="agent-item-text">' + safeForRow + '</div>' +
           '</div>' +
           '<div class="agent-item-actions">' +
-            '<button class="btn-icon agent-item-del" data-action="memory-delete" data-memory-text="' + safeForRow + '" title="Delete entry">' + ic.trash11 + '</button>' +
+            '<button class="btn-icon btn-delete agent-item-del" data-action="memory-delete" data-memory-text="' + safeForRow + '" title="Delete entry">' + ic.trash11 + '</button>' +
           '</div>' +
         '</div>';
     }
@@ -21269,7 +21280,11 @@
       if (ttsEngineSelectForBehaviour) ttsEngineSelectForBehaviour.value = ttsEngineForPanelRuntime;
       updateTtsModelRowVisibilityForPanelRuntime();
       try {
-        chrome.storage.local.get(['abchatAutomationEnabled', 'abchatPdfPrintMode'], function (itemsForAutomationToggle) {
+        chrome.storage.local.get(['abchatAutomationEnabled', 'abchatPdfPrintMode', 'abchatDownloadsAllowed'], function (itemsForAutomationToggle) {
+          const downloadsToggleForBehaviour = root.getElementById('settings-downloads-toggle');
+          if (downloadsToggleForBehaviour) {
+            downloadsToggleForBehaviour.checked = !!(itemsForAutomationToggle && itemsForAutomationToggle.abchatDownloadsAllowed === true);
+          }
           const automationToggleForBehaviour = root.getElementById('settings-automation-toggle');
           if (automationToggleForBehaviour) {
             automationToggleForBehaviour.checked = !!(itemsForAutomationToggle && itemsForAutomationToggle.abchatAutomationEnabled);
@@ -21522,6 +21537,23 @@
       } catch (eAutomationToggleSend) {}
     }
 
+    // Save images straight to Downloads. The permission is Chrome's to give, and only an extension
+    // page can ask for it, so on opens the worker's consent window and the switch goes back to off
+    // until Chrome holds it: abchatDownloadsAllowed then turns it on in every tab. Off gives the
+    // permission back, and images still save through Chrome's usual download.
+    function handleDownloadsToggleForPanelRuntime(wantDownloadsForToggle) {
+      const actionsForDownloadsToggle = ((globalThis.ABChatShared || {}).actions) || {};
+      try {
+        if (wantDownloadsForToggle) {
+          const elForDownloadsRevert = root.getElementById('settings-downloads-toggle');
+          if (elForDownloadsRevert) elForDownloadsRevert.checked = false;
+          chrome.runtime.sendMessage({ action: actionsForDownloadsToggle.downloadsSettingOn || 'downloadsSettingOn' }, function () { void chrome.runtime.lastError; });
+        } else {
+          chrome.runtime.sendMessage({ action: actionsForDownloadsToggle.downloadsSettingOff || 'downloadsSettingOff' }, function () { void chrome.runtime.lastError; });
+        }
+      } catch (eDownloadsToggleSend) {}
+    }
+
     function maybeShowAutomationIntroForPanelRuntime() {
       try {
         chrome.storage.local.get(['abchatAutomationIntroPending', 'abchatAutomationIntroSeen'], function (introItemsForPanelRuntime) {
@@ -21560,6 +21592,10 @@
           if (changes.abchatPdfPrintMode) {
             const elForPdfPrintSync = root.getElementById('settings-pdf-print-toggle');
             if (elForPdfPrintSync) elForPdfPrintSync.checked = changes.abchatPdfPrintMode.newValue === 'chrome';
+          }
+          if (changes.abchatDownloadsAllowed) {
+            const elForDownloadsSync = root.getElementById('settings-downloads-toggle');
+            if (elForDownloadsSync) elForDownloadsSync.checked = changes.abchatDownloadsAllowed.newValue === true;
           }
         };
         chrome.storage.onChanged.addListener(automationStorageSyncListenerForPanelRuntime);
@@ -21619,7 +21655,7 @@
       textForSite.appendChild(originForSite);
       textForSite.appendChild(metaForSite);
       const deleteForSite = document.createElement('button');
-      deleteForSite.className = 'btn-ghost btn-sm';
+      deleteForSite.className = 'btn-ghost btn-sm btn-delete';
       deleteForSite.type = 'button';
       deleteForSite.textContent = 'Delete';
       deleteForSite.dataset.action = 'delete-site-notes';
@@ -21671,11 +21707,18 @@
       if (moreForSites) moreForSites.classList.toggle('hidden', siteNotesShownForPanelRuntime >= totalForSites);
     }
 
-    async function deleteSiteNotesForPanelRuntime(originForDelete) {
-      const storeForDelete = (globalThis.ABChatShared || {}).siteNotes;
-      if (!storeForDelete || !originForDelete) return;
-      try { await storeForDelete.deleteSite(originForDelete); } catch (eDeleteSiteNotes) { /* the reload below shows what is left */ }
-      await loadSiteNotesListForPanelRuntime(true);
+    // The prompt's message is set as HTML, so the site name is escaped before it goes in.
+    function confirmDeleteSiteNotesForPanelRuntime(originForDelete) {
+      const rowForConfirm = root.getElementById('settings-site-notes-row');
+      if (!rowForConfirm || !originForDelete) return;
+      const siteNameForConfirm = escHtml(String(originForDelete).replace(/^https?:\/\//, ''));
+      showConfirmPromptForPanelRuntime(rowForConfirm, 'Delete the notes for ' + siteNameForConfirm + '? This cannot be undone.', 'Delete', async function () {
+        const storeForDelete = (globalThis.ABChatShared || {}).siteNotes;
+        if (storeForDelete) {
+          try { await storeForDelete.deleteSite(originForDelete); } catch (eDeleteSiteNotes) { /* the reload below shows what is left */ }
+        }
+        await loadSiteNotesListForPanelRuntime(true);
+      });
     }
 
     function confirmClearSiteNotesForPanelRuntime() {
@@ -22420,7 +22463,8 @@
           'Does your spreadsheet data have a header row (column names in the first row)?',
           'Yes, use as headers',
           function() { finalizeSpreadsheetAttachmentForPanelRuntime(rows, true); },
-          function() { finalizeSpreadsheetAttachmentForPanelRuntime(rows, false); }
+          function() { finalizeSpreadsheetAttachmentForPanelRuntime(rows, false); },
+          { neutral: true }
         );
         return;
       }
@@ -25137,7 +25181,7 @@
             case 'export-all-pa-logs':   exportAllPageActionLogsForPanelRuntime(); break;
             case 'clear-page-action-logs': confirmClearPageActionLogsForPanelRuntime(); break;
             case 'clear-site-notes':        confirmClearSiteNotesForPanelRuntime(); break;
-            case 'delete-site-notes':       deleteSiteNotesForPanelRuntime(tgtForRuntime.dataset.siteOrigin || ''); break;
+            case 'delete-site-notes':       confirmDeleteSiteNotesForPanelRuntime(tgtForRuntime.dataset.siteOrigin || ''); break;
             case 'more-site-notes':         loadSiteNotesListForPanelRuntime(false); break;
             case 'clear-kept-screenshots':  confirmClearKeptScreenshotsForPanelRuntime(); break;
             case 'log-shot-toggle':         toggleLogShotForPanelRuntime(tgtForRuntime); break;
@@ -25216,6 +25260,7 @@
             case 'toggle-keep-screenshots':        saveKeepScreenshotsSettingForPanelRuntime(tgtForRuntime.checked); break;
             case 'toggle-automation':              handleAutomationToggleForPanelRuntime(tgtForRuntime.checked); break;
             case 'toggle-pdf-print':               savePdfPrintModeForPanelRuntime(tgtForRuntime.checked); break;
+            case 'toggle-downloads':               handleDownloadsToggleForPanelRuntime(tgtForRuntime.checked); break;
             case 'save-reminder-lead-time':        saveReminderLeadTimeForPanelRuntime(tgtForRuntime.value); break;
             case 'tep-due-change': {
               if (!tgtForRuntime.value) break;

@@ -403,13 +403,27 @@
   // decided it had never seen the file, and told the user its true check had not happened. The
   // field is saved as `pending` and changed only once the outcome is known, so a reply that ends
   // any other way leaves a result that does not claim a look.
+  //
+  // `shown` says to rely on that note. Told only that the note was its record, a model read a
+  // video's title off a page's thumbnail, then two replies later told the user it could not verify
+  // what it had described, since the text it still had held only durations and links.
   const PICTURE_STATES_FOR_FILE_VIEW = {
     pending: 'Sent to you in the next message, this once.',
     shown: 'Shown to you once, in the message after this result. Later requests leave them out, so you will not see them again. '
-      + 'You looked at them then, and the note you wrote right after is your record of what you saw.',
+      + 'You looked at them then, and the note you wrote right after is your record of what you saw. '
+      + 'It was written while you could see them, so rely on it: do not call it unverified or take it back because they are gone. '
+      + 'Correct it only if a later result shows it was wrong.',
     refused: 'Not shown. The model\'s provider refused them, so you have not seen this file. Do not say you checked how it looks.',
     unsent: 'Not shown. The reply ended before they were sent, so you have not seen this file. Do not say you checked how it looks.'
   };
+
+  // Earlier wordings of `shown`, which results saved before a change still hold. The panel reads
+  // them as shown too (panel/panelGeneratedFiles.js keeps a copy of this list), or every image a
+  // chat was shown before the change would be attached to the next message again.
+  const SHOWN_EARLIER_FOR_FILE_VIEW = Object.freeze([
+    'Shown to you once, in the message after this result. Later requests leave them out, so you will not see them again. '
+      + 'You looked at them then, and the note you wrote right after is your record of what you saw.'
+  ]);
 
   // The same two failures for page_view's pictures, which are of a page rather than a file. A
   // page_view result is told apart by its `page` field, which no view_file result has. pending and
@@ -663,6 +677,7 @@
     imagesMessage: imagesMessageForFileView,
     imagesMessageOrigins: imagesMessageOriginsForFileView,
     PICTURE_STATES: PICTURE_STATES_FOR_FILE_VIEW,
+    PICTURE_SHOWN_EARLIER: SHOWN_EARLIER_FOR_FILE_VIEW,
     markPictures: markPicturesForFileView,
     addFileLook: addFileLookForFileView,
     refusedNote: refusedNoteForFileView,
