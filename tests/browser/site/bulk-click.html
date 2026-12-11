@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bulk clicks</title>
+<!-- The bulkClick suite's page. An inbox table whose rows each have a checkbox and a star button
+     that the page draws again on every click, as Gmail does; the star in row 7 opens a dialog
+     instead. A product list whose Add to cart buttons count into window.__cart, except product 4's,
+     which does nothing. A search box, to end a proof with another kind of action. A status line
+     says how many emails are ticked, 1.5 seconds after each tick, as Gmail's ran behind. Each row
+     holds a hidden copy of its name, as Gmail's rows hold one of the sender, and a hidden note
+     below the table holds other text with Kite's name in it. Two digest rows name their checkbox
+     from hidden text, as Gmail's do: Kite's from one text past 120 characters, Owl's from three
+     pieces. -->
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 0; color: #111827; background: #f8fafc; }
+  main { max-width: 720px; padding: 16px 24px; }
+  table { border-collapse: collapse; width: 100%; background: #fff; }
+  td { border-bottom: 1px solid #e5e7eb; padding: 4px 8px; }
+  button { font: inherit; padding: 2px 8px; border: 1px solid #9ca3af; border-radius: 6px; background: #fff; cursor: pointer; }
+  button[aria-pressed="true"] { background: #fde68a; }
+  ul { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  li { background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 6px; display: flex; justify-content: space-between; }
+  [role="dialog"] { position: fixed; top: 30%; left: 30%; background: #fff; border: 2px solid #111827; padding: 16px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Inbox</h1>
+  <label>Search mail <input id="search" type="search"></label>
+  <p id="selected-status" role="status"></p>
+  <table><tbody id="inbox"></tbody></table>
+  <div style="display: none">Kite newsletter archive from 2019</div>
+  <h2>Products</h2>
+  <ul id="products"></ul>
+  <p id="cart-status" role="status"></p>
+  <h2>Digests</h2>
+  <div role="grid">
+    <div role="row" tabindex="0"><span>Kite digest</span>
+      <div role="checkbox" tabindex="0" aria-checked="false" aria-labelledby="digest-kite-label"></div>
+      <span id="digest-kite-label" style="display: none">unread, Kite digest, "Twelve birds to watch for this winter, with photos and notes from readers across the country", Dec 9, a preview</span>
+    </div>
+    <div role="row" tabindex="0"><span>Owl digest</span>
+      <div role="checkbox" tabindex="0" aria-checked="false" aria-labelledby="digest-owl-a digest-owl-b digest-owl-c"></div>
+      <span id="digest-owl-a" style="display: none">unread,</span><span id="digest-owl-b" style="display: none">Owl digest weekly,</span><span id="digest-owl-c" style="display: none">Dec 8</span>
+    </div>
+  </div>
+</main>
+<script>
+  var NAMES_FOR_BULK = ['Kite', 'Hawk', 'Owl', 'Wren', 'Crow', 'Lark', 'Swan', 'Dove', 'Rook', 'Teal', 'Kiwi', 'Ibis'];
+  window.__starClicks = [];
+  window.__cart = 0;
+  function starButtonForBulk(name, pressed) {
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'star';
+    button.setAttribute('aria-label', 'Star');
+    button.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+    button.textContent = pressed ? '★' : '☆';
+    button.addEventListener('click', function () {
+      window.__starClicks.push(name);
+      if (name === 'Swan') {
+        var dialog = document.createElement('div');
+        dialog.setAttribute('role', 'dialog');
+        dialog.setAttribute('aria-label', 'Star rules');
+        dialog.innerHTML = '<p>Swan is a protected bird.</p><button type="button" id="close-dialog">Close</button>';
+        document.body.appendChild(dialog);
+        return;
+      }
+      // Drawn again, as Gmail does: the clicked button leaves the page and a new one takes its place.
+      button.replaceWith(starButtonForBulk(name, button.getAttribute('aria-pressed') !== 'true'));
+    });
+    return button;
+  }
+  var inbox = document.getElementById('inbox');
+  NAMES_FOR_BULK.forEach(function (name) {
+    var row = document.createElement('tr');
+    var boxCell = document.createElement('td');
+    var box = document.createElement('input');
+    box.type = 'checkbox';
+    box.setAttribute('aria-label', 'Select ' + name);
+    box.addEventListener('change', function () {
+      var countForStatus = document.querySelectorAll('#inbox input:checked').length;
+      setTimeout(function () {
+        document.getElementById('selected-status').textContent = countForStatus + ' selected';
+      }, 1500);
+    });
+    boxCell.appendChild(box);
+    var starCell = document.createElement('td');
+    starCell.appendChild(starButtonForBulk(name, false));
+    var nameCell = document.createElement('td');
+    var nameShownForBulk = document.createElement('span');
+    nameShownForBulk.textContent = name + ' newsletter';
+    var nameCopyForBulk = document.createElement('span');
+    nameCopyForBulk.style.display = 'none';
+    nameCopyForBulk.textContent = name + ' newsletter';
+    nameCell.appendChild(nameShownForBulk);
+    nameCell.appendChild(nameCopyForBulk);
+    row.appendChild(boxCell);
+    row.appendChild(starCell);
+    row.appendChild(nameCell);
+    inbox.appendChild(row);
+  });
+  var products = document.getElementById('products');
+  for (var i = 1; i <= 6; i++) {
+    var item = document.createElement('li');
+    var label = document.createElement('span');
+    label.textContent = 'Product ' + i;
+    var add = document.createElement('button');
+    add.type = 'button';
+    add.textContent = 'Add to cart';
+    if (i !== 4) {
+      add.addEventListener('click', function () {
+        window.__cart += 1;
+        document.getElementById('cart-status').textContent = 'In cart: ' + window.__cart;
+      });
+    }
+    item.appendChild(label);
+    item.appendChild(add);
+    products.appendChild(item);
+  }
+</script>
+</body>
+</html>

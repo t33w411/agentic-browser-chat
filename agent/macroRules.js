@@ -29,6 +29,11 @@
 //   heading as a copy finds it, to the user's Downloads folder, through the same code as the
 //   agent's page_download. It fails when it saves none, so a page that stopped showing them is a
 //   failed run, not a quiet one.
+// - One step clicks many controls. "click_each" clicks every control of one kind whose row holds
+//   some words ("every checkbox whose row has reddit"), the rule the agent's search picked them by,
+//   so it picks the same kind of rows on a later run, never the same names. It never sends, saves,
+//   pays or deletes, clicks at most 50, and stops before clicking anything when a row holds two
+//   such controls or more than 50 rows match: never the first of several, as a find never is.
 // - One step calls a model. "ai" sends what the copy steps took to the helper model with an
 //   instruction, with no tools, and a later note holds the answer as {ai}. It is how a run that
 //   summarized a page is repeated; nothing it returns acts on the page.
@@ -53,8 +58,9 @@
 
   // 2 added the copy and note steps; 3 the ai step and a step's findTimeoutMs; 4 a copy step's
   // growMs; 5 the clip step; 6 a value asked each run, as {key}, in a step's proof; 7 the images
-  // step. Older records are still read as they are, braces in their proofs as text.
-  const FORMAT_FOR_MACRO_RULES = 7;
+  // step; 8 a click step's state, on or off, for a checkbox or toggle; 9 the click_each step. Older
+  // records are still read as they are, braces in their proofs as text.
+  const FORMAT_FOR_MACRO_RULES = 9;
 
   const LIMITS_FOR_MACRO_RULES = Object.freeze({
     steps: 100,
@@ -107,11 +113,20 @@
     // leave out a mistake, with one more to redo a missing step.
     draftCallsPerRun: 4,
     // An images step's smallest shorter side, in pixels, as page_download's min_size allows.
-    imageMinSizeMax: 10000
+    imageMinSizeMax: 10000,
+    // A click_each step clicks at most this many, as page_act's click_each does, and refuses more
+    // rather than clicking the first 50.
+    eachMax: 50,
+    rowHasChars: 120,
+    // With nothing matching, a click_each step looks again while the page changes, and finds none
+    // once it has not changed for this long. With matches, it counts them once the page has held
+    // still this long, so rows still loading are in the count.
+    eachNoneQuietMs: 2000,
+    eachSettleMs: 600
   });
 
   const PAGE_ACTIONS_FOR_MACRO_RULES = Object.freeze(['click', 'type', 'select', 'press', 'hover']);
-  const ACTIONS_FOR_MACRO_RULES = Object.freeze(PAGE_ACTIONS_FOR_MACRO_RULES.concat(['copy', 'note', 'clip', 'ai', 'images']));
+  const ACTIONS_FOR_MACRO_RULES = Object.freeze(PAGE_ACTIONS_FOR_MACRO_RULES.concat(['click_each', 'copy', 'note', 'clip', 'ai', 'images']));
   // What a note step's title and text can hold. Anything else in braces is refused when the macro is
   // saved, so a typo never lands in a note as written.
   const NOTE_VALUES_FOR_MACRO_RULES = Object.freeze(['page title', 'page url', 'date', 'copied', 'ai']);
@@ -135,6 +150,10 @@
   // An unnamed icon button is known by its hint, and a trash or bin icon is how a delete is drawn.
   const COMMIT_HINT_RE_FOR_MACRO_RULES = /\b(trash|bin)\b/i;
   const NO_CHANGE_RE_FOR_MACRO_RULES = /no observable change|no change yet/i;
+  // What a click step leaves a checkbox, radio or toggle button as, and the sentence page_act adds
+  // to a click's effect when it changed one (describeToggleChangeForToolExec in agent/toolExec.js).
+  const TOGGLE_STATES_FOR_MACRO_RULES = Object.freeze(['on', 'off']);
+  const TOGGLE_EFFECT_RE_FOR_MACRO_RULES = /\b(?:checked|pressed) state went from [a-z]+ to (true|false), so it is now (?:on|off)\b/i;
   const COUNT_SUFFIX_RE_FOR_MACRO_RULES = /^\(?\d[\d,.]*[k+]?\)?(\s+(new|unread))?$/i;
   const TAB_TOOLS_FOR_MACRO_RULES = { switch_tab: 1, create_tab: 1, close_tab: 1 };
   // Tools that change something outside the page, which a macro cannot repeat. The converter names
@@ -160,6 +179,9 @@
   const EXPANDER_NAME_RE_FOR_MACRO_RULES = /^(?:\.{3}|\u2026)?\s*(?:(?:show|read|see|view)\s+)?more\s*(?:\.{3}|\u2026)?$|^expand$/i;
   // Refs at or above this come from a CDP fallback or an iframe copy, which the find step cannot reach.
   const FRAME_REF_FLOOR_FOR_MACRO_RULES = 100000;
+  // The kinds a click turns on or off. A click_each step of another kind with no shared name picks
+  // by kind alone, which the review screen warns about.
+  const EACH_TOGGLE_ROLES_FOR_MACRO_RULES = Object.freeze(['checkbox', 'switch', 'radio']);
 
   function clipForMacroRules(textForClip, capForClip) {
     const text = String(textForClip == null ? '' : textForClip).replace(/\s+/g, ' ').trim();
@@ -372,6 +394,38 @@
       const nth = Number(rawTarget.nth);
       if (!Number.isInteger(nth) || nth < 1 || nth > LIMITS_FOR_MACRO_RULES.nth) errors.push(where + ': "which one" must be a whole number from 1 to ' + LIMITS_FOR_MACRO_RULES.nth + '.');
       else target.nth = nth;
+    }
+    return target;
+  }
+
+  // A click_each step's target: the kind of control is required, since it is what the step picks
+  // by besides the row's words; a name or icon hint narrows it to one control of a row; "which
+  // match" has no meaning when every match is clicked.
+  function validateEachTargetForMacroRules(rawTarget, errors, where) {
+    const raw = rawTarget && typeof rawTarget === 'object' ? rawTarget : {};
+    const role = cleanStringForMacroRules(raw.role).toLowerCase();
+    if (!role) {
+      errors.push(where + ' needs the kind of control to click, such as checkbox.');
+      return null;
+    }
+    if (role.length > LIMITS_FOR_MACRO_RULES.roleChars || !/^[a-z][a-z-]*$/.test(role)) {
+      errors.push(where + ': "' + clipForMacroRules(role, 30) + '" is not a control role.');
+      return null;
+    }
+    const target = { role: role };
+    const name = cleanStringForMacroRules(raw.name);
+    const hint = cleanStringForMacroRules(raw.hint);
+    if (name) {
+      if (name.length > LIMITS_FOR_MACRO_RULES.nameChars) errors.push(where + ': the control name is longer than ' + LIMITS_FOR_MACRO_RULES.nameChars + ' characters.');
+      else target.name = name;
+    } else if (hint) {
+      if (hint.length > LIMITS_FOR_MACRO_RULES.hintChars) errors.push(where + ': the icon hint is longer than ' + LIMITS_FOR_MACRO_RULES.hintChars + ' characters.');
+      else target.hint = hint;
+    }
+    const within = cleanStringForMacroRules(raw.within);
+    if (within) {
+      if (within.length > LIMITS_FOR_MACRO_RULES.withinChars) errors.push(where + ': the "in" name is longer than ' + LIMITS_FOR_MACRO_RULES.withinChars + ' characters.');
+      else target.within = within;
     }
     return target;
   }
@@ -633,6 +687,37 @@
         steps.push(step);
         return;
       }
+      if (action === 'click_each') {
+        const eachTarget = validateEachTargetForMacroRules(stepIn.target, errors, where);
+        if (eachTarget) step.target = eachTarget;
+        // Empty words would pick every row of that kind, more than the run that made the step chose.
+        const rowHas = cleanStringForMacroRules(stepIn.rowHas);
+        if (!rowHas) errors.push(where + ' needs the words every row it clicks holds.');
+        else if (rowHas.length > LIMITS_FOR_MACRO_RULES.rowHasChars) errors.push(where + ': the row words are longer than ' + LIMITS_FOR_MACRO_RULES.rowHasChars + ' characters.');
+        else step.rowHas = rowHas;
+        if (stepIn.state != null && stepIn.state !== '') {
+          if (TOGGLE_STATES_FOR_MACRO_RULES.indexOf(stepIn.state) === -1) errors.push(where + ': "' + clipForMacroRules(String(stepIn.state), 20) + '" is not a state. Use on or off.');
+          else step.state = stepIn.state;
+        }
+        // The step asks nothing before it runs, so it may not hold a click that sends, saves, pays
+        // or deletes. Ticking a box named "Delete after reading" sends nothing, so a step that says
+        // which way its boxes go is not held to the name.
+        if (stepIn.commit === true) errors.push(where + ' clicks many controls, and a step that sends, saves, pays or deletes clicks one. Put that click in a step of its own.');
+        if (eachTarget && !step.state && isCommitNameForMacroRules(eachTarget.name, eachTarget.hint)) {
+          errors.push(where + ': ' + quoteForMacroRules(eachTarget.name || eachTarget.hint, 40) + ' reads as a button that sends, saves, pays or deletes, which a step that clicks many never clicks.');
+        }
+        if (stepIn.whenNone === 'continue') step.whenNone = 'continue';
+        if (stepIn.findTimeoutMs != null) {
+          const eachTimeout = Number(stepIn.findTimeoutMs);
+          if (!Number.isInteger(eachTimeout) || eachTimeout < LIMITS_FOR_MACRO_RULES.minTimeoutMs || eachTimeout > LIMITS_FOR_MACRO_RULES.maxTimeoutMs) {
+            errors.push(where + ': the wait for the controls must be from ' + (LIMITS_FOR_MACRO_RULES.minTimeoutMs / 1000) + ' to ' + (LIMITS_FOR_MACRO_RULES.maxTimeoutMs / 1000) + ' seconds.');
+          } else {
+            step.findTimeoutMs = eachTimeout;
+          }
+        }
+        steps.push(step);
+        return;
+      }
       if (action === 'press') {
         const keys = cleanStringForMacroRules(stepIn.keys);
         if (!keys) errors.push(where + ' needs the key to press.');
@@ -645,6 +730,12 @@
       } else {
         const target = validateTargetForMacroRules(stepIn.target, errors, where);
         if (target) step.target = target;
+      }
+      // A click that ticks a box or turns a toggle on says so, and a run finds it already that way
+      // on a page an earlier run left it on (toggleAlreadySet). Without it, the click turned it off.
+      if (action === 'click' && stepIn.state != null && stepIn.state !== '') {
+        if (TOGGLE_STATES_FOR_MACRO_RULES.indexOf(stepIn.state) === -1) errors.push(where + ': "' + clipForMacroRules(String(stepIn.state), 20) + '" is not a state. Use on or off.');
+        else step.state = stepIn.state;
       }
       if (action === 'type' || action === 'select') {
         const value = stepIn.value;
@@ -808,8 +899,12 @@
         (step.minSize ? ', skipping any under ' + step.minSize + ' px' : '') + (step.optional ? ' (skipped when not there)' : '');
     }
     if (step.action === 'ai') return 'Ask AI: ' + quoteForMacroRules(step.prompt || '', 70) + (step.model === 'chat' ? ' (chat model)' : '');
+    if (step.action === 'click_each') return describeEachStepForMacroRules(step);
     let text = '';
-    if (step.action === 'click') text = 'Click ' + describeTargetForMacroRules(step.target);
+    if (step.action === 'click' && step.state) {
+      text = (step.target && step.target.role === 'radio' && step.state === 'on' ? 'Pick ' : (step.state === 'on' ? 'Turn on ' : 'Turn off ')) +
+        describeTargetForMacroRules(step.target);
+    } else if (step.action === 'click') text = 'Click ' + describeTargetForMacroRules(step.target);
     else if (step.action === 'type') text = 'Type ' + valueText() + ' into ' + describeTargetForMacroRules(step.target);
     else if (step.action === 'select') text = 'Choose ' + valueText() + ' in ' + describeTargetForMacroRules(step.target);
     else if (step.action === 'hover') text = 'Point at ' + describeTargetForMacroRules(step.target);
@@ -842,6 +937,113 @@
     if (expect.urlIncludes) return 'the address to include ' + quoteForMacroRules(expect.urlIncludes);
     if (expect.dialogClosed) return 'the dialog to close';
     return '';
+  }
+
+  // The state a click left a checkbox, radio or toggle button in, from page_act's effect, or ''.
+  function toggleStateFromEffectForMacroRules(effectForToggle) {
+    const match = TOGGLE_EFFECT_RE_FOR_MACRO_RULES.exec(String(effectForToggle || ''));
+    if (!match) return '';
+    return match[1].toLowerCase() === 'true' ? 'on' : 'off';
+  }
+
+  // Whether a click step is done before it is clicked, because its control is already as the step
+  // leaves it. A click turns a checkbox or toggle button over, so a second run on a page the first
+  // one left ticked unticked the box; and a radio already picked shows no change, which failed the
+  // step. found is what __macro_find__ gave, with toggle ({ checked, pressed }) read from the
+  // control. A radio with no state is read as on, since a click only ever picks one; a checkbox
+  // with no state (a record from before format 8) is clicked, since nothing says which way it went.
+  // Returns the run card's line for the step, or '' to click it.
+  function toggleAlreadySetForMacroRules(stepForToggle, foundForToggle) {
+    const step = stepForToggle || {};
+    const found = foundForToggle || {};
+    const toggle = found.toggle && typeof found.toggle === 'object' ? found.toggle : null;
+    if (step.action !== 'click' || !toggle) return '';
+    const now = typeof toggle.checked === 'boolean' ? toggle.checked : (typeof toggle.pressed === 'boolean' ? toggle.pressed : null);
+    if (now === null) return '';
+    const radio = String(found.role || '').toLowerCase() === 'radio';
+    const wanted = step.state === 'on' ? true : (step.state === 'off' ? false : (radio ? true : null));
+    if (wanted === null || now !== wanted) return '';
+    if (radio && wanted) return 'Already picked, so it was not clicked.';
+    return 'Already ' + (wanted ? 'on' : 'off') + ', so it was not clicked.';
+  }
+
+  // "Turn on every checkbox whose row has "reddit"", in the words the run card and the editor use.
+  function describeEachStepForMacroRules(stepForEach) {
+    const step = stepForEach || {};
+    const target = step.target || {};
+    const verb = step.state === 'on' ? 'Turn on every ' : (step.state === 'off' ? 'Turn off every ' : 'Click every ');
+    const kind = target.role && target.role !== 'clickable' ? target.role : 'control';
+    const noun = target.name ? quoteForMacroRules(target.name) + ' ' + kind
+      : (target.hint ? kind + ' with the ' + clipForMacroRules(target.hint, 30) + ' icon' : kind);
+    return verb + noun + (target.within ? ' in ' + quoteForMacroRules(target.within, 40) : '') +
+      ' whose row has ' + quoteForMacroRules(step.rowHas || '', 60) +
+      (step.whenNone === 'continue' ? ' (carries on when none is there)' : '');
+  }
+
+  // Which candidates a click_each step clicks. candidates: [{ name, role, hint, regions, row,
+  // rowText }], where row is a number the tab gives each row, the same for every control in one row
+  // and -1 for a control in none, and rowText is that row's text. A control matches when its kind,
+  // name or icon and section match the target as a find's would, and its row's text or its own name
+  // holds the step's words. Returns { picked: [indexes] }, or { picked: [], error } when the step
+  // must click nothing: 'two_in_row' with that row's text, since clicking either control of the row
+  // is a guess, or 'too_many' with the count, since clicking the first 50 is one too.
+  function eachMatchesForMacroRules(candidatesForEach, stepForEach) {
+    const step = stepForEach || {};
+    const target = step.target || {};
+    const words = normalizeForMacroRules(step.rowHas);
+    if (!words) return { picked: [], error: 'no_words' };
+    const wantedRole = normalizeForMacroRules(target.role);
+    const wantedName = normalizeForMacroRules(target.name);
+    const wantedHint = normalizeForMacroRules(target.hint);
+    const wantedWithin = normalizeForMacroRules(target.within);
+    const picked = [];
+    const rowsTaken = {};
+    const candidates = Array.isArray(candidatesForEach) ? candidatesForEach : [];
+    for (let index = 0; index < candidates.length; index++) {
+      const candidate = candidates[index];
+      if (!candidate) continue;
+      if (wantedRole && normalizeForMacroRules(candidate.role) !== wantedRole) continue;
+      if (wantedName && !nameMatchesForMacroRules(candidate.name, wantedName)) continue;
+      if (!wantedName && wantedHint && (normalizeForMacroRules(candidate.name) || normalizeForMacroRules(candidate.hint) !== wantedHint)) continue;
+      if (wantedWithin && !inRegionForMacroRules(candidate, wantedWithin)) continue;
+      if (normalizeForMacroRules((candidate.rowText || '') + ' ' + (candidate.name || '')).indexOf(words) === -1) continue;
+      const row = Number(candidate.row);
+      if (Number.isInteger(row) && row >= 0) {
+        if (rowsTaken[row]) return { picked: [], error: 'two_in_row', rowText: clipForMacroRules(candidate.rowText || candidate.name || '', 80) };
+        rowsTaken[row] = true;
+      }
+      picked.push(index);
+    }
+    if (picked.length > LIMITS_FOR_MACRO_RULES.eachMax) return { picked: [], error: 'too_many', count: picked.length };
+    return { picked: picked };
+  }
+
+  // Which of a click_each step's matches it clicks: those not already as the step leaves them, as a
+  // click step's toggleAlreadySet decides for one. matches: [{ ref, role, toggle }].
+  function eachPlanForMacroRules(stepForPlan, matchesForPlan) {
+    const asClick = { action: 'click', state: stepForPlan && stepForPlan.state };
+    const todo = [];
+    let already = 0;
+    (Array.isArray(matchesForPlan) ? matchesForPlan : []).forEach(function (match) {
+      if (toggleAlreadySetForMacroRules(asClick, match)) already++;
+      else todo.push(match);
+    });
+    return { todo: todo, already: already };
+  }
+
+  // The run card's line for a click_each step that went through. rows: the row text of each control
+  // it clicked, in order.
+  function eachDetailForMacroRules(stepForDetail, rowsForDetail, alreadyForDetail) {
+    const step = stepForDetail || {};
+    const rows = Array.isArray(rowsForDetail) ? rowsForDetail : [];
+    const already = Number(alreadyForDetail) || 0;
+    const shown = rows.slice(0, 3).map(function (row) { return quoteForMacroRules(row, 50); });
+    const verb = step.state === 'on' ? 'Turned on ' : (step.state === 'off' ? 'Turned off ' : 'Clicked ');
+    let text = rows.length
+      ? verb + rows.length + ': ' + shown.join(', ') + (rows.length > shown.length ? ' and ' + (rows.length - shown.length) + ' more' : '') + '.'
+      : 'Nothing to click.';
+    if (already) text += ' ' + already + (already === 1 ? ' was' : ' were') + ' already ' + (step.state === 'off' ? 'off' : 'on') + ', so ' + (already === 1 ? 'it was' : 'they were') + ' not clicked.';
+    return text;
   }
 
   // The failure line when a proof did not come in time.
@@ -1188,8 +1390,19 @@
   // The proof a finished page_act shows, as an expect, or null when it shows nothing specific.
   // inputs: the values typed so far, [{ key, default }], taken out of the proof
   // (proofFromText), so it holds on a run given other values.
-  function expectFromActForMacroRules(actForExpect, beforeUrlForExpect, inputsForExpect) {
+  // The first message of a page_act result that holds a number, or ''.
+  function countedMessageForMacroRules(actForCount) {
+    const said = (actForCount && Array.isArray(actForCount.messages) ? actForCount.messages : []).find(function (message) {
+      return message && !message.field && message.text && /\d/.test(String(message.text));
+    });
+    return said ? cleanStringForMacroRules(said.text) : '';
+  }
+
+  // optionsForExpect.noCounts: leave out a message holding a number, which after a step that clicks
+  // many counts what it clicked ("3 conversations archived.") and differs on the next run.
+  function expectFromActForMacroRules(actForExpect, beforeUrlForExpect, inputsForExpect, optionsForExpect) {
     const act = actForExpect || {};
+    const noCounts = Boolean(optionsForExpect && optionsForExpect.noCounts);
     const inputs = Array.isArray(inputsForExpect) ? inputsForExpect : [];
     if (act.navigated === true) {
       const landedUrl = urlOfActForMacroRules(act);
@@ -1202,7 +1415,7 @@
       return null;
     }
     const said = (Array.isArray(act.messages) ? act.messages : []).filter(function (message) {
-      return message && !message.field && message.text;
+      return message && !message.field && message.text && !(noCounts && /\d/.test(String(message.text)));
     });
     for (let s = 0; s < said.length; s++) {
       const kept = proofFromTextForMacroRules(said[s].text, inputs);
@@ -1532,11 +1745,115 @@
     // The latest page_read: its text, its page, and where its copy step goes if a note follows.
     let lastRead = null;
     let copied = false;
-    const addProblem = function (text, own) {
+    // stepNumber: the step a problem is about, when it is not the next one to be added.
+    const addProblem = function (text, own, stepNumber) {
       if (out.problems.some(function (problem) { return problem.text === text; })) return;
-      const problem = { step: out.steps.length + 1, text: text };
+      const problem = { step: Number.isInteger(stepNumber) ? stepNumber : out.steps.length + 1, text: text };
       if (own === true) problem.own = true;
       out.problems.push(problem);
+    };
+    // Takes a step out, with its own problem, and moves later problems up one, as leave_out does.
+    const removeStep = function (stepForRemove) {
+      const index = out.steps.indexOf(stepForRemove);
+      if (index === -1) return;
+      const number = index + 1;
+      out.steps.splice(index, 1);
+      out.problems = out.problems.filter(function (problem) { return !(problem.own && problem.step === number); }).map(function (problem) {
+        return problem.step > number ? Object.assign({}, problem, { step: problem.step - 1 }) : problem;
+      });
+      if (lastRead && lastRead.at > index) lastRead.at--;
+    };
+    // The search that listed each control last: the find_text query or the page_observe name_filter,
+    // with that result's rows, so a bulk click becomes "every row with these words" and the review
+    // screen can say when the run clicked fewer rows than the words pick. Forgotten after a
+    // navigation, like the controls.
+    let listedBy = {};
+    const noteListing = function (wordsForListing, rowsForListing) {
+      const words = cleanStringForMacroRules(wordsForListing);
+      if (!words) return;
+      const listing = { words: words, rows: rowsForListing };
+      rowsForListing.forEach(function (row) { row.forEach(function (entry) { listedBy[entry.ref] = listing; }); });
+    };
+    const validEntry = function (entry) { return entry && Number.isInteger(entry.ref) && entry.ref > 0; };
+    // The last two single clicks with no other action on the page since, which a bulk click after
+    // them copies, as page_act's own proof does. bulkOfProofs: the step a bulk click made of them,
+    // which a later bulk click on the same proofs (the rest of a batch whose time ran out) joins.
+    let proofClicks = [];
+    let bulkOfProofs = null;
+    const isAlreadyEntry = function (entryForState, stateForEntry) {
+      const toggle = entryForState && entryForState.state;
+      if (!toggle || typeof toggle !== 'object') return false;
+      const now = typeof toggle.checked === 'boolean' ? toggle.checked : (typeof toggle.pressed === 'boolean' ? toggle.pressed : null);
+      return now !== null && now === (stateForEntry === 'on');
+    };
+    // A click_each step from the two single clicks before a bulk click and the refs it clicked or
+    // skipped. Returns { step, problems, proofSteps }, or { problem } when no one rule picks them.
+    const bulkStepFromRun = function (proofsForBulk, bulkRefsForBulk) {
+      const after = ' It and the steps after it were left out, since they may act on what it clicked.';
+      if (proofsForBulk.length < 2) return { problem: 'A step clicked many controls at once without the two single clicks a bulk click copies, so a macro has no rule for it.' + after };
+      const refs = proofsForBulk.map(function (proof) { return proof.ref; }).concat(bulkRefsForBulk);
+      const infos = refs.map(function (ref) { return controls[ref] || null; });
+      if (infos.some(function (info) { return !info; })) return { problem: 'A step clicked many controls at once, some of them ones the run never named.' + after };
+      const role = normalizeForMacroRules(infos[0].role);
+      if (!role || infos.some(function (info) { return normalizeForMacroRules(info.role) !== role; })) {
+        return { problem: 'A step clicked controls of different kinds at once, which one macro step cannot pick by one rule.' + after };
+      }
+      const target = { role: role };
+      const names = infos.map(function (info) { return cleanStringForMacroRules(info.name); });
+      const hints = infos.map(function (info) { return cleanStringForMacroRules(info.hint); });
+      if (names[0] && names.every(function (name) { return normalizeForMacroRules(name) === normalizeForMacroRules(names[0]); })) {
+        target.name = clipForMacroRules(names[0], LIMITS_FOR_MACRO_RULES.nameChars);
+      } else if (!names.some(Boolean) && hints[0] && hints.every(function (hint) { return normalizeForMacroRules(hint) === normalizeForMacroRules(hints[0]); })) {
+        target.hint = clipForMacroRules(hints[0], LIMITS_FOR_MACRO_RULES.hintChars);
+      }
+      const step = { action: 'click_each', target: target };
+      const state = proofsForBulk[0].step.state && proofsForBulk[0].step.state === proofsForBulk[1].step.state ? proofsForBulk[0].step.state : '';
+      const problems = [];
+      const listings = refs.map(function (ref) { return listedBy[ref] || null; });
+      const first = listings[0];
+      let listing = null;
+      if (first && listings.every(function (entry) { return entry && normalizeForMacroRules(entry.words) === normalizeForMacroRules(first.words); })) {
+        step.rowHas = clipForMacroRules(first.words, LIMITS_FOR_MACRO_RULES.rowHasChars);
+        listing = first;
+      } else {
+        problems.push('The run picked these controls by reading the page, not by a search, so this step has no words to pick rows by. Type the words every row it should click holds.');
+      }
+      if (!target.name && !target.hint && EACH_TOGGLE_ROLES_FOR_MACRO_RULES.indexOf(role) === -1) {
+        problems.push('These controls have different names, so the step picks them by their kind alone, and a row with two of that kind stops the run. Type the name they share to narrow it.');
+      }
+      if (state) step.state = state;
+      return { step: step, problems: problems, proofSteps: proofsForBulk.map(function (proof) { return proof.step; }), refs: refs, listing: listing };
+    };
+    // Each bulk step made, with every ref its batches clicked or skipped and the search its words
+    // came from. Checked once the run is read, since the rest of a batch can come in a later call.
+    const bulkSteps = [];
+    // The rows the search listed that hold a control like the step's, and how many the run left
+    // alone. Each run clicks them all, so a run that chose fewer is named.
+    const leftAloneProblem = function (bulk) {
+      if (!bulk.listing) return '';
+      const target = bulk.step.target || {};
+      const role = normalizeForMacroRules(target.role);
+      const clicked = {};
+      bulk.refs.forEach(function (ref) { clicked[ref] = true; });
+      let rowsOfKind = 0;
+      let leftAlone = 0;
+      bulk.listing.rows.forEach(function (row) {
+        const ofKind = row.filter(function (entry) {
+          if (normalizeForMacroRules(entry.role) !== role) return false;
+          if (target.name) return Boolean(nameMatchesForMacroRules(entry.name, target.name));
+          if (target.hint) return normalizeForMacroRules(entry.hint) === normalizeForMacroRules(target.hint);
+          return true;
+        });
+        if (!ofKind.length) return;
+        rowsOfKind++;
+        if (ofKind.some(function (entry) { return clicked[entry.ref]; })) return;
+        if (bulk.step.state && ofKind.some(function (entry) { return isAlreadyEntry(entry, bulk.step.state); })) return;
+        leftAlone++;
+      });
+      if (!leftAlone) return '';
+      const words = quoteForMacroRules(bulk.listing.words, 40);
+      return 'The search for ' + words + ' listed ' + rowsOfKind + ' rows with a control like these, and the run clicked ' +
+        (rowsOfKind - leftAlone) + '. Each run clicks every row with ' + words + ', so check the words.';
     };
     const targetOf = function (refForTarget) {
       const ref = Number(refForTarget);
@@ -1573,16 +1890,9 @@
     const dropHeldBackLike = function (doneStep) {
       for (let h = heldBackSteps.length - 1; h >= 0; h--) {
         if (!sameActionForHeldBack(heldBackSteps[h], doneStep)) continue;
-        const index = out.steps.indexOf(heldBackSteps[h]);
+        const heldStep = heldBackSteps[h];
         heldBackSteps.splice(h, 1);
-        if (index === -1) return;
-        const number = index + 1;
-        out.steps.splice(index, 1);
-        // As leave_out does: the step's own problem goes, and later problems move up one.
-        out.problems = out.problems.filter(function (problem) { return !(problem.own && problem.step === number); }).map(function (problem) {
-          return problem.step > number ? Object.assign({}, problem, { step: problem.step - 1 }) : problem;
-        });
-        if (lastRead && lastRead.at > index) lastRead.at--;
+        removeStep(heldStep);
         return;
       }
     };
@@ -1602,6 +1912,7 @@
             stopped = true;
           } else {
             controls = {};
+            listedBy = {};
             pageUrl = '';
           }
           continue;
@@ -1609,6 +1920,18 @@
         if (!result || typeof result !== 'object') continue;
         const beforeUrl = pageUrl;
         if (toolName === 'page_read') {
+          // A find_text lists controls the run then clicks by ref, and its words are what a bulk
+          // click picked its rows by. Left unread, a click on one of its controls was left out as a
+          // control the run never named.
+          if (result.ok !== false && Array.isArray(result.matches)) {
+            const foundByText = controlsOfResultForMacroRules(result);
+            Object.keys(foundByText).forEach(function (ref) { controls[ref] = foundByText[ref]; });
+            if (String(args.mode || '') === 'find_text') {
+              noteListing(args.query, result.matches.map(function (match) {
+                return [match].concat(Array.isArray(match && match.controls) ? match.controls : []).filter(validEntry);
+              }));
+            }
+          }
           if (result.ok !== false && typeof result.text === 'string' && result.text) {
             const readPage = readPageOfResultForMacroRules(result.text);
             lastRead = { text: result.text, title: readPage.title, url: readPage.url || pageUrl, at: out.steps.length, used: false };
@@ -1703,14 +2026,50 @@
           // Held back, nothing was sent, but it is the step the user asked the macro to take, often
           // its last ("...and submits the order"). Dropped as a failure, the macro stopped short of it.
           const heldBack = result.macro_ask_first === true && (action === 'click' || action === 'press');
-          const dead = !heldBack && (result.ok === false || result.cancelled === true || result.consent_required === true
+          // A bulk click that stopped part way has ok: false but still clicked what it lists.
+          const clickedInBulk = action === 'click_each' && Array.isArray(result.clicked) ? result.clicked.length : 0;
+          const dead = !heldBack && !clickedInBulk && (result.ok === false || result.cancelled === true || result.consent_required === true
             || result.stale_ref === true || result.skipped === true
             || (NO_CHANGE_RE_FOR_MACRO_RULES.test(String(result.effect || '')) && result.navigated !== true
               && !(Array.isArray(result.opened_tabs) && result.opened_tabs.length)));
           if (!dead && action !== 'scroll') {
             if (!out.startUrl && beforeUrl) out.startUrl = beforeUrl;
+            // Any other action on the page ends what a bulk click could copy, as it does in the tab.
+            if (action !== 'click' && action !== 'click_each') proofClicks = [];
             if (action === 'drag') {
               addProblem('A step dragged one control onto another, which macros cannot do yet. It was left out.');
+            } else if (action === 'click_each') {
+              const bulkRefs = (Array.isArray(result.clicked) ? result.clicked : [])
+                .concat((Array.isArray(result.skipped) ? result.skipped : []).map(function (skip) { return skip && skip.ref; }))
+                .map(Number).filter(function (ref) { return Number.isInteger(ref) && ref > 0; });
+              const stoppedAt = result.stopped_at && result.stopped_at.reason ? String(result.stopped_at.reason) : '';
+              if (bulkRefs.length && bulkOfProofs && bulkOfProofs.proofs === proofClicks) {
+                // The rest of a batch sent again, on the same two single clicks: the step already
+                // made picks them when the same words listed them.
+                const bulkNumber = out.steps.indexOf(bulkOfProofs.step) + 1;
+                const words = normalizeForMacroRules(bulkOfProofs.step.rowHas || '');
+                const fits = bulkRefs.every(function (ref) { return listedBy[ref] && normalizeForMacroRules(listedBy[ref].words) === words; });
+                if (bulkNumber && words && !fits) addProblem('A later bulk click picked controls this step\'s words do not pick, so this step may click fewer on each run. Check the words.', true, bulkNumber);
+                bulkOfProofs.bulk.refs = bulkOfProofs.bulk.refs.concat(bulkRefs);
+                if (bulkNumber && stoppedAt) addProblem('The bulk click stopped at a control that ' + clipForMacroRules(stoppedAt, 120) + '. Each run stops the same way at such a control, so watch the first run.', true, bulkNumber);
+              } else if (bulkRefs.length) {
+                // The steps after a bulk click often act on what it ticked ("Archive selected"), so
+                // when no rule picks what it clicked they are dropped with it, rather than run with
+                // nothing ticked.
+                const made = bulkStepFromRun(proofClicks, bulkRefs);
+                if (made.problem) {
+                  addProblem(made.problem);
+                  stopped = true;
+                } else {
+                  made.proofSteps.forEach(removeStep);
+                  made.problems.forEach(function (text) { addProblem(text, true); });
+                  if (stoppedAt) addProblem('The bulk click stopped at a control that ' + clipForMacroRules(stoppedAt, 120) + '. Each run stops the same way at such a control, so watch the first run.', true);
+                  out.steps.push(made.step);
+                  const bulk = { step: made.step, refs: made.refs, listing: made.listing };
+                  bulkSteps.push(bulk);
+                  bulkOfProofs = { step: made.step, proofs: proofClicks, bulk: bulk };
+                }
+              }
             } else if (action === 'fill') {
               (Array.isArray(args.fields) ? args.fields : []).forEach(function (field) {
                 const found = targetOf(field && field.ref);
@@ -1724,6 +2083,8 @@
               });
             } else if (PAGE_ACTIONS_FOR_MACRO_RULES.indexOf(action) !== -1) {
               const found = targetOf(args.ref);
+              // A click the draft cannot name is no proof a bulk click can copy.
+              if (found.problem || found.none) proofClicks = [];
               if (found.problem) {
                 addProblem(found.problem);
               } else if (found.none && action !== 'press') {
@@ -1758,14 +2119,28 @@
                   heldBackSteps.push(step);
                 } else {
                   dropHeldBackLike(step);
-                  const expect = expectFromActForMacroRules(result, beforeUrl, out.inputs);
+                  if (action === 'click') {
+                    const toggleTo = toggleStateFromEffectForMacroRules(result.effect);
+                    if (toggleTo) step.state = toggleTo;
+                  }
+                  const expect = expectFromActForMacroRules(result, beforeUrl, out.inputs, { noCounts: bulkSteps.length > 0 });
                   if (expect) step.expect = expect;
+                  const countedText = bulkSteps.length && !expect ? countedMessageForMacroRules(result) : '';
+                  if (countedText) {
+                    addProblem('The page said ' + quoteForMacroRules(countedText, 60) + ' after this step, which counts what the step that clicks many did, and the count changes from run to run, so it is not the proof. Add a proof that reads the same on every run.', true);
+                  }
                   if (action === 'click' && control.name && EXPANDER_NAME_RE_FOR_MACRO_RULES.test(control.name.trim())) step.optional = true;
                   if (stepNeedsYesForMacroRules(step, control.name, control.hint)) {
                     step.commit = true;
                     if (!expect) addProblem('This step sends, saves, pays or deletes. Add the proof that it worked before saving.', true);
                   }
                   if (action !== 'select' || step.value) out.steps.push(step);
+                  // A single left click is what a bulk click after it copies; page_act keeps the last two.
+                  if (action === 'click' && args.confirm !== true && (!args.button || args.button === 'left')) {
+                    proofClicks = proofClicks.concat([{ step: step, ref: Number(args.ref) }]).slice(-2);
+                  } else if (action === 'click') {
+                    proofClicks = [];
+                  }
                 }
               }
             }
@@ -1775,13 +2150,27 @@
             }
           }
         }
-        if (result.navigated === true) { controls = {}; heldBackSteps = []; }
+        if (result.navigated === true) { controls = {}; heldBackSteps = []; listedBy = {}; proofClicks = []; bulkOfProofs = null; }
         const found = controlsOfResultForMacroRules(result);
         Object.keys(found).forEach(function (ref) { controls[ref] = found[ref]; });
+        // A name_filter lists the controls whose names hold its words, each its own row.
+        if (toolName === 'page_observe' && result.ok !== false && Array.isArray(result.items)) {
+          noteListing(args.name_filter, result.items.filter(validEntry).map(function (item) { return [item]; }));
+        }
         const urlNow = urlOfActForMacroRules(result);
         if (urlNow) pageUrl = urlNow;
       }
     }
+    let bulkProblems = 0;
+    bulkSteps.forEach(function (bulk) {
+      const number = out.steps.indexOf(bulk.step) + 1;
+      const text = number ? leftAloneProblem(bulk) : '';
+      if (!text) return;
+      addProblem(text, true, number);
+      bulkProblems++;
+    });
+    // Problems are read in step order; those added last belong to earlier steps.
+    if (bulkProblems) out.problems.sort(function (a, b) { return a.step - b.step; });
     if (!out.startUrl) out.startUrl = pageUrl;
     out.origin = originOfForMacroRules(out.startUrl);
     // A macro that copies works on whichever page is open: the page is the user's choice each run.
@@ -1880,7 +2269,7 @@
         return out;
       }
       const stepForCheck = steps[number - 1];
-      if (PAGE_ACTIONS_FOR_MACRO_RULES.indexOf(stepForCheck.action) === -1) {
+      if (PAGE_ACTIONS_FOR_MACRO_RULES.indexOf(stepForCheck.action) === -1 && stepForCheck.action !== 'click_each') {
         out.reason = 'bad-leave-out';
         out.error = 'Step ' + number + ' (' + describeStepForMacroRules(stepForCheck, built) + ') is not a click, typing, choice, key press or pointing step, so it cannot be left out.';
         return out;
@@ -2007,6 +2396,13 @@
     if (!oldStep || !newStep || oldStep.action !== newStep.action) return false;
     if (oldStep.action === 'copy' || oldStep.action === 'images') return normalizeForMacroRules(oldStep.from || '') === normalizeForMacroRules(newStep.from || '');
     if (oldStep.action === 'note' || oldStep.action === 'clip' || oldStep.action === 'ai') return true;
+    if (oldStep.action === 'click_each') {
+      const oldEach = oldStep.target || {};
+      const newEach = newStep.target || {};
+      return normalizeForMacroRules(oldEach.role) === normalizeForMacroRules(newEach.role)
+        && normalizeForMacroRules(oldEach.name || oldEach.hint || '') === normalizeForMacroRules(newEach.name || newEach.hint || '')
+        && normalizeForMacroRules(oldStep.rowHas) === normalizeForMacroRules(newStep.rowHas);
+    }
     const oldTarget = oldStep.target || null;
     const newTarget = newStep.target || null;
     if (!oldTarget || !newTarget) return !oldTarget && !newTarget && normalizeForMacroRules(oldStep.keys || '') === normalizeForMacroRules(newStep.keys || '');
@@ -2025,6 +2421,14 @@
   // its section, templates and instruction were the user's, and the converter's guesses are rougher.
   function carryOverForMacroRules(oldStep, newStep, inputKeyFor) {
     if (oldStep.action === 'copy' || oldStep.action === 'note' || oldStep.action === 'clip' || oldStep.action === 'ai' || oldStep.action === 'images') return cloneStepForMacroRules(oldStep);
+    // A bulk step keeps the section, the wait and what to do when none matches, which the user set.
+    if (oldStep.action === 'click_each') {
+      const eachStep = cloneStepForMacroRules(newStep);
+      if (eachStep.target && oldStep.target && oldStep.target.within && !eachStep.target.within) eachStep.target.within = oldStep.target.within;
+      if (oldStep.whenNone) eachStep.whenNone = oldStep.whenNone;
+      if (oldStep.findTimeoutMs) eachStep.findTimeoutMs = oldStep.findTimeoutMs;
+      return eachStep;
+    }
     const step = cloneStepForMacroRules(newStep);
     if (step.target && oldStep.target) {
       if (!step.target.role && oldStep.target.role) step.target.role = oldStep.target.role;
@@ -2277,6 +2681,12 @@
     describeExpect: describeExpectForMacroRules,
     waitFailure: waitFailureForMacroRules,
     clickWaitsForProof: clickWaitsForProofForMacroRules,
+    toggleStateFromEffect: toggleStateFromEffectForMacroRules,
+    toggleAlreadySet: toggleAlreadySetForMacroRules,
+    eachMatches: eachMatchesForMacroRules,
+    eachPlan: eachPlanForMacroRules,
+    eachDetail: eachDetailForMacroRules,
+    TOGGLE_STATES: TOGGLE_STATES_FOR_MACRO_RULES,
     trustedClickDue: trustedClickDueForMacroRules,
     pageMark: pageMarkForMacroRules,
     controlsOfResult: controlsOfResultForMacroRules,

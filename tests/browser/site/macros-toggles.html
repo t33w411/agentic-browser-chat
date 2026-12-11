@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Toppings</title>
+<!-- The macros suite's page for clicks that turn a control on or off: two checkboxes (Bacon starts
+     off, Onion on), two radios (Small starts picked) and a Star button that keeps aria-pressed. A
+     macro run twice on it without a reload must leave each one as its step says, never turn it back.
+     Every click on them is logged in window.__toggleClicks. -->
+<style>
+  body { font: 15px system-ui, sans-serif; margin: 0; color: #111827; background: #f8fafc; }
+  main { max-width: 520px; padding: 24px; display: flex; flex-direction: column; gap: 14px; }
+  fieldset { border: 1px solid #e5e7eb; border-radius: 12px; padding: 12px 16px; background: #fff; }
+  label { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+  button { align-self: flex-start; padding: 8px 14px; border-radius: 8px; border: 1px solid #1f2937; background: #fff; color: #111827; font: inherit; cursor: pointer; }
+  button[aria-pressed="true"] { background: #111827; color: #fff; }
+</style>
+</head>
+<body>
+  <main>
+    <h1>Pick your toppings</h1>
+    <fieldset>
+      <legend>Toppings</legend>
+      <label><input id="bacon" type="checkbox"> Bacon</label>
+      <label><input id="onion" type="checkbox" checked> Onion</label>
+    </fieldset>
+    <fieldset>
+      <legend>Size</legend>
+      <label><input id="small" type="radio" name="size" checked> Small</label>
+      <label><input id="medium" type="radio" name="size"> Medium</label>
+    </fieldset>
+    <button id="star" type="button" aria-pressed="false">Star</button>
+  </main>
+<script>
+  window.__toggleClicks = [];
+  ['bacon', 'onion', 'small', 'medium'].forEach(function (id) {
+    document.getElementById(id).addEventListener('click', function () { window.__toggleClicks.push(id); });
+  });
+  document.getElementById('star').addEventListener('click', function () {
+    window.__toggleClicks.push('star');
+    var starButton = document.getElementById('star');
+    starButton.setAttribute('aria-pressed', starButton.getAttribute('aria-pressed') === 'true' ? 'false' : 'true');
+  });
+</script>
+</body>
+</html>

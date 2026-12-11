@@ -11,8 +11,8 @@
 // - A step that names one of two "Remove" buttons fails without clicking either, and Fix this step
 //   offers the sections they sit in. With "in Work address" the run removes that one only.
 // - A run that loads a new page carries on in it, and the reloaded panel shows its card.
-// - A /command on another site fails with "Open start page and run", which loads the start page
-//   and finishes the run there, the yes included.
+// - A /command on another site fails with "Open start page and run", which opens the start page in
+//   a new tab and finishes the run there, the yes included, leaving the first tab as it was.
 // - A failed run's "Let the agent finish" puts a hand-off in a new chat's box and sends nothing.
 // - "Save as macro" under a reply builds the steps from the saved chat and saves them.
 // - The list and the editor fit a phone-width panel.
@@ -42,6 +42,9 @@
 //   says to do the task, the task is done with one mistaken click, and the draft that leaves it out
 //   opens the review screen by itself when the run ends. The reply offers Review macro, which opens
 //   the same draft, and Save stores it.
+// - A macro run twice on one page without a reload (tests/browser/site/macros-toggles.html) leaves
+//   a box it ticks ticked, one it unticks unticked, a radio it picks picked and a toggle button on,
+//   and the second run clicks none of them. The editor shows and saves each click's state.
 //
 // Set ABCHAT_TEST_SHOTS to a folder to keep screenshots.
 import { writeFileSync } from 'node:fs';
@@ -832,12 +835,26 @@ export async function run({ extPath, urls }) {
     await checkSoon('Details opens Macros with the whole card and its actions', async () => ({ card: await card(), tab: await inPanel(`return !root.getElementById('view-macros').classList.contains('hidden');`) }),
       (x) => x.tab && x.card.visible && !x.card.away && x.card.reason.indexOf('This macro runs on 127.0.0.1') === 0 && x.card.actions.indexOf('macro-run-open-start') !== -1);
     await shoot('17-wrong-site.png');
+    // The start page opens in a new tab beside this one, and the run moves there. The yes must come
+    // from the new tab, which the worker accepts only when the run moved with the page.
+    const wrongSitePage = page;
+    const wrongSiteHelpers = helpers;
+    const pageTargets = async () => (await chrome.send('Target.getTargets')).result.targetInfos.filter((t) => t.type === 'page');
+    const targetsBeforeOpen = new Set((await pageTargets()).map((t) => t.targetId));
     await mouseClick('[data-action="macro-run-open-start"]');
-    await waitUntil(() => chrome.evaluate(page, 'location.href'), (x) => typeof x === 'string' && x.indexOf(origin) === 0, { timeout: 15000 });
+    const openedTarget = await waitUntil(async () => (await pageTargets()).find((t) => !targetsBeforeOpen.has(t.targetId) && t.url.indexOf(origin) === 0) || null,
+      (x) => Boolean(x), { timeout: 15000 });
+    page = await chrome.attach(openedTarget.targetId);
+    await chrome.send('Runtime.enable', {}, page);
     await waitUntil(() => chrome.evaluate(page, `typeof window.abchatMainInitNonce === 'string'`, ext.isolatedContextId(page)), (x) => x === true, { timeout: 15000 });
+    await checkSoon('Open start page and run opens a new tab, and the tab it was clicked in stays on its page with no card', async () => ({
+      at: await chrome.evaluate(wrongSitePage, 'location.href'),
+      oldCard: await wrongSiteHelpers.inPanel(`return root.getElementById('macro-run-card').className;`),
+      active: await chrome.evaluate(worker, `chrome.tabs.query({ active: true, lastFocusedWindow: true }).then((tabs) => (tabs[0] && tabs[0].url) || '')`)
+    }), (x) => x.at === otherOriginUrl && /\bhidden\b/.test(x.oldCard) && x.active.indexOf(origin) === 0, { timeout: 10000 });
     await ensurePanelOpen(page, pageUrl);
     helpers = panelHelpers(ext, page);
-    await checkSoon('the start page loads and the run asks before saving, in the reloaded panel', card,
+    await checkSoon('the start page loads in the new tab and the run asks before saving there', card,
       (x) => x.question.indexOf('Step 2') === 0, { timeout: 20000 });
     await mouseClick('[data-action="macro-run-yes"]');
     await checkSoon('the run finishes on the start page with the value typed after the command', async () => ({ card: await card(), status: await pageText('phone-status') }),
@@ -935,7 +952,7 @@ export async function run({ extPath, urls }) {
     await mouseClick('[data-action="macro-editor-save"]');
     const savedCopy = await checkSoon('Save stores the copy and note steps with no start page',
       () => chrome.evaluate(worker, `ABChatShared.panelDataRepo.getMacroBySlug('save-the-transcript-as-a-note').then((m) => m ? { id: m.id, format: m.format, startUrl: m.startUrl, steps: m.steps } : null)`),
-      (x) => !!x && x.format === 7 && x.startUrl === '' && x.steps.map((s) => s.action).join() === 'click,click,copy,note' && x.steps[2].from === 'Transcript' && x.steps[0].optional === true);
+      (x) => !!x && x.format === 9 && x.startUrl === '' && x.steps.map((s) => s.action).join() === 'click,click,copy,note' && x.steps[2].from === 'Transcript' && x.steps[0].optional === true);
 
     const noteBodyWanted = 'Source: ' + transcriptUrl + '\n\n## Transcript\n\n### Chapter 1: Water\n\n0:00 Fill a big pot with water. [music]\n\n0:07 Bring it to a rolling boil.\n\n### Chapter 2: Salt\n\n0:15 Add salt, about 2 tbsp \\*per\\* pot.\n\n0:24 Taste the water before the pasta goes in.';
     const transcriptNotes = () => chrome.evaluate(worker, `ABChatShared.panelDataRepo.listNotes().then((notes) => notes.filter((n) => n.title === 'Transcript: Pasta night basics (Chef Ada)').map((n) => ({ body: n.body, noteType: n.noteType })))`);
@@ -1692,6 +1709,277 @@ export async function run({ extPath, urls }) {
     await checkSoon('it shows the tab\'s last run, stopped, not the Done card it kept', card,
       (x) => x.badge === 'Stopped' && /\bis-final\b/.test(x.cls || '') && x.visible, { timeout: 10000 });
     await shoot('33-forward-shows-the-last-run.png');
+
+    // ---- A click that turns a control on or off, run twice on one page ----
+    // A click turns a checkbox or a toggle button over, so a second run on a page the first one
+    // left ticked used to untick it, and a radio already picked showed no change and failed the
+    // step. Each step here says how it leaves its control, except the radio's, written as a record
+    // from before format 8 would be. The page logs every click.
+    const togglesUrl = urls.macrosToggles;
+    const toggleMacroId = await chrome.evaluate(worker, `(async () => {
+      const made = await ABChatShared.panelDataRepo.createMacro({
+        format: 8, title: 'Set my toppings', slug: 'set-toppings', origin: ${JSON.stringify(origin)}, startUrl: '', askBeforeCommit: true, inputs: [],
+        steps: [
+          { action: 'click', target: { name: 'Bacon', role: 'checkbox' }, state: 'on' },
+          { action: 'click', target: { name: 'Onion', role: 'checkbox' }, state: 'off' },
+          { action: 'click', target: { name: 'Medium', role: 'radio' } },
+          { action: 'click', target: { name: 'Star', role: 'button' }, state: 'on' }
+        ]
+      });
+      return made.id;
+    })()`);
+    page = await openPage(ext, togglesUrl);
+    await ensurePanelOpen(page, togglesUrl);
+    helpers = panelHelpers(ext, page);
+    await helpers.setViewport(1728, 925, 2);
+    await helpers.showTab('macros');
+    const toggleState = async () => JSON.parse(await chrome.evaluate(page, `JSON.stringify({
+      bacon: document.getElementById('bacon').checked, onion: document.getElementById('onion').checked,
+      medium: document.getElementById('medium').checked, star: document.getElementById('star').getAttribute('aria-pressed'),
+      clicks: window.__toggleClicks.slice() })`));
+    const toggleDetails = () => inPanel(`return Array.from(root.querySelectorAll('#macro-run-card .macro-run-step')).map((s) => (s.querySelector('.macro-run-detail') || {}).textContent || '');`);
+    await mouseClick(`#macros-list [data-action="macro-run"][data-macro-id="${toggleMacroId}"]`);
+    await checkSoon('the first run ticks Bacon, unticks Onion, picks Medium and turns Star on, one click each',
+      async () => ({ card: await card(), page: await toggleState() }),
+      (x) => x.card.badge === 'Done' && x.card.steps.join() === 'ok,ok,ok,ok'
+        && x.page.bacon === true && x.page.onion === false && x.page.medium === true && x.page.star === 'true'
+        && x.page.clicks.join() === 'bacon,onion,medium,star', { timeout: 20000 });
+    await mouseClick(`#macros-list [data-action="macro-run"][data-macro-id="${toggleMacroId}"]`);
+    await checkSoon('run again without a reload, every step passes with nothing clicked, and each control stays as the first run left it',
+      async () => ({ card: await card(), details: await toggleDetails(), page: await toggleState() }),
+      (x) => x.card.badge === 'Done' && x.card.steps.join() === 'ok,ok,ok,ok'
+        && x.details.join('|') === 'Already on, so it was not clicked.|Already off, so it was not clicked.|Already picked, so it was not clicked.|Already on, so it was not clicked.'
+        && x.page.bacon === true && x.page.onion === false && x.page.medium === true && x.page.star === 'true'
+        && x.page.clicks.join() === 'bacon,onion,medium,star', { timeout: 20000 });
+    await inPanel(`const t = root.querySelector('#macro-run-card [data-action="macro-run-toggle-steps"]'); if (t && t.getAttribute('aria-expanded') !== 'true') t.click(); return 1;`);
+    await wait(200);
+    await shoot('34-toggles-second-run.png');
+
+    // The editor names the state, offers it on a checkbox or radio step, and Save keeps it.
+    await mouseClick(`[data-action="macro-edit"][data-macro-id="${toggleMacroId}"]`);
+    const toggleEditor = () => inPanel(`
+      const steps = Array.from(root.querySelectorAll('#macro-editor-body .macro-step'));
+      return steps.map((s) => ({ summary: s.querySelector('.macro-step-summary-text').textContent, state: (s.querySelector('[data-field="toggleState"]') || { value: null }).value }));`);
+    await checkSoon('the editor says Turn on, Turn off and Click, and shows the state on each toggle step', toggleEditor,
+      (x) => x.length === 4 && x.map((s) => s.summary).join('|') === 'Turn on "Bacon" (checkbox)|Turn off "Onion" (checkbox)|Click "Medium" (radio)|Turn on "Star" (button)'
+        && x.map((s) => s.state).join() === 'on,off,,on');
+    await openStep(0);
+    await scrollEditorTo('.macro-step[data-step-index="0"]', 'center');
+    await wait(200);
+    await shoot('35-toggle-step-editor.png');
+    await helpers.setViewport(390, 844, 3);
+    await wait(300);
+    await checkSoon('at phone width the open step\'s fields fit the editor', () => inPanel(`
+      const body = root.getElementById('macro-editor-body');
+      const field = root.querySelector('.macro-step.is-open [data-field="toggleState"]');
+      const box = field ? field.getBoundingClientRect() : null;
+      const bodyBox = body.getBoundingClientRect();
+      return { overflow: body.scrollWidth > body.clientWidth + 1, inside: Boolean(box) && box.left >= bodyBox.left - 1 && box.right <= bodyBox.right + 1 };`),
+      (x) => !x.overflow && x.inside);
+    await scrollEditorTo('.macro-step[data-step-index="0"]', 'center');
+    await wait(200);
+    await shoot('35a-toggle-step-editor-phone.png');
+    await helpers.setViewport(1728, 925, 2);
+    await wait(300);
+    await mouseClick('[data-action="macro-editor-save"]');
+    await checkSoon('Save keeps each click step\'s state', () => chrome.evaluate(worker, `ABChatShared.panelDataRepo.getMacro(${toggleMacroId}).then((m) => m.format + ':' + m.steps.map((s) => s.state || '').join())`),
+      (x) => x === '9:on,off,,on', { timeout: 10000 });
+
+    // ---- A step that clicks every row with some words (click_each) ----
+    // tests/browser/site/macros-bulk.html: an inbox whose rows each hold a checkbox, a star and an
+    // Important button. One Reddit row starts ticked. Four macros: tick every Reddit row and archive
+    // them; tick every Hacker News row (there are none) and carry on to Refresh; click every button
+    // in a Reddit row, which is a guess between two; and tick 51 digest rows, past the limit.
+    const bulkUrl = urls.macrosBulk;
+    const bulkIds = await chrome.evaluate(worker, `(async () => {
+      const repo = ABChatShared.panelDataRepo;
+      const origin = ${JSON.stringify(origin)};
+      const make = (title, slug, steps) => repo.createMacro({ format: 9, title, slug, origin, startUrl: '', askBeforeCommit: true, inputs: [], steps }).then((m) => m.id);
+      return {
+        archive: await make('Archive Reddit mail', 'archive-reddit', [
+          { action: 'click_each', target: { role: 'checkbox' }, rowHas: 'Reddit', state: 'on' },
+          { action: 'click', target: { name: 'Archive', role: 'button' }, expect: { textAppears: 'archived' } }
+        ]),
+        none: await make('Tick Hacker News, then refresh', 'tick-hn', [
+          { action: 'click_each', target: { role: 'checkbox' }, rowHas: 'Hacker News', state: 'on', whenNone: 'continue' },
+          { action: 'click', target: { name: 'Refresh', role: 'button' } }
+        ]),
+        guess: await make('Click Reddit buttons', 'reddit-buttons', [
+          { action: 'click_each', target: { role: 'button' }, rowHas: 'Reddit' }
+        ]),
+        many: await make('Tick old digests', 'tick-digests', [
+          { action: 'click', target: { name: 'Show older', role: 'button' } },
+          { action: 'click_each', target: { role: 'checkbox' }, rowHas: 'digest', state: 'on' }
+        ])
+      };
+    })()`);
+    check('four bulk macros are saved', bulkIds && bulkIds.archive && bulkIds.none && bulkIds.guess && bulkIds.many, bulkIds);
+    // A chat that ticked the Netflix rows as the agent does it: a search, two single clicks, a bulk
+    // click for the rest, then Archive. Seeded before the page opens, so the panel lists it.
+    const bulkChatId = await chrome.evaluate(worker, `(async () => {
+      const repo = ABChatShared.panelDataRepo;
+      const page = ${JSON.stringify(bulkUrl)};
+      const call = (id, name, args) => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+      const box = (ref) => ({ ref, role: 'checkbox', name: 'Select conversation', state: { checked: false } });
+      const match = (ref, subject) => ({ snippet: 'Netflix', ref: ref, role: 'row', name: 'Netflix ' + subject, controls: [box(ref + 1), { ref: ref + 2, role: 'button', name: 'Star' }] });
+      const ticked = 'clicked (synthetic); page reacted. Its checked state went from false to true, so it is now on.';
+      const chat = await repo.createChat({ title: 'Archive Netflix', type: 'chat' });
+      const add = (m) => repo.createMessage(chat.id, m, { touchChat: false });
+      await add({ role: 'user', content: 'tick the netflix emails and archive them', md: 'tick the netflix emails and archive them' });
+      await add({ role: 'assistant', content: '', md: '', tool_calls: [call('f1', 'page_read', { mode: 'find_text', query: 'Netflix' })] });
+      await add({ role: 'tool', tool_call_id: 'f1', content: JSON.stringify({ ok: true, mode: 'find_text', query: 'Netflix', count: 3, matches: [match(10, 'New this week'), match(20, 'Top picks'), match(30, 'Continue watching')] }) });
+      await add({ role: 'assistant', content: '', md: '', tool_calls: [call('c1', 'page_act', { action: 'click', ref: 11 })] });
+      await add({ role: 'tool', tool_call_id: 'c1', content: JSON.stringify({ ok: true, action: 'click', effect: ticked, page: { url: page }, items: [{ ref: 40, role: 'button', name: 'Archive' }] }) });
+      await add({ role: 'assistant', content: '', md: '', tool_calls: [call('c2', 'page_act', { action: 'click', ref: 21 })] });
+      await add({ role: 'tool', tool_call_id: 'c2', content: JSON.stringify({ ok: true, action: 'click', effect: ticked, click_each_ready: true, page: { url: page } }) });
+      await add({ role: 'assistant', content: '', md: '', tool_calls: [call('e1', 'page_act', { action: 'click_each', refs: [31] })] });
+      await add({ role: 'tool', tool_call_id: 'e1', content: JSON.stringify({ ok: true, action: 'click_each', effect: 'clicked 1', clicked: [31], page: { url: page } }) });
+      await add({ role: 'assistant', content: '', md: '', tool_calls: [call('a1', 'page_act', { action: 'click', ref: 40 })] });
+      await add({ role: 'tool', tool_call_id: 'a1', content: JSON.stringify({ ok: true, action: 'click', effect: 'clicked (synthetic); page reacted', page: { url: page }, messages: [{ text: '3 conversations archived.' }] }) });
+      await add({ role: 'assistant', content: 'I ticked the three Netflix emails and archived them.', md: 'I ticked the three Netflix emails and archived them.' });
+      return chat.id;
+    })()`);
+    page = await openPage(ext, bulkUrl);
+    await ensurePanelOpen(page, bulkUrl);
+    helpers = panelHelpers(ext, page);
+    await helpers.setViewport(1728, 925, 2);
+    await helpers.showTab('macros');
+    const bulkInbox = async () => JSON.parse(await chrome.evaluate(page, `JSON.stringify({
+      boxes: window.__boxClicks.slice(), stars: window.__starClicks.slice(), archived: window.__archived.slice(),
+      archiveClicks: window.__archiveClicks, refreshClicks: window.__refreshClicks,
+      ticked: Array.from(document.querySelectorAll('tbody input:checked')).map((b) => b.closest('tr').dataset.label),
+      status: document.getElementById('inbox-status').textContent })`));
+    const bulkDetails = () => inPanel(`return Array.from(root.querySelectorAll('#macro-run-card .macro-run-step')).map((s) => (s.querySelector('.macro-run-detail') || {}).textContent || '');`);
+    const openBulkSteps = () => inPanel(`const t = root.querySelector('#macro-run-card [data-action="macro-run-toggle-steps"]'); if (t && t.getAttribute('aria-expanded') !== 'true') t.click(); return 1;`);
+
+    await mouseClick(`#macros-list [data-action="macro-run"][data-macro-id="${bulkIds.guess}"]`);
+    await checkSoon('a step whose rows each hold two such buttons fails, names the row, and clicks neither',
+      async () => ({ card: await card(), details: await bulkDetails(), page: await bulkInbox() }),
+      (x) => x.card.badge === 'Failed at step 1' && x.card.steps.join() === 'failed' && /^A row holds two controls this step could click \("Reddit Anthropic caught a model"\), so none was clicked\./.test(x.card.reason)
+        && x.page.stars.length === 0 && x.page.boxes.length === 0, { timeout: 25000 });
+
+    await mouseClick(`#macros-list [data-action="macro-run"][data-macro-id="${bulkIds.archive}"]`);
+    const archiveRun = await checkSoon('the archive macro ticks the three unticked Reddit rows, one click each, leaves the ticked one alone, and archives all four',
+      async () => ({ card: await card(), details: await bulkDetails(), page: await bulkInbox() }),
+      (x) => x.card.badge === 'Done' && x.card.steps.join() === 'ok,ok'
+        && x.page.boxes.join('|') === 'Reddit Anthropic caught a model|Reddit Why Opus talks German|Reddit Opus Max'
+        && x.page.archived.slice().sort().join('|') === 'Reddit Anthropic caught a model|Reddit Claude Profiles|Reddit Opus Max|Reddit Why Opus talks German'
+        && x.page.ticked.length === 0 && x.page.status === '4 conversations archived.', { timeout: 30000 });
+    check('the run card lists the rows it ticked and the one already on',
+      archiveRun.details[0] === 'Turned on 3: "Reddit Anthropic caught a model", "Reddit Why Opus talks German", "Reddit Opus Max". 1 was already on, so it was not clicked.', archiveRun.details);
+    await openBulkSteps();
+    await wait(200);
+    await shoot('36-bulk-run-ticks-and-archives.png');
+
+    await mouseClick(`#macros-list [data-action="macro-run"][data-macro-id="${bulkIds.archive}"]`);
+    const noneRun = await checkSoon('run again with no Reddit row left, the macro ends as done at the bulk step and never clicks Archive',
+      async () => ({ card: await card(), details: await bulkDetails(), page: await bulkInbox() }),
+      (x) => x.card.badge === 'Done' && /\bis-final\b/.test(x.card.cls || '') && x.card.steps.join() === 'ok,skipped'
+        && x.page.archiveClicks === 1 && x.page.boxes.length === 3, { timeout: 30000 });
+    check('the card says nothing matched and why the rest did not run',
+      noneRun.details[0] === 'No row has "Reddit", so nothing was clicked.' && noneRun.details[1] === 'Not run, since step 1 had nothing to click.'
+        && noneRun.card.reason === 'Step 1 had nothing to click, so the macro stopped there.', { details: noneRun.details, reason: noneRun.card.reason });
+    await openBulkSteps();
+    await wait(200);
+    await shoot('37-bulk-run-nothing-to-click.png');
+
+    await mouseClick(`#macros-list [data-action="macro-run"][data-macro-id="${bulkIds.none}"]`);
+    await checkSoon('a step set to carry on when no row matches is skipped, and the next step runs',
+      async () => ({ card: await card(), details: await bulkDetails(), page: await bulkInbox() }),
+      (x) => x.card.badge === 'Done' && x.card.steps.join() === 'skipped,ok' && x.details[0] === 'No row has "Hacker News", so nothing was clicked.'
+        && x.page.refreshClicks === 1 && x.page.boxes.length === 3, { timeout: 30000 });
+
+    await mouseClick(`#macros-list [data-action="macro-run"][data-macro-id="${bulkIds.many}"]`);
+    await checkSoon('a step that would tick 51 rows fails before ticking any, and says how many it found',
+      async () => ({ card: await card(), details: await bulkDetails(), page: await bulkInbox() }),
+      (x) => x.card.badge === 'Failed at step 2' && x.card.steps.join() === 'ok,failed'
+        && x.card.reason === '51 rows have "digest", more than the 50 a step clicks, so none was clicked. Use words fewer rows have.'
+        && x.page.boxes.length === 3 && x.page.ticked.length === 0, { timeout: 30000 });
+
+    // The editor shows the step in the run card's words, with its own fields, and Save keeps them.
+    await mouseClick(`[data-action="macro-edit"][data-macro-id="${bulkIds.archive}"]`);
+    await checkSoon('the editor sums up the bulk step in the run card\'s words', () => inPanel(`
+      return Array.from(root.querySelectorAll('#macro-editor-body .macro-step-summary-text')).map((s) => s.textContent);`),
+      (x) => Array.isArray(x) && x[0] === 'Turn on every checkbox whose row has "Reddit"' && x.length === 2);
+    await openStep(0);
+    const bulkFields = await inPanel(`
+      const s = root.querySelector('.macro-step[data-step-index="0"]');
+      const v = (n) => { const el = s.querySelector('[data-field="' + n + '"]'); return el ? el.value : null; };
+      return { action: v('action'), role: v('role'), rowHas: v('rowHas'), name: v('name'), state: v('toggleState'), whenNone: v('whenNone'), proof: v('proofKind'), nth: v('nth') };`);
+    check('the open bulk step shows its kind, words, state and what to do when none matches, and no proof or "which match"',
+      bulkFields.action === 'click_each' && bulkFields.role === 'checkbox' && bulkFields.rowHas === 'Reddit' && bulkFields.name === '' && bulkFields.state === 'on'
+        && bulkFields.whenNone === '' && bulkFields.proof === null && bulkFields.nth === null, bulkFields);
+    await scrollEditorTo('.macro-step[data-step-index="0"]', 'center');
+    await wait(200);
+    await shoot('38-bulk-step-editor.png');
+    for (const [width, height, scale, name] of [[1728, 925, 2, '38e-bulk-step-editor-macbook.png'], [390, 844, 3, '38a-bulk-step-editor-phone.png'], [820, 1180, 2, '38b-bulk-step-editor-tablet.png'], [1440, 900, 1, '38c-bulk-step-editor-laptop.png'], [1920, 1080, 1, '38d-bulk-step-editor-wide.png']]) {
+      await helpers.setViewport(width, height, scale);
+      await wait(300);
+      const fit = await inPanel(`
+        const body = root.getElementById('macro-editor-body');
+        const bodyBox = body.getBoundingClientRect();
+        const fields = Array.from(root.querySelectorAll('.macro-step.is-open .stg-input'));
+        // A select cuts its chosen option short with no overflow, so its text is measured: the
+        // option's width plus the box's padding and arrow must fit inside the box.
+        const ruler = document.createElement('canvas').getContext('2d');
+        const clipped = Array.from(root.querySelectorAll('.macro-step.is-open select')).filter((sel) => {
+          const style = getComputedStyle(sel);
+          ruler.font = style.font;
+          const text = sel.selectedOptions[0] ? sel.selectedOptions[0].textContent : '';
+          return ruler.measureText(text).width + parseFloat(style.paddingLeft) + 24 > sel.clientWidth;
+        }).map((sel) => sel.dataset.field);
+        return { count: fields.length, clipped, overflow: body.scrollWidth > body.clientWidth + 1, inside: fields.every((f) => { const r = f.getBoundingClientRect(); return r.left >= bodyBox.left - 1 && r.right <= bodyBox.right + 1; }) };`);
+      check('at ' + width + 'px the open bulk step\'s fields fit the editor, and every choice shows whole', fit.count >= 6 && !fit.overflow && fit.inside && fit.clipped.length === 0, fit);
+      await scrollEditorTo('.macro-step[data-step-index="0"]', 'center');
+      await wait(200);
+      await shoot(name);
+    }
+    await helpers.setViewport(1728, 925, 2);
+    await wait(300);
+    await inPanel(`const sel = root.querySelector('.macro-step[data-step-index="0"] [data-field="whenNone"]'); sel.value = 'continue'; sel.dispatchEvent(new Event('change', { bubbles: true })); return 1;`);
+    await mouseClick('[data-action="macro-editor-save"]');
+    await checkSoon('Save keeps the bulk step, with carry on set', () => chrome.evaluate(worker, `ABChatShared.panelDataRepo.getMacro(${bulkIds.archive}).then((m) => m.format + ':' + JSON.stringify(m.steps[0]))`),
+      (x) => x === '9:{"action":"click_each","target":{"role":"checkbox"},"rowHas":"Reddit","state":"on","whenNone":"continue"}', { timeout: 10000 });
+
+    // Save as macro on that chat: one bulk step that picks rows by the search's words, then the
+    // Archive click, and the macro then runs on the page.
+    await helpers.showTab('chats');
+    await helpers.clickWhenPresent(`[data-action="select-chat"][data-chat-id="${bulkChatId}"]`, 'the Netflix chat');
+    await checkSoon('the Netflix reply offers Save as macro', () => inPanel(`return root.querySelectorAll('[data-action="save-as-macro"]').length;`), (x) => x === 1);
+    await inPanel(`root.querySelector('[data-action="save-as-macro"]').click(); return 1;`);
+    // Every row's box has the same name here, so the step keeps it. The page's "3 conversations
+    // archived." counts what the bulk step ticked, so it is not taken as Archive's proof.
+    await checkSoon('Save as macro makes one bulk step from the search and the clicks, then the Archive click with no counted proof',
+      () => inPanel(`
+        const steps = Array.from(root.querySelectorAll('.macro-step'));
+        const field = (step, name) => { const el = step.querySelector('[data-field="' + name + '"]'); return el ? el.value : null; };
+        const box = root.querySelector('.macro-problems');
+        return {
+          open: !root.getElementById('macro-editor-overlay').classList.contains('hidden'),
+          problems: box ? box.textContent.replace(/\\s+/g, ' ').trim() : '',
+          summaries: steps.map((s) => s.querySelector('.macro-step-summary-text').textContent),
+          rowHas: steps[0] ? field(steps[0], 'rowHas') : null
+        };`),
+      (x) => x.open && x.summaries.length === 2 && x.summaries[0] === 'Turn on every "Select conversation" checkbox whose row has "Netflix"'
+        && x.summaries[1] === 'Click "Archive" (button)' && x.rowHas === 'Netflix'
+        && /The page said "3 conversations archived\." after this step, which counts what the step that clicks many did/.test(x.problems));
+    await shoot('39-bulk-save-as-macro.png');
+    await mouseClick('[data-action="macro-editor-save"]');
+    const bulkSaved = await checkSoon('Save stores the bulk step and the Archive click', () => chrome.evaluate(worker, `ABChatShared.panelDataRepo.listMacros().then((rows) => {
+        const m = rows.find((r) => r.steps && r.steps[0] && r.steps[0].action === 'click_each' && r.steps[0].rowHas === 'Netflix');
+        return m ? { id: m.id, format: m.format, steps: m.steps.map((s) => s.action).join() } : null; })`),
+      (x) => !!x && x.format === 9 && x.steps === 'click_each,click', { timeout: 10000 });
+    await helpers.showTab('macros');
+    await checkSoon('the saved Netflix macro is listed with Run', () => inPanel(`return !!root.querySelector('#macros-list [data-action="macro-run"][data-macro-id="${bulkSaved.id}"]');`), (x) => x === true);
+    await mouseClick(`#macros-list [data-action="macro-run"][data-macro-id="${bulkSaved.id}"]`);
+    await checkSoon('the saved macro ticks the three Netflix rows and archives them',
+      async () => ({ card: await card(), page: await bulkInbox() }),
+      (x) => x.card.badge === 'Done' && x.card.steps.join() === 'ok,ok'
+        && x.page.boxes.slice(3).join('|') === 'Netflix New this week|Netflix Top picks|Netflix Continue watching'
+        && x.page.archived.slice(4).sort().join('|') === 'Netflix Continue watching|Netflix New this week|Netflix Top picks', { timeout: 30000 });
+    await openBulkSteps();
+    await wait(200);
+    await shoot('40-bulk-saved-macro-run.png');
   } finally {
     await chrome.close();
   }

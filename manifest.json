@@ -126,6 +126,7 @@
         "agent/observeRegions.js",
         "agent/pageViewRules.js",
         "agent/pageMessageRules.js",
+        "agent/clickEachRules.js",
         "agent/threadExpandRules.js",
         "agent/pageGuideRules.js",
         "agent/macroRules.js",

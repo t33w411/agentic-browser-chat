@@ -25,6 +25,7 @@
     'agent/observeRegions.js',
     'agent/pageViewRules.js',
     'agent/pageMessageRules.js',
+    'agent/clickEachRules.js',
     'agent/threadExpandRules.js',
     'agent/toolExec.js',
     'tools/flattenedContent.js',

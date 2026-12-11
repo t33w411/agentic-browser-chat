@@ -228,7 +228,7 @@ test('each malformed part is refused with a reason', function () {
     [{ startUrl: 'https://evil.test/' }, /start page must be on/],
     [{ slug: 'compact' }, /built-in command/],
     [{ title: '' }, /name is required/],
-    [{ format: 8 }, /newer format/],
+    [{ format: 10 }, /newer format/],
     [{ steps: [{ action: 'copy' }, { action: 'note', title: '  ' }] }, /needs the note's title/],
     [{ steps: [{ action: 'copy' }, { action: 'note', title: 'Notes for {pagetitle}' }] }, /\{pagetitle\} is not a value a note can use/],
     [{ steps: [{ action: 'note', title: '{page title}', body: '{copied}' }, { action: 'copy' }] }, /no step before it copies text/],
@@ -371,6 +371,36 @@ test('frame refs, drags and a move to another tab are reported, not saved', func
   assert.match(texts, /embedded frame/);
   assert.match(texts, /dragged/);
   assert.match(texts, /another tab/);
+});
+
+// Checked against the converter before click_each: it kept the Archive step and named no problem,
+// so the macro would archive whatever was ticked when it ran, with nothing ticked by the macro.
+test('a bulk click ends the draft, even one that stopped part way', function () {
+  function runWith(bulkResult) {
+    return [
+      { id: 1, role: 'user', content: 'Archive the newsletters' },
+      { id: 2, role: 'assistant', tool_calls: [call('a', 'page_observe', {})] },
+      toolMessage(3, 'a', { ok: true, page: { url: 'https://mail.test/' }, items: [{ ref: 1, role: 'checkbox', name: 'Select Kite' }, { ref: 9, role: 'button', name: 'Archive' }] }),
+      { id: 4, role: 'assistant', tool_calls: [call('b', 'page_act', { action: 'click', ref: 1 })] },
+      toolMessage(5, 'b', { ok: true, effect: 'clicked (synthetic); page reacted. Its checked state went from false to true, so it is now on.' }),
+      { id: 6, role: 'assistant', tool_calls: [call('c', 'page_act', { action: 'click_each', refs: [2, 3, 4] })] },
+      toolMessage(7, 'c', bulkResult),
+      { id: 8, role: 'assistant', tool_calls: [call('d', 'page_act', { action: 'click', ref: 9 })] },
+      toolMessage(9, 'd', { ok: true, effect: 'clicked (synthetic); page reacted' }),
+      { id: 10, role: 'assistant', content: 'Done.' }
+    ];
+  }
+  [
+    { ok: true, action: 'click_each', effect: 'clicked 3 of 3', clicked: [2, 3, 4] },
+    { ok: false, action: 'click_each', partial: true, effect: 'clicked 1 of 3. Stopped at ref 3', clicked: [2], stopped_at: { ref: 3, reason: 'x' }, not_clicked: [4] }
+  ].forEach(function (bulkResult) {
+    const built = rules.stepsFromRun(runWith(bulkResult), 10);
+    assert.deepStrictEqual(built.steps.map(function (step) { return step.target && step.target.name; }), ['Select Kite']);
+    assert.match(built.problems.map(function (problem) { return problem.text; }).join(' | '), /many controls at once/);
+  });
+  // A bulk click that clicked nothing changed nothing, so the steps after it are kept.
+  const quiet = rules.stepsFromRun(runWith({ ok: false, action: 'click_each', error: 'No bulk click is allowed yet', clicked: [] }), 10);
+  assert.deepStrictEqual(quiet.steps.map(function (step) { return step.target && step.target.name; }), ['Select Kite', 'Archive']);
 });
 
 test('fill becomes one step per field, and a commit with no proof is flagged', function () {
@@ -670,7 +700,7 @@ test('an Ask AI step keeps its instruction and model, and a note takes its answe
   assert.deepStrictEqual(checked.macro.steps[2], { action: 'ai', prompt: 'Translate it' }, 'any model other than the chat model reads as the helper model');
   assert.strictEqual(rules.describeStep(checked.macro.steps[1], checked.macro), 'Ask AI: "Summarize {page title} in five bullets" (chat model)');
   assert.strictEqual(rules.fillNote('{AI}\n{copied}', { ai: 'Short.', copied: 'Long.' }), 'Short.\nLong.');
-  assert.strictEqual(rules.FORMAT, 7);
+  assert.strictEqual(rules.FORMAT, 9);
 });
 
 test('a step can wait longer for its control to appear', function () {
@@ -1478,13 +1508,13 @@ test('an images step keeps its section, its smallest size and optional, and noth
   assert.deepStrictEqual(checked.macro.steps, [{ action: 'images', from: 'Gallery', minSize: 400, optional: true }, { action: 'images' }]);
   assert.strictEqual(rules.describeStep(checked.macro.steps[0], checked.macro), 'Save the images in "Gallery" to Downloads, skipping any under 400 px (skipped when not there)');
   assert.strictEqual(rules.describeStep(checked.macro.steps[1], checked.macro), 'Save the images on the page to Downloads');
-  assert.strictEqual(rules.FORMAT, 7);
+  assert.strictEqual(rules.FORMAT, 9);
   [[{ action: 'images', minSize: 2.5 }, /smallest size must be a whole number/], [{ action: 'images', minSize: 20000 }, /smallest size/], [{ action: 'images', from: 'x'.repeat(121) }, /section name is longer/]].forEach(function (entry) {
     const bad = rules.validateMacro(validMacro({ inputs: [], steps: [entry[0]] }));
     assert.strictEqual(bad.ok, false, JSON.stringify(entry[0]));
     assert.ok(bad.errors.some(function (error) { return entry[1].test(error); }), bad.errors.join('; '));
   });
-  const newer = rules.validateMacro(validMacro({ format: 8, inputs: [], steps: [{ action: 'images' }] }));
+  const newer = rules.validateMacro(validMacro({ format: 10, inputs: [], steps: [{ action: 'images' }] }));
   assert.ok(newer.errors.some(function (error) { return /newer format/.test(error); }));
 });
 
@@ -1527,4 +1557,272 @@ test('a page_download in the turn before counts as acting on the page when the u
     { id: 8, role: 'assistant', content: 'Done.' }
   ];
   assert.strictEqual(rules.turnStarts(messages, 8).guess, 1);
+});
+
+// ---- A click that ticks a box or picks a radio ----
+// Checked against the rules before format 8, rebuilt in a scratch copy: the converter wrote no
+// state, so "a click that ticks a box records that it leaves it on" fails, and with no
+// toggleAlreadySet the runner clicked a box an earlier run had ticked, which unticked it, and
+// clicked a radio already picked, which showed no change and failed the step.
+
+function groceryRun() {
+  const items = [
+    { ref: 2, role: 'checkbox', name: 'Bacon' },
+    { ref: 3, role: 'checkbox', name: 'Onion' },
+    { ref: 5, role: 'radio', name: 'Medium' },
+    { ref: 9, role: 'button', name: 'Help' }
+  ];
+  return [
+    { id: 1, role: 'user', content: 'Tick bacon, untick onion and pick medium.' },
+    { id: 2, role: 'assistant', content: '', tool_calls: [call('o', 'page_observe', {})] },
+    toolMessage(3, 'o', { ok: true, page: { url: 'https://httpbin.org/forms/post' }, items: items }),
+    { id: 4, role: 'assistant', content: '', tool_calls: [call('b', 'page_act', { action: 'click', ref: 2 })] },
+    toolMessage(5, 'b', { ok: true, effect: 'clicked (synthetic); page reacted. Its checked state went from false to true, so it is now on.', items: items }),
+    { id: 6, role: 'assistant', content: '', tool_calls: [call('n', 'page_act', { action: 'click', ref: 3 })] },
+    toolMessage(7, 'n', { ok: true, effect: 'clicked (synthetic); page reacted. Its checked state went from true to false, so it is now off.', items: items }),
+    { id: 8, role: 'assistant', content: '', tool_calls: [call('m', 'page_act', { action: 'click', ref: 5 })] },
+    toolMessage(9, 'm', { ok: true, effect: 'clicked (synthetic); page reacted. Its checked state went from false to true, so it is now on.', items: items }),
+    { id: 10, role: 'assistant', content: '', tool_calls: [call('h', 'page_act', { action: 'click', ref: 9 })] },
+    toolMessage(11, 'h', { ok: true, effect: 'clicked (synthetic); page reacted', items: items }),
+    { id: 12, role: 'assistant', content: 'Done.' }
+  ];
+}
+
+test('a click that ticks a box records that it leaves it on, and one that unticks it, off', function () {
+  const built = rules.stepsFromRun(groceryRun(), 12);
+  assert.deepStrictEqual(built.steps, [
+    { action: 'click', target: { name: 'Bacon', role: 'checkbox' }, state: 'on' },
+    { action: 'click', target: { name: 'Onion', role: 'checkbox' }, state: 'off' },
+    { action: 'click', target: { name: 'Medium', role: 'radio' }, state: 'on' },
+    { action: 'click', target: { name: 'Help', role: 'button' } }
+  ], 'a click that changed no toggle has no state');
+  assert.strictEqual(rules.toggleStateFromEffect('clicked (synthetic); page reacted. Its pressed state went from false to true, so it is now on.'), 'on');
+  assert.strictEqual(rules.toggleStateFromEffect('clicked. Its checked state went from false to mixed, so it is now partly on.'), '', 'partly on is neither');
+  const checked = rules.validateMacro(Object.assign(validMacro({ inputs: [], steps: built.steps }), { origin: built.origin, startUrl: built.startUrl }));
+  assert.strictEqual(checked.ok, true, checked.errors.join('; '));
+  assert.deepStrictEqual(checked.macro.steps.map(function (step) { return step.state || ''; }), ['on', 'off', 'on', '']);
+  assert.deepStrictEqual(checked.macro.steps.map(function (step) { return rules.describeStep(step, checked.macro); }),
+    ['Turn on "Bacon" (checkbox)', 'Turn off "Onion" (checkbox)', 'Pick "Medium" (radio)', 'Click "Help" (button)']);
+});
+
+test('a click step\'s state is on or off, and only a click step keeps one', function () {
+  const bad = rules.validateMacro(validMacro({ inputs: [], steps: [{ action: 'click', target: { name: 'Bacon' }, state: 'ticked' }] }));
+  assert.strictEqual(bad.ok, false);
+  assert.ok(bad.errors.some(function (error) { return /Step 1: "ticked" is not a state/.test(error); }), bad.errors.join('; '));
+  const other = rules.validateMacro(validMacro({ inputs: [], steps: [{ action: 'hover', target: { name: 'Bacon' }, state: 'on' }, { action: 'click', target: { name: 'Go' }, state: '' }] }));
+  assert.strictEqual(other.ok, true, other.errors.join('; '));
+  assert.deepStrictEqual(other.macro.steps, [{ action: 'hover', target: { name: 'Bacon' } }, { action: 'click', target: { name: 'Go' } }]);
+  assert.notStrictEqual(rules.fingerprint(validMacro({ inputs: [], steps: [{ action: 'click', target: { name: 'Bacon' }, state: 'on' }] })),
+    rules.fingerprint(validMacro({ inputs: [], steps: [{ action: 'click', target: { name: 'Bacon' } }] })), 'Update macro sees a changed state');
+});
+
+test('a run leaves out a click whose control is already as the step leaves it', function () {
+  const on = { action: 'click', target: { name: 'Bacon', role: 'checkbox' }, state: 'on' };
+  const off = { action: 'click', target: { name: 'Onion', role: 'checkbox' }, state: 'off' };
+  const plain = { action: 'click', target: { name: 'Bacon', role: 'checkbox' } };
+  const box = function (checked) { return { ok: true, ref: 4, role: 'checkbox', toggle: { checked: checked } }; };
+  assert.strictEqual(rules.toggleAlreadySet(on, box(true)), 'Already on, so it was not clicked.');
+  assert.strictEqual(rules.toggleAlreadySet(on, box(false)), '');
+  assert.strictEqual(rules.toggleAlreadySet(off, box(false)), 'Already off, so it was not clicked.');
+  assert.strictEqual(rules.toggleAlreadySet(off, box(true)), '');
+  assert.strictEqual(rules.toggleAlreadySet(on, box('mixed')), '', 'a box partly on is clicked');
+  assert.strictEqual(rules.toggleAlreadySet(plain, box(true)), '', 'a step from before format 8 does not say which way it went, so it is clicked');
+  const radio = function (checked) { return { ok: true, ref: 5, role: 'radio', toggle: { checked: checked } }; };
+  assert.strictEqual(rules.toggleAlreadySet({ action: 'click', target: { name: 'Medium', role: 'radio' } }, radio(true)), 'Already picked, so it was not clicked.',
+    'a radio is only ever picked by a click, so an old step needs no state');
+  assert.strictEqual(rules.toggleAlreadySet({ action: 'click', target: { name: 'Medium', role: 'radio' } }, radio(false)), '');
+  assert.strictEqual(rules.toggleAlreadySet({ action: 'click', target: { name: 'Star' }, state: 'on' }, { ok: true, role: 'button', toggle: { pressed: true } }), 'Already on, so it was not clicked.');
+  assert.strictEqual(rules.toggleAlreadySet(on, { ok: true, role: 'checkbox', toggle: null }), '', 'a control with no state is clicked');
+  assert.strictEqual(rules.toggleAlreadySet({ action: 'hover', target: { name: 'Bacon' }, state: 'on' }, box(true)), '');
+});
+
+// ---- A step that clicks many (click_each) ----
+// Checked against the rules before this step: validateMacro refused "click_each" as an unknown
+// action, eachMatches did not exist, and the converter stopped every draft at a bulk click with
+// "macros cannot do yet" and left a click on a find_text control out as one the run never named,
+// so each test below fails there.
+
+function eachMacro(step) {
+  return validMacro({ inputs: [], steps: [step] });
+}
+
+test('a click_each step keeps its kind, words, state and what to do when none matches, and nothing else', function () {
+  const checked = rules.validateMacro(eachMacro({
+    action: 'click_each', target: { role: 'Checkbox', within: ' Conversations ', nth: 2 }, rowHas: '  reddit ', state: 'on',
+    whenNone: 'continue', findTimeoutMs: 5000, expect: { textAppears: 'x' }, optional: true
+  }));
+  assert.strictEqual(checked.ok, true, checked.errors.join('; '));
+  assert.deepStrictEqual(checked.macro.steps[0], {
+    action: 'click_each', target: { role: 'checkbox', within: 'Conversations' }, rowHas: 'reddit', state: 'on', whenNone: 'continue', findTimeoutMs: 5000
+  });
+  assert.strictEqual(rules.describeStep(checked.macro.steps[0], checked.macro), 'Turn on every checkbox in "Conversations" whose row has "reddit" (carries on when none is there)');
+  const named = rules.validateMacro(eachMacro({ action: 'click_each', target: { role: 'button', name: 'Add to cart' }, rowHas: 'Product' }));
+  assert.strictEqual(rules.describeStep(named.macro.steps[0], named.macro), 'Click every "Add to cart" button whose row has "Product"');
+});
+
+test('a click_each step needs a kind and words, and never sends, saves, pays or deletes', function () {
+  [
+    [{ action: 'click_each', target: { name: 'Select' }, rowHas: 'reddit' }, /needs the kind of control/],
+    [{ action: 'click_each', target: { role: 'checkbox' }, rowHas: '   ' }, /needs the words every row/],
+    [{ action: 'click_each', target: { role: 'checkbox' }, rowHas: 'x'.repeat(121) }, /row words are longer/],
+    [{ action: 'click_each', target: { role: 'checkbox' }, rowHas: 'reddit', state: 'ticked' }, /is not a state/],
+    [{ action: 'click_each', target: { role: 'button', name: 'Delete' }, rowHas: 'reddit' }, /reads as a button that sends, saves, pays or deletes/],
+    [{ action: 'click_each', target: { role: 'button', name: 'Archive' }, rowHas: 'reddit', commit: true, expect: { textAppears: 'Archived' } }, /Put that click in a step of its own/],
+    [{ action: 'click_each', target: { role: 'checkbox' }, rowHas: 'reddit', findTimeoutMs: 90000 }, /wait for the controls must be/]
+  ].forEach(function (entry) {
+    const checked = rules.validateMacro(eachMacro(entry[0]));
+    assert.strictEqual(checked.ok, false, JSON.stringify(entry[0]));
+    assert.ok(checked.errors.some(function (error) { return entry[1].test(error); }), JSON.stringify(entry[0]) + ' gave ' + checked.errors.join('; '));
+  });
+  // A box named after deleting is still only a box: a step that says which way it goes may tick it.
+  assert.strictEqual(rules.validateMacro(eachMacro({ action: 'click_each', target: { role: 'checkbox', name: 'Delete after reading' }, rowHas: 'x', state: 'on' })).ok, true);
+  assert.strictEqual(rules.stepNeedsYes({ action: 'click_each', target: { role: 'button', name: 'Send' } }, 'Send', ''), false);
+});
+
+test('click_each picks every control of the kind whose row holds the words, and refuses a guess', function () {
+  const row = function (rowNumber, rowText, extra) {
+    return Object.assign({ role: 'checkbox', name: '', hint: '', regions: ['Conversations'], row: rowNumber, rowText: rowText }, extra || {});
+  };
+  const candidates = [
+    row(0, 'Reddit  Anthropic caught a model'),
+    row(0, 'Reddit  Anthropic caught a model', { role: 'button', name: 'Not starred' }),
+    row(1, 'Netflix  New this week'),
+    row(2, 'REDDIT  Why Opus talks German'),
+    row(-1, '', { name: 'Select every Reddit email', regions: ['Toolbar'] })
+  ];
+  assert.deepStrictEqual(rules.eachMatches(candidates, { target: { role: 'checkbox' }, rowHas: 'reddit' }).picked, [0, 3, 4]);
+  assert.deepStrictEqual(rules.eachMatches(candidates, { target: { role: 'checkbox', within: 'conversations' }, rowHas: 'reddit' }).picked, [0, 3]);
+  assert.deepStrictEqual(rules.eachMatches(candidates, { target: { role: 'button', name: 'Not starred' }, rowHas: 'reddit' }).picked, [1]);
+  // Two of the kind in one row: clicking either is a guess.
+  const twoInRow = rules.eachMatches(candidates.concat([row(2, 'REDDIT  Why Opus talks German')]), { target: { role: 'checkbox' }, rowHas: 'reddit' });
+  assert.deepStrictEqual(twoInRow.picked, []);
+  assert.strictEqual(twoInRow.error, 'two_in_row');
+  assert.match(twoInRow.rowText, /Why Opus/);
+  // More than 50: clicking the first 50 is a guess too.
+  const many = [];
+  for (let i = 0; i < 51; i++) many.push(row(i, 'Reddit ' + i));
+  assert.deepStrictEqual(rules.eachMatches(many, { target: { role: 'checkbox' }, rowHas: 'reddit' }), { picked: [], error: 'too_many', count: 51 });
+  assert.strictEqual(rules.eachMatches(many.slice(0, 50), { target: { role: 'checkbox' }, rowHas: 'reddit' }).picked.length, 50);
+  assert.strictEqual(rules.eachMatches(candidates, { target: { role: 'checkbox' }, rowHas: ' ' }).error, 'no_words');
+});
+
+test('click_each leaves out controls already as the step leaves them, and says so', function () {
+  const plan = rules.eachPlan({ state: 'on' }, [
+    { ref: 1, role: 'checkbox', toggle: { checked: true } },
+    { ref: 2, role: 'checkbox', toggle: { checked: false } },
+    { ref: 3, role: 'checkbox', toggle: { checked: false } }
+  ]);
+  assert.deepStrictEqual(plan.todo.map(function (match) { return match.ref; }), [2, 3]);
+  assert.strictEqual(plan.already, 1);
+  assert.strictEqual(rules.eachPlan({}, [{ ref: 1, role: 'checkbox', toggle: { checked: true } }]).todo.length, 1, 'a step with no state clicks every match');
+  assert.strictEqual(rules.eachDetail({ state: 'on' }, ['Reddit one', 'Reddit two', 'Reddit three', 'Reddit four'], 1),
+    'Turned on 4: "Reddit one", "Reddit two", "Reddit three" and 1 more. 1 was already on, so it was not clicked.');
+});
+
+// A Gmail run as the user's test made it: a search, one single click, a bulk click refused for
+// want of a second, the second single click, the bulk click, then Archive.
+function redditRun(options) {
+  const opts = options || {};
+  const box = function (ref, subject, checked) {
+    return { ref: ref, role: 'checkbox', name: 'Sent only to me, unread, Reddit, "' + subject + '", Dec 9', state: { checked: Boolean(checked) } };
+  };
+  const rows = [[81, 82, 'Anthropic caught a model'], [113, 114, 'Why Opus talks German'], [129, 130, 'Claude Profiles'], [173, 174, 'Opus Max'], [207, 208, 'New restrictions']];
+  const matches = rows.map(function (entry) {
+    return { snippet: 'Reddit', ref: entry[0], role: 'row', name: 'Reddit "' + entry[2] + '"', controls: [box(entry[1], entry[2], opts.alreadyTicked === entry[1]), { ref: entry[1] + 1, role: 'button', name: 'Not starred' }] };
+  });
+  const ticked = 'clicked (synthetic); page reacted. Its checked state went from false to true, so it is now on.';
+  const bulkRefs = opts.bulkRefs || [130, 174, 208];
+  return [
+    { id: 1, role: 'user', content: 'tick all reddit posts and archive them' },
+    { id: 2, role: 'assistant', tool_calls: [call('a', 'page_read', { mode: 'find_text', query: 'reddit', limit: 50 })] },
+    toolMessage(3, 'a', { ok: true, mode: 'find_text', query: 'reddit', count: 5, actionable: 5, matches: matches }),
+    { id: 4, role: 'assistant', tool_calls: [call('b', 'page_act', { action: 'click', ref: 82 })] },
+    toolMessage(5, 'b', { ok: true, action: 'click', effect: ticked, page: { url: 'https://mail.google.com/mail/u/0/#inbox' }, items: [{ ref: 227, role: 'button', name: 'Archive' }] }),
+    { id: 6, role: 'assistant', tool_calls: [call('c', 'page_act', { action: 'click_each', refs: [114, 130] })] },
+    toolMessage(7, 'c', { ok: false, action: 'click_each', error: 'Only one single click shows how these controls behave so far, and a bulk click needs two.' }),
+    { id: 8, role: 'assistant', tool_calls: [call('d', 'page_act', { action: 'click', ref: 114 })] },
+    toolMessage(9, 'd', { ok: true, action: 'click', effect: ticked, click_each_ready: true, page: { url: 'https://mail.google.com/mail/u/0/#inbox' }, items: [] }),
+    { id: 10, role: 'assistant', tool_calls: [call('e', 'page_act', { action: 'click_each', refs: bulkRefs })] },
+    toolMessage(11, 'e', Object.assign({ ok: true, action: 'click_each', effect: 'clicked ' + bulkRefs.length, clicked: bulkRefs, page: { url: 'https://mail.google.com/mail/u/0/#inbox' }, items: [] }, opts.bulkExtra || {})),
+    { id: 12, role: 'assistant', tool_calls: [call('f', 'page_act', { action: 'click', ref: 227 })] },
+    toolMessage(13, 'f', { ok: true, action: 'click', effect: 'clicked (synthetic); page reacted', messages: [{ text: 'Conversation archived.' }] }),
+    { id: 14, role: 'assistant', content: 'Ticked all 5 and archived them.' }
+  ];
+}
+
+test('a bulk click after two single clicks becomes one step that picks rows by the search\'s words', function () {
+  const built = rules.stepsFromRun(redditRun(), 14);
+  assert.deepStrictEqual(built.steps[0], { action: 'click_each', target: { role: 'checkbox' }, rowHas: 'reddit', state: 'on' });
+  assert.strictEqual(built.steps[1].action, 'click');
+  assert.deepStrictEqual(built.steps[1].target, { name: 'Archive', role: 'button' });
+  assert.strictEqual(built.steps.length, 2, 'the two single clicks are part of the bulk step, not steps of their own');
+  assert.deepStrictEqual(built.problems, []);
+  assert.strictEqual(built.startUrl, 'https://mail.google.com/mail/u/0/#inbox');
+});
+
+test('a bulk click that left rows of its search alone says each run clicks them all', function () {
+  const built = rules.stepsFromRun(redditRun({ bulkRefs: [130, 174] }), 14);
+  assert.strictEqual(built.steps[0].rowHas, 'reddit');
+  assert.strictEqual(built.problems.length, 1);
+  assert.strictEqual(built.problems[0].step, 1);
+  assert.match(built.problems[0].text, /listed 5 rows with a control like these, and the run clicked 4\. Each run clicks every row with "reddit"/);
+  // A row left alone because it was already ticked is one the step leaves alone too.
+  const already = rules.stepsFromRun(redditRun({ bulkRefs: [130, 174], alreadyTicked: 208 }), 14);
+  assert.deepStrictEqual(already.problems, []);
+});
+
+test('a bulk click picked by reading the page has no words, and Save refuses it until some are typed', function () {
+  const messages = redditRun();
+  // The same controls, listed by a plain page_observe rather than a search.
+  messages[1] = { id: 2, role: 'assistant', tool_calls: [call('a', 'page_observe', {})] };
+  const found = JSON.parse(messages[2].content);
+  messages[2] = toolMessage(3, 'a', { ok: true, page: { url: 'https://mail.google.com/mail/u/0/#inbox' }, items: [].concat.apply([], found.matches.map(function (match) { return match.controls; })) });
+  const built = rules.stepsFromRun(messages, 14);
+  assert.deepStrictEqual(built.steps[0], { action: 'click_each', target: { role: 'checkbox' }, state: 'on' });
+  assert.match(built.problems[0].text, /picked these controls by reading the page/);
+  const saved = rules.validateMacro({ title: 'Archive reddit', slug: 'archive-reddit', origin: 'https://mail.google.com', steps: built.steps, inputs: built.inputs });
+  assert.ok(saved.errors.some(function (error) { return /Step 1 needs the words every row it clicks holds/.test(error); }), saved.errors.join('; '));
+});
+
+test('the rest of a batch sent again joins the step, and a bulk click with too few single clicks still ends the draft', function () {
+  const messages = redditRun({ bulkRefs: [130], bulkExtra: { ok: true, not_clicked: [174, 208], effect: 'clicked 1 of 3. The 60 seconds ran out.' } });
+  messages.splice(11, 0,
+    { id: 111, role: 'assistant', tool_calls: [call('g', 'page_act', { action: 'click_each', refs: [174, 208] })] },
+    toolMessage(112, 'g', { ok: true, action: 'click_each', effect: 'clicked 2 of 2', clicked: [174, 208], items: [] }));
+  const built = rules.stepsFromRun(messages, 14);
+  assert.deepStrictEqual(built.steps.map(function (step) { return step.action; }), ['click_each', 'click']);
+  assert.deepStrictEqual(built.problems, []);
+  // Without the second single click there is no pattern to copy, so the steps after it go too.
+  const short = redditRun();
+  short.splice(7, 2);
+  const shortBuilt = rules.stepsFromRun(short, 14);
+  assert.deepStrictEqual(shortBuilt.steps.map(function (step) { return step.action; }), ['click']);
+  assert.match(shortBuilt.problems[0].text, /without the two single clicks a bulk click copies/);
+});
+
+test('a click on a control a find_text listed is a step', function () {
+  const messages = [
+    { id: 1, role: 'user', content: 'Open the Kite email' },
+    { id: 2, role: 'assistant', tool_calls: [call('a', 'page_read', { mode: 'find_text', query: 'Kite' })] },
+    toolMessage(3, 'a', { ok: true, mode: 'find_text', matches: [{ snippet: 'Kite', ref: 7, role: 'link', name: 'Kite newsletter' }] }),
+    { id: 4, role: 'assistant', tool_calls: [call('b', 'page_act', { action: 'click', ref: 7 })] },
+    toolMessage(5, 'b', { ok: true, effect: 'clicked (synthetic); page reacted', page: { url: 'https://mail.test/' } }),
+    { id: 6, role: 'assistant', content: 'Opened.' }
+  ];
+  const built = rules.stepsFromRun(messages, 6);
+  assert.deepStrictEqual(built.steps.map(function (step) { return step.target; }), [{ name: 'Kite newsletter', role: 'link' }]);
+  assert.deepStrictEqual(built.problems, []);
+});
+
+test('after a bulk step, a message holding a count is not taken as proof, and the review screen says so', function () {
+  const messages = redditRun();
+  messages[12] = toolMessage(13, 'f', { ok: true, action: 'click', effect: 'clicked (synthetic); page reacted', messages: [{ text: '5 conversations archived.' }] });
+  const built = rules.stepsFromRun(messages, 14);
+  assert.strictEqual(built.steps[1].expect, undefined);
+  assert.strictEqual(built.problems.length, 1);
+  assert.strictEqual(built.problems[0].step, 2);
+  assert.match(built.problems[0].text, /The page said "5 conversations archived\." after this step, which counts what the step that clicks many did/);
+  // With no bulk step before it, a count is still a proof, as before.
+  const single = rules.expectFromAct({ messages: [{ text: '5 conversations archived.' }] }, '', []);
+  assert.deepStrictEqual(single, { textAppears: '5 conversations archived.' });
 });

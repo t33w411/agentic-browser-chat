@@ -12,12 +12,12 @@
   // to the LLM turn. The read-only tools write none. page_guide changes nothing, but its card answers
   // the chat it came from, so it needs the chat id.
   const CHAT_SCOPED_TOOLS_FOR_PAGE_TOOL_RUNNER = { page_act: 1, page_spreadsheet: 1, page_layout: 1, page_guide: 1 };
-  // A macro run's find, wait and copy steps (offscreen/macroRun.js). The agent's page_save sends
+  // A macro run's find, find-every (a click_each step), wait and copy steps (offscreen/macroRun.js). The agent's page_save sends
   // __macro_copy__ too: it copies here and saves in the agent loop, so every tab's panel hears of the
   // new clip or note, this one included. None is a model tool, so they go to ABChatAgent.macroOps
   // rather than executeTool, and a stop reaches them like a page_act; a copy can scroll a section for
   // two minutes.
-  const MACRO_OPS_FOR_PAGE_TOOL_RUNNER = { __macro_find__: 'find', __macro_wait__: 'wait', __macro_copy__: 'copy' };
+  const MACRO_OPS_FOR_PAGE_TOOL_RUNNER = { __macro_find__: 'find', __macro_find_each__: 'findEach', __macro_wait__: 'wait', __macro_copy__: 'copy' };
 
   // page_act and page_spreadsheet calls the agent loop has running in this document, and page_read
   // calls with expand, each with the switch that stops it. The loop's own abort never reaches this

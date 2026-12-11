@@ -2646,12 +2646,15 @@
   // returns the texts; every exit from page_act after start must call it.
   function startPageMessageWatchForToolExec(rulesForWatch) {
     var seenForWatch = [];
-    var idleWatch = { stop: function () { return seenForWatch; } };
+    var idleWatch = { stop: function () { return seenForWatch; }, lastSeenAt: function () { return 0; } };
     if (!rulesForWatch || typeof MutationObserver !== 'function' || typeof document === 'undefined' || !document.body) return idleWatch;
     var lastTextForWatch = (typeof WeakMap !== 'undefined') ? new WeakMap() : null;
     var fullForWatch = false;
+    // When a message last appeared or changed, kept after the list is full: a click_each waits on
+    // it (waitForBatchMessagesQuietForToolExec), and a 50-click batch can fill the list.
+    var lastSeenAtForWatch = 0;
     function noteForWatch(elForNote) {
-      if (fullForWatch || !elForNote || elForNote.nodeType !== 1) return;
+      if (!elForNote || elForNote.nodeType !== 1) return;
       var targetForNote = null;
       try {
         targetForNote = elForNote.matches(rulesForWatch.SELECTOR) ? elForNote : elForNote.closest(rulesForWatch.SELECTOR);
@@ -2664,11 +2667,13 @@
         if (lastTextForWatch.get(targetForNote) === textForNote) return;
         lastTextForWatch.set(targetForNote, textForNote);
       }
+      lastSeenAtForWatch = Date.now();
+      if (fullForWatch) return;
       seenForWatch.push(textForNote);
       if (seenForWatch.length >= rulesForWatch.LIMITS.watched) fullForWatch = true;
     }
     function handleForWatch(recordsForWatch) {
-      for (var iForRecord = 0; iForRecord < recordsForWatch.length && iForRecord < 500 && !fullForWatch; iForRecord++) {
+      for (var iForRecord = 0; iForRecord < recordsForWatch.length && iForRecord < 500; iForRecord++) {
         var recordForWatch = recordsForWatch[iForRecord];
         if (recordForWatch.type === 'childList') {
           for (var jForAdded = 0; jForAdded < recordForWatch.addedNodes.length && jForAdded < 50; jForAdded++) {
@@ -2688,6 +2693,7 @@
     }
     var stoppedForWatch = false;
     return {
+      lastSeenAt: function () { return lastSeenAtForWatch; },
       stop: function () {
         if (stoppedForWatch) return seenForWatch;
         stoppedForWatch = true;
@@ -2696,6 +2702,26 @@
         return seenForWatch;
       }
     };
+  }
+
+  // After a click_each, a page can still be catching up on a status line it changes on every click.
+  // Gmail's "N selected" ran two clicks behind, so a batch that ticked 9 emails reported "7
+  // selected". When the watch saw a message during the batch, wait until none has appeared or
+  // changed for a second, at most 3 seconds. A batch that showed no message waits for nothing.
+  // Gmail shows its counts one after another, so a long batch can be further behind than that;
+  // false means the page was still changing them at the cap, and the result says so.
+  var BATCH_MESSAGE_QUIET_MS_FOR_TOOL_EXEC = 1000;
+  var BATCH_MESSAGE_CAP_MS_FOR_TOOL_EXEC = 3000;
+
+  async function waitForBatchMessagesQuietForToolExec(watchForQuiet, signalForQuiet) {
+    if (!watchForQuiet || typeof watchForQuiet.lastSeenAt !== 'function' || !watchForQuiet.lastSeenAt()) return true;
+    var startedForQuiet = Date.now();
+    while (Date.now() - startedForQuiet < BATCH_MESSAGE_CAP_MS_FOR_TOOL_EXEC) {
+      if (isAbortedForToolExec(signalForQuiet)) return true;
+      if (Date.now() - watchForQuiet.lastSeenAt() >= BATCH_MESSAGE_QUIET_MS_FOR_TOOL_EXEC) return true;
+      await delayForPageActRefToolExec(100);
+    }
+    return Date.now() - watchForQuiet.lastSeenAt() >= BATCH_MESSAGE_QUIET_MS_FOR_TOOL_EXEC;
   }
 
   // The messages field for a page_act result, or null. pre is snapshotPageMessagesForToolExec from
@@ -3620,6 +3646,8 @@
   }
 
   function resetObserveRegistryForToolExec() {
+    // The shown set being replaced is what the last result showed; a later click may still use it.
+    archiveShownRefsForToolExec();
     observeRegistryForToolExec.snapshotId += 1;
     observeRegistryForToolExec.url = (typeof window !== 'undefined' && window.location) ? window.location.href : '';
     observeRegistryForToolExec.builtAt = Date.now();
@@ -3635,7 +3663,8 @@
   // numbers are stable per element, so an earlier ref still names the same element. A model told
   // to call after with a ref from one result made a name_filter call first, and its next two after
   // calls were refused because that ref was no longer in the latest result. page_act does not use
-  // this; acting on a ref from an older result is where a wrong element does damage.
+  // this map, which also holds controls a find_text registered and never showed; its clicks use
+  // earlierClickableRefsForToolExec below.
   var EARLIER_SHOWN_CAP_FOR_TOOL_EXEC = 5000;
   var earlierShownRefsForToolExec = new Map();
 
@@ -3662,6 +3691,114 @@
     if (!entryForLookup) return null;
     var elForLookup = entryForLookup.ref ? entryForLookup.ref.deref() : entryForLookup.el;
     return { el: elForLookup || null, region: entryForLookup.region };
+  }
+
+  // ---- Refs from earlier results, for page_act click and click_each ----
+  //
+  // Every control a result showed the model on this page, with what it read then, kept when the
+  // next snapshot replaces the shown set. After a click the result lists only the 40 controls
+  // around it, so refs from the find_text before it stopped working: in a Gmail run, 4 of 18 calls
+  // were clicks refused for that and 4 more were lookups to get the refs back. A click may use an
+  // earlier ref while its control is still on the page and visible, the address is the same, and
+  // it reads the same as when it was shown (its name, or for a control with no name, its icon hint
+  // and row text). A list that reuses a row's element for another item as it scrolls gives that
+  // element another name, so the old ref is refused instead of clicking the other item. Only a
+  // result's final shown set is kept, never the up to 200 controls a find_text registers behind the
+  // matches it returns, so a ref the model was never shown is refused as before.
+  var EARLIER_CLICKABLE_CAP_FOR_TOOL_EXEC = 2000;
+  var earlierClickableRefsForToolExec = new Map();
+
+  function archiveShownRefsForToolExec() {
+    var shownForArchive = observeRegistryForToolExec.shownRefs;
+    if (!shownForArchive || !shownForArchive.size) return;
+    var urlForArchive = observeRegistryForToolExec.url || '';
+    var hasWeakRefForArchive = typeof WeakRef !== 'undefined';
+    shownForArchive.forEach(function (refForArchive) {
+      var descForArchive = observeRegistryForToolExec.refs[String(refForArchive)];
+      if (!descForArchive || !descForArchive.el) return;
+      var keyForArchive = Number(refForArchive);
+      if (earlierClickableRefsForToolExec.has(keyForArchive)) earlierClickableRefsForToolExec.delete(keyForArchive);
+      earlierClickableRefsForToolExec.set(keyForArchive, {
+        elRef: hasWeakRefForArchive ? new WeakRef(descForArchive.el) : null,
+        el: hasWeakRefForArchive ? null : descForArchive.el,
+        url: urlForArchive,
+        category: descForArchive.category || '',
+        role: descForArchive.role || '',
+        label: descForArchive.label || '',
+        hint: descForArchive.hint || '',
+        row: descForArchive.row || ''
+      });
+    });
+    var overForArchive = earlierClickableRefsForToolExec.size - EARLIER_CLICKABLE_CAP_FOR_TOOL_EXEC;
+    if (overForArchive > 0) {
+      var keysForArchive = earlierClickableRefsForToolExec.keys();
+      for (var dIdxForArchive = 0; dIdxForArchive < overForArchive; dIdxForArchive++) {
+        earlierClickableRefsForToolExec.delete(keysForArchive.next().value);
+      }
+    }
+  }
+
+  // A ref an earlier result showed, for a click. null when no result on this page showed it, so the
+  // caller's own refusal stands. Otherwise { ok: true, el, descriptor }, with the ref put back in the
+  // current registry and shown set so the action reads it like a listed ref, or { ok: false } with
+  // stale (gone, hidden, or the page moved to another address) or renamed { was, now }.
+  function resolveEarlierClickableRefForToolExec(refValueForEarlier) {
+    var entryForEarlier = earlierClickableRefsForToolExec.get(Number(refValueForEarlier));
+    if (!entryForEarlier) return null;
+    var elForEarlier = entryForEarlier.elRef ? entryForEarlier.elRef.deref() : entryForEarlier.el;
+    if (!elForEarlier || !elForEarlier.isConnected) return { ok: false, stale: true };
+    // display: none (a view the page has hidden) has no boxes. Opacity is not checked, since many
+    // styled checkboxes are a transparent native input under a drawn box.
+    try {
+      if (!elForEarlier.getClientRects().length) return { ok: false, stale: true };
+      var styleForEarlier = window.getComputedStyle ? window.getComputedStyle(elForEarlier) : null;
+      if (styleForEarlier && (styleForEarlier.visibility === 'hidden' || styleForEarlier.visibility === 'collapse')) return { ok: false, stale: true };
+    } catch (eVisibleForEarlier) {
+      return { ok: false, stale: true };
+    }
+    if (entryForEarlier.url !== ((typeof location !== 'undefined') ? location.href : '')) return { ok: false, stale: true };
+    var itemNowForEarlier = null;
+    try {
+      itemNowForEarlier = buildObserveItemForToolExec(elForEarlier, entryForEarlier.category, Number(refValueForEarlier), true);
+    } catch (eItemForEarlier) {
+      return { ok: false, stale: true };
+    }
+    var labelNowForEarlier = itemNowForEarlier.name || itemNowForEarlier.value || itemNowForEarlier.text || '';
+    var hintNowForEarlier = itemNowForEarlier.hint || '';
+    var rowNowForEarlier = itemNowForEarlier.row || '';
+    if (labelNowForEarlier !== entryForEarlier.label || hintNowForEarlier !== entryForEarlier.hint || rowNowForEarlier !== entryForEarlier.row) {
+      return {
+        ok: false,
+        renamed: true,
+        was: entryForEarlier.label || entryForEarlier.row || entryForEarlier.hint,
+        now: labelNowForEarlier || rowNowForEarlier || hintNowForEarlier
+      };
+    }
+    var descriptorForEarlier = {
+      el: elForEarlier,
+      selector: itemNowForEarlier._selector,
+      fingerprint: itemNowForEarlier._fingerprint,
+      category: entryForEarlier.category,
+      role: itemNowForEarlier.role || entryForEarlier.role,
+      label: labelNowForEarlier,
+      hint: hintNowForEarlier,
+      row: rowNowForEarlier
+    };
+    observeRegistryForToolExec.refs[String(Number(refValueForEarlier))] = descriptorForEarlier;
+    observeRegistryForToolExec.shownRefs.add(Number(refValueForEarlier));
+    return { ok: true, el: elForEarlier, descriptor: descriptorForEarlier, earlier: true };
+  }
+
+  // The sentence a refused click starts with when the latest result left its ref out and an earlier
+  // one showed it but it changed. '' when the refusal is not that.
+  function renamedRefReasonForToolExec(refForRenamed, resolvedForRenamed) {
+    if (!resolvedForRenamed || !resolvedForRenamed.renamed) return '';
+    var clipForRenamed = function (textForClip) {
+      var textForRenamed = String(textForClip || '').replace(/\s+/g, ' ').trim();
+      return textForRenamed.length > 80 ? textForRenamed.slice(0, 79) + '…' : textForRenamed;
+    };
+    return 'Ref ' + refForRenamed + ' was shown to you as "' + (clipForRenamed(resolvedForRenamed.was) || '(no name)') +
+      '" but now reads "' + (clipForRenamed(resolvedForRenamed.now) || '(no name)') + '", so it may be another item now, and nothing was clicked.';
   }
 
   // Occlusion hit-test at snapshot-build time. An element is "covered" when the topmost
@@ -5627,15 +5764,23 @@
   // Resolve a ref to a live element + stored descriptor. Self-heals: if the stored node
   // detached, re-locate by its selector and re-verify the stored fingerprint. Returns
   // { ok, el, descriptor } or { ok:false, unknown|stale } when it cannot be resolved.
-  function resolveObserveRefForToolExec(refValueForResolve) {
+  // optionsForResolve.earlier: a click, which may also use a ref an earlier result on this page
+  // showed (resolveEarlierClickableRefForToolExec). Every other action takes only the latest refs.
+  function resolveObserveRefForToolExec(refValueForResolve, optionsForResolve) {
+    var allowEarlierForResolve = !!(optionsForResolve && optionsForResolve.earlier);
     var descriptorForResolve = observeRegistryForToolExec.refs[String(refValueForResolve)];
-    if (!descriptorForResolve) return { ok: false, unknown: true };
+    if (!descriptorForResolve) {
+      var earlierUnknownForResolve = allowEarlierForResolve ? resolveEarlierClickableRefForToolExec(refValueForResolve) : null;
+      return earlierUnknownForResolve || { ok: false, unknown: true };
+    }
     // A registered-but-unshown ref must not be actionable: it was never surfaced to the model, so
     // acting on it is a guess that would otherwise silently hit an unknown element (no stale error,
-    // because the ref does resolve). Reject it and let the caller re-observe.
+    // because the ref does resolve). Reject it and let the caller re-observe, unless an earlier
+    // result showed it and a click may use that.
     var shownSetForResolve = observeRegistryForToolExec.shownRefs;
     if (shownSetForResolve && !shownSetForResolve.has(Number(refValueForResolve))) {
-      return { ok: false, not_shown: true };
+      var earlierUnshownForResolve = allowEarlierForResolve ? resolveEarlierClickableRefForToolExec(refValueForResolve) : null;
+      return earlierUnshownForResolve || { ok: false, not_shown: true };
     }
     var elForResolve = descriptorForResolve.el;
     if (elForResolve && elForResolve.isConnected) {
@@ -6177,7 +6322,8 @@
       if (trustedForClick.result && trustedForClick.result.no_observable_change) {
         return { ok: true, summary: 'clicked (synthetic, then trusted); no observable change after either' };
       }
-      return { ok: true, summary: 'clicked (trusted, escalated after synthetic no-op)' };
+      // path tells a later click_each that this control needs the trusted click.
+      return { ok: true, summary: 'clicked (trusted, escalated after synthetic no-op)', path: 'trusted' };
     }
     return {
       ok: false,
@@ -7249,6 +7395,381 @@
     if (snapshotForWindow.omitted) targetForWindow.omitted = snapshotForWindow.omitted;
   }
 
+  // ---- click_each: one kind of control clicked many times (agent/clickEachRules.js) ----
+  //
+  // The last single clicks that show a bulk click how a control of one kind behaves on this page.
+  // A page_act click sets it, a scroll and a click_each that went as the clicks did keep it, and
+  // every other page_act action clears it. Each frame's copy keeps its own, and a new copy of the
+  // content scripts starts with none.
+  var clickProofForToolExec = null;
+
+  function clickEachRulesForToolExec() {
+    return (globalScopeForToolExec.ABChatAgent || {}).clickEachRules || null;
+  }
+
+  // The run a proof belongs to, so one run's clicks never unlock another run's bulk click.
+  function clickProofKeyForToolExec(contextForProofKey) {
+    var ctxForProofKey = contextForProofKey || {};
+    if (ctxForProofKey.runId != null && ctxForProofKey.runId !== '') return 'run:' + String(ctxForProofKey.runId);
+    return 'chat:' + String(ctxForProofKey.chatId != null ? ctxForProofKey.chatId : '');
+  }
+
+  // The tag names from a control's row down to the control, such as "TD>DIV>INPUT", or '' when it
+  // sits in no row. A row's checkbox and its star have different paths.
+  function rowSlotPathForToolExec(elForSlotPath, rowElForSlotPath) {
+    if (!elForSlotPath || !rowElForSlotPath) return '';
+    var partsForSlotPath = [];
+    var curForSlotPath = elForSlotPath;
+    while (curForSlotPath && curForSlotPath !== rowElForSlotPath && partsForSlotPath.length < 12) {
+      partsForSlotPath.unshift(curForSlotPath.tagName || '');
+      curForSlotPath = curForSlotPath.parentElement;
+    }
+    return curForSlotPath === rowElForSlotPath ? partsForSlotPath.join('>') : '';
+  }
+
+  // A row's text as rowContextForObserve reads it for a control inside it, read fresh: a row the
+  // page drew again is a new element with nothing cached.
+  function rowTextOfRowForToolExec(rowElForRowText) {
+    try {
+      var rawForRowText = rowElForRowText.textContent || '';
+      if (rawForRowText.length > ROW_SOURCE_TEXT_MAX_FOR_OBSERVE) return '';
+      return normalizeTextForPageQuery(rowElForRowText.innerText || rawForRowText, ROW_TEXT_CAP_FOR_OBSERVE);
+    } catch (eRowText) {
+      return '';
+    }
+  }
+
+  // What kind of control el is, as plain values for agent/clickEachRules.js, with its row and its
+  // toggle state now. entry is its registry entry, for the role, name and hint the model was shown.
+  // The row's own class is left out, since many pages mark a ticked row with one.
+  function clickShapeForToolExec(elForClickShape, entryForClickShape) {
+    var entryForShape = entryForClickShape || {};
+    var rowElForShape = null;
+    try {
+      rowElForShape = elForClickShape.parentElement ? elForClickShape.parentElement.closest(ROW_CONTAINER_SELECTOR_FOR_OBSERVE) : null;
+    } catch (eRowForShape) { rowElForShape = null; }
+    var listElForShape = rowElForShape ? rowElForShape.parentElement : null;
+    var toggleForShape = readToggleStateForToolExec(elForClickShape);
+    return {
+      shape: {
+        tag: elForClickShape.tagName || '',
+        type: elForClickShape.tagName === 'INPUT' ? String(elForClickShape.type || '').toLowerCase() : '',
+        role: entryForShape.role || '',
+        hint: entryForShape.hint || '',
+        name: entryForShape.label || '',
+        toggleKey: toggleForShape ? Object.keys(toggleForShape).sort().join(',') : '',
+        rowKind: rowElForShape ? rowElForShape.tagName + '|' + (rowElForShape.getAttribute('role') || '') : '',
+        listKey: listElForShape
+          ? listElForShape.tagName + '|' + (listElForShape.getAttribute('role') || '') + '|' + (listElForShape.getAttribute('class') || '')
+          : '',
+        slot: rowSlotPathForToolExec(elForClickShape, rowElForShape)
+      },
+      rowEl: rowElForShape,
+      toggle: toggleForShape
+    };
+  }
+
+  // The control that took a clicked control's place when the page drew it again (Gmail draws a new
+  // star). Looked for in the row it sat in, or, when the row was drawn again too, in the row now at
+  // its spot with the same text. { copy, rowGone }: copy is null unless exactly one control fits,
+  // and rowGone says the row left the page with no row of the same text in its place.
+  function findRedrawnCopyForToolExec(placeForCopy, shapeForCopy) {
+    if (!placeForCopy || !shapeForCopy || !placeForCopy.rowEl) return { copy: null, rowGone: false };
+    var rowForCopy = placeForCopy.rowEl.isConnected ? placeForCopy.rowEl : null;
+    if (!rowForCopy && placeForCopy.rowText) {
+      var pointForCopy = locateActedPlaceForToolExec(placeForCopy);
+      var hitRowForCopy = null;
+      try {
+        var hitForCopy = pointForCopy ? document.elementFromPoint(pointForCopy.x, pointForCopy.y) : null;
+        hitRowForCopy = hitForCopy && hitForCopy.closest ? hitForCopy.closest(ROW_CONTAINER_SELECTOR_FOR_OBSERVE) : null;
+      } catch (eHitForCopy) { hitRowForCopy = null; }
+      if (hitRowForCopy && rowTextOfRowForToolExec(hitRowForCopy) === placeForCopy.rowText) rowForCopy = hitRowForCopy;
+    }
+    if (!rowForCopy) return { copy: null, rowGone: true };
+    var fitsForCopy = [];
+    var candidatesForCopy = rowForCopy.getElementsByTagName(shapeForCopy.tag || '*');
+    for (var cIdxForCopy = 0; cIdxForCopy < candidatesForCopy.length && fitsForCopy.length < 2; cIdxForCopy++) {
+      var candidateForCopy = candidatesForCopy[cIdxForCopy];
+      if (rowSlotPathForToolExec(candidateForCopy, rowForCopy) !== shapeForCopy.slot) continue;
+      if (shapeForCopy.type && String(candidateForCopy.type || '').toLowerCase() !== shapeForCopy.type) continue;
+      // The registry gives a hint only to a control with no name, so a named control's hint is ''
+      // and says nothing about its copy.
+      if (shapeForCopy.hint && String(controlHintForObserve(candidateForCopy) || '') !== String(shapeForCopy.hint)) continue;
+      fitsForCopy.push(candidateForCopy);
+    }
+    return { copy: fitsForCopy.length === 1 ? fitsForCopy[0] : null, rowGone: false };
+  }
+
+  // A page_act click, offered to the proof once its result is known. It replaces the proof, or
+  // clears it when the click cannot be one, and says whether this click made a pair.
+  function recordClickProofForToolExec(priorForRecord, contextForRecord, shapeInfoForRecord, elForRecord, resultForRecord) {
+    var rulesForRecord = clickEachRulesForToolExec();
+    if (!rulesForRecord || !shapeInfoForRecord || !elForRecord) return { state: null, ready: false };
+    return rulesForRecord.recordClick(priorForRecord, {
+      key: clickProofKeyForToolExec(contextForRecord),
+      url: typeof location !== 'undefined' ? location.href : '',
+      el: elForRecord,
+      rowEl: shapeInfoForRecord.rowEl,
+      shape: shapeInfoForRecord.shape,
+      result: resultForRecord
+    });
+  }
+
+  async function pageActClickEachForToolExec(argsForEach, contextForEach, telemetryForEach) {
+    var rulesForEach = clickEachRulesForToolExec();
+    if (!rulesForEach) {
+      return { ok: false, action: 'click_each', error: 'Bulk clicks are not available on this page. Click the controls one at a time with action click.' };
+    }
+    var checkedRefsForEach = rulesForEach.checkRefs(argsForEach.refs);
+    if (!checkedRefsForEach.ok) return { ok: false, action: 'click_each', error: checkedRefsForEach.error };
+    var proofForEach = clickProofForToolExec;
+    var patternResultForEach = rulesForEach.patternOf(proofForEach, clickProofKeyForToolExec(contextForEach), location.href);
+    if (!patternResultForEach.ok) return { ok: false, action: 'click_each', error: patternResultForEach.error };
+    var patternForEach = patternResultForEach.pattern;
+    var toggleWantedForEach = patternForEach.outcome.toggle;
+
+    // Every ref is checked before the first click, so a batch with one wrong ref clicks nothing.
+    var targetsForEach = [];
+    for (var iForCheck = 0; iForCheck < checkedRefsForEach.refs.length; iForCheck++) {
+      var refForCheck = checkedRefsForEach.refs[iForCheck];
+      var resolvedForCheck = resolveObserveRefForToolExec(refForCheck, { earlier: true });
+      if (!resolvedForCheck.ok) {
+        if (observeRegistryForToolExec.regions[String(refForCheck)]) {
+          return {
+            ok: false, action: 'click_each',
+            error: 'Ref ' + refForCheck + ' is a region from omitted, not a control, so nothing was clicked. Call page_observe with within: ' + refForCheck + ' to list its controls.'
+          };
+        }
+        var freshForCheck = finalizeObserveSnapshotForToolExec(buildObserveSnapshotForToolExec({ max_items: POST_ACTION_MAX_ITEMS_FOR_TOOL_EXEC }));
+        var staleResultForCheck = {
+          ok: false, action: 'click_each', stale_ref: true,
+          // A ref the latest result left out is usually still on the page; only stale means gone.
+          error: (resolvedForCheck.renamed
+            ? renamedRefReasonForToolExec(refForCheck, resolvedForCheck)
+            : 'Ref ' + refForCheck + (resolvedForCheck.stale
+              ? ' is no longer on the page'
+              : ' was never in a result you were shown on this page') + ', so nothing was clicked.') +
+            ' Here is the current page; pick the refs from it.',
+          snapshotId: freshForCheck.snapshotId, page: freshForCheck.page, counts: freshForCheck.counts
+        };
+        copySnapshotWindowFieldsForToolExec(staleResultForCheck, freshForCheck);
+        if (freshForCheck.items) staleResultForCheck.items = freshForCheck.items;
+        return staleResultForCheck;
+      }
+      var elForCheck = resolvedForCheck.el;
+      // A chat making a macro may tick boxes in bulk, which the macro repeats as one step, but
+      // never send anything for real. A single click on such a control is held back with
+      // macro_ask_first; in a batch there is no one step to keep, so the batch is refused.
+      if (argsForEach._macroAskFirst === true) {
+        var commitNameForCheck = '';
+        try { commitNameForCheck = macroCommitNameOfControlForToolExec(elForCheck) || ''; } catch (eCommitForCheck) { commitNameForCheck = ''; }
+        if (commitNameForCheck) {
+          return {
+            ok: false, action: 'click_each',
+            error: 'Ref ' + refForCheck + ' reads as "' + commitNameForCheck + '", which sends, saves, pays or deletes, and the user asked for a macro, so nothing was clicked. Click it on its own with action click.'
+          };
+        }
+      }
+      var destructiveForCheck = '';
+      try {
+        destructiveForCheck = describesDestructiveTargetForToolExec(describeElementForPageActForToolExec(elForCheck), elForCheck, true) || '';
+      } catch (eDestructiveForCheck) { destructiveForCheck = ''; }
+      if (destructiveForCheck) {
+        return {
+          ok: false, action: 'click_each',
+          error: 'Ref ' + refForCheck + ' reads as "' + destructiveForCheck + '", and a bulk click never deletes or removes anything, so nothing was clicked. ' +
+            'To remove several items, tick their checkboxes with click_each, then click the page\'s own delete button once.'
+        };
+      }
+      var shapeInfoForCheck = clickShapeForToolExec(elForCheck, observeRegistryForToolExec.refs[String(refForCheck)]);
+      var problemForCheck = rulesForEach.targetProblem(patternForEach, shapeInfoForCheck.shape);
+      if (problemForCheck) {
+        return { ok: false, action: 'click_each', error: 'Ref ' + refForCheck + ' ' + problemForCheck + ', so nothing was clicked. Leave it out of refs, or click it on its own.' };
+      }
+      var skipForCheck = '';
+      if (toggleWantedForEach) {
+        var decisionForCheck = rulesForEach.toggleDecision(patternForEach, shapeInfoForCheck.toggle);
+        if (decisionForCheck.action === 'refuse') {
+          return { ok: false, action: 'click_each', error: 'Ref ' + refForCheck + ' ' + decisionForCheck.reason + ', so nothing was clicked. Leave it out of refs, or click it on its own.' };
+        }
+        if (decisionForCheck.action === 'skip') skipForCheck = decisionForCheck.reason;
+      } else if (proofForEach.done.indexOf(elForCheck) !== -1) {
+        // A control with no on or off state that was already clicked would be clicked twice.
+        skipForCheck = 'already clicked';
+      }
+      targetsForEach.push({ ref: refForCheck, skip: skipForCheck });
+    }
+
+    telemetryForEach.resolveOutcome = 'ok';
+    var preSigForEach = capturePreActSignatureForToolExec();
+    var preDialogsForEach = [];
+    try { preDialogsForEach = snapshotOpenDialogsForPageQuery(); } catch (ePreDialogsForEach) { preDialogsForEach = []; }
+    var preUrlForEach = location.href;
+    var messageRulesForEach = pageMessageRulesForToolExec();
+    var preMessagesForEach = snapshotPageMessagesForToolExec(messageRulesForEach);
+    var messageWatchForEach = preMessagesForEach ? startPageMessageWatchForToolExec(messageRulesForEach) : null;
+    var signalForEach = getAbortSignalForToolExec(contextForEach);
+    var startedForEach = Date.now();
+    // The proofs' path: a synthetic click that showed nothing is left alone, never sent again as a
+    // trusted one, since the two proofs never needed that.
+    var clickArgsForEach = { action: 'click', button: 'left' };
+    if (patternForEach.outcome.path !== 'trusted') clickArgsForEach._trustedRetry = 'later';
+    var clickedForEach = [];
+    var skippedForEach = [];
+    var notClickedForEach = [];
+    var stoppedForEach = null;
+    var timeUpForEach = false;
+    var cancelledForEach = false;
+    var lastElForEach = null;
+
+    for (var iForRun = 0; iForRun < targetsForEach.length; iForRun++) {
+      var targetForRun = targetsForEach[iForRun];
+      if (stoppedForEach || timeUpForEach || cancelledForEach) { notClickedForEach.push(targetForRun.ref); continue; }
+      if (targetForRun.skip) { skippedForEach.push({ ref: targetForRun.ref, reason: targetForRun.skip }); continue; }
+      if (isAbortedForToolExec(signalForEach)) { cancelledForEach = true; notClickedForEach.push(targetForRun.ref); continue; }
+      if (Date.now() - startedForEach >= rulesForEach.LIMITS.timeBudgetMs) { timeUpForEach = true; notClickedForEach.push(targetForRun.ref); continue; }
+      var liveForRun = resolveObserveRefForToolExec(targetForRun.ref, { earlier: true });
+      if (!liveForRun.ok) {
+        stoppedForEach = { ref: targetForRun.ref, reason: 'is no longer on the page, so it was not clicked' };
+        continue;
+      }
+      var elForRun = liveForRun.el;
+      var shapeInfoForRun = clickShapeForToolExec(elForRun, observeRegistryForToolExec.refs[String(targetForRun.ref)]);
+      // An earlier click in the batch can change a later control, as a "select all" row does.
+      if (toggleWantedForEach) {
+        var decisionForRun = rulesForEach.toggleDecision(patternForEach, shapeInfoForRun.toggle);
+        if (decisionForRun.action === 'skip') { skippedForEach.push({ ref: targetForRun.ref, reason: decisionForRun.reason }); continue; }
+        if (decisionForRun.action === 'refuse') {
+          stoppedForEach = { ref: targetForRun.ref, reason: decisionForRun.reason + ', so it was not clicked' };
+          continue;
+        }
+      }
+      var placeForRun = captureActedPlaceForToolExec(elForRun);
+      var overlaysBeforeForRun = [];
+      try { overlaysBeforeForRun = openDialogElementsForObserve(); } catch (eOverlaysForRun) { overlaysBeforeForRun = []; }
+      var urlBeforeForRun = location.href;
+      var effectForRun = null;
+      try {
+        effectForRun = await performRefClickForToolExec(elForRun, liveForRun.descriptor, clickArgsForEach, contextForEach);
+      } catch (eClickForRun) {
+        effectForRun = { ok: false, error: (eClickForRun && eClickForRun.message) ? eClickForRun.message : String(eClickForRun) };
+      }
+      var afterElForRun = elForRun.isConnected ? elForRun : null;
+      var rowGoneForRun = false;
+      if (!afterElForRun) {
+        var redrawnForRun = findRedrawnCopyForToolExec(placeForRun, shapeInfoForRun.shape);
+        afterElForRun = redrawnForRun.copy;
+        rowGoneForRun = redrawnForRun.rowGone;
+      }
+      var summaryForRun = effectForRun && typeof effectForRun.summary === 'string' ? effectForRun.summary : '';
+      var problemForRun = rulesForEach.batchClickProblem(patternForEach, {
+        consent: !!(effectForRun && effectForRun.consent_required),
+        failed: !effectForRun ? 'the click returned nothing' : (effectForRun.ok === false ? (effectForRun.error || 'the click failed') : ''),
+        noChange: !!(effectForRun && (effectForRun.trusted_retry_pending === true || rulesForEach.NO_CHANGE_RE.test(summaryForRun))),
+        urlChanged: location.href !== urlBeforeForRun,
+        opened: newlyOpenedOverlaysForToolExec(overlaysBeforeForRun).length > 0,
+        rowRemoved: rowGoneForRun,
+        toggle: rulesForEach.toggleChange(shapeInfoForRun.toggle, afterElForRun ? readToggleStateForToolExec(afterElForRun) : null)
+      });
+      if (afterElForRun) lastElForEach = afterElForRun;
+      if (problemForRun) {
+        stoppedForEach = { ref: targetForRun.ref, reason: problemForRun };
+        continue;
+      }
+      clickedForEach.push(targetForRun.ref);
+      proofForEach.done.push(elForRun);
+      if (afterElForRun && afterElForRun !== elForRun) proofForEach.done.push(afterElForRun);
+    }
+
+    var messagesQuietForEach = true;
+    if (clickedForEach.length && !cancelledForEach) {
+      try { messagesQuietForEach = await waitForBatchMessagesQuietForToolExec(messageWatchForEach, signalForEach); } catch (eQuietForEach) { messagesQuietForEach = true; }
+    }
+
+    // A stop, or a click that went another way, means the page no longer behaves as the proofs
+    // showed, so the next bulk click needs two new single clicks.
+    clickProofForToolExec = (stoppedForEach || cancelledForEach) ? null : proofForEach;
+    telemetryForEach.actedEl = lastElForEach;
+    if (cancelledForEach) {
+      if (messageWatchForEach) messageWatchForEach.stop();
+      return { ok: false, cancelled: true, action: 'click_each', error: 'Cancelled', clicked: clickedForEach };
+    }
+
+    var postDialogsForEach = [];
+    try { postDialogsForEach = snapshotOpenDialogsForPageQuery(); } catch (ePostDialogsForEach) { postDialogsForEach = []; }
+    var messagesForEach = null;
+    if (messageWatchForEach) {
+      try {
+        messagesForEach = collectActMessagesForToolExec(messageRulesForEach, preMessagesForEach, messageWatchForEach.stop(),
+          'click_each', argsForEach, lastElForEach, preUrlForEach);
+      } catch (eMessagesForEach) {
+        messagesForEach = null;
+      }
+    }
+    // The refs not clicked stay usable after the snapshot below replaces the shown set, since the
+    // result asks for them in the next call.
+    var carryForEach = { refs: [], regions: [] };
+    notClickedForEach.forEach(function (refForCarry) {
+      var descForCarry = observeRegistryForToolExec.refs[String(refForCarry)];
+      if (descForCarry && descForCarry.el && descForCarry.el.isConnected) carryForEach.refs.push({ ref: refForCarry, desc: descForCarry });
+    });
+    var postSnapForEach = null;
+    try {
+      if (lastElForEach && lastElForEach.isConnected) {
+        postSnapForEach = buildObserveSnapshotForToolExec({
+          center_el: lastElForEach,
+          pre_sig_map: preSigForEach,
+          max_items: POST_ACTION_MAX_ITEMS_FOR_TOOL_EXEC
+        });
+      } else {
+        postSnapForEach = buildObserveSnapshotForToolExec({ max_items: POST_ACTION_MAX_ITEMS_FOR_TOOL_EXEC });
+        markSnapshotDeltaForToolExec(postSnapForEach, preSigForEach);
+      }
+      finalizeObserveSnapshotForToolExec(postSnapForEach);
+    } catch (ePostSnapForEach) {
+      postSnapForEach = {
+        snapshotId: observeRegistryForToolExec.snapshotId || 0,
+        page: { title: document.title, url: location.href },
+        counts: {}, items: []
+      };
+    }
+    restoreCarriedForToolExec(carryForEach);
+
+    var summaryForEach = rulesForEach.summarize({
+      total: targetsForEach.length,
+      clicked: clickedForEach,
+      skipped: skippedForEach,
+      stopped: stoppedForEach,
+      notClicked: notClickedForEach,
+      timeUp: timeUpForEach
+    });
+    var resultForEach = {
+      ok: summaryForEach.ok,
+      action: 'click_each',
+      effect: summaryForEach.effect,
+      clicked: clickedForEach
+    };
+    if (summaryForEach.partial) resultForEach.partial = true;
+    if (skippedForEach.length) resultForEach.skipped = skippedForEach;
+    if (stoppedForEach) resultForEach.stopped_at = stoppedForEach;
+    if (notClickedForEach.length) resultForEach.not_clicked = notClickedForEach;
+    resultForEach.snapshotId = postSnapForEach.snapshotId;
+    resultForEach.page = postSnapForEach.page;
+    resultForEach.counts = postSnapForEach.counts;
+    copySnapshotWindowFieldsForToolExec(resultForEach, postSnapForEach);
+    var dialogsForEach = diffOpenDialogsForToolExec(preDialogsForEach, postDialogsForEach);
+    if (dialogsForEach) resultForEach.dialogs = dialogsForEach;
+    if (messagesForEach) {
+      resultForEach.messages = messagesForEach;
+      if (!messagesQuietForEach) {
+        resultForEach.messages_note = 'The page was still changing these messages when the batch ended, so a count in them may be behind. clicked lists what was clicked.';
+      }
+    }
+    if (postSnapForEach.items) resultForEach.items = postSnapForEach.items;
+    if (postSnapForEach.text != null) resultForEach.text = postSnapForEach.text;
+    return resultForEach;
+  }
+
   async function pageActRefToolForToolExec(argsForAct, contextForAct) {
     var telemetryForAct = createPageActionTelemetryCollectorForToolExec(
       'page_act', sanitizePageActArgsForTelemetryForToolExec(argsForAct || {}), contextForAct);
@@ -7258,11 +7779,15 @@
     }
     argsForAct = argsForAct || {};
     var actionForAct = (typeof argsForAct.action === 'string') ? argsForAct.action.trim().toLowerCase() : '';
-    var VALID_ACTIONS_FOR_ACT = { click: 1, type: 1, select: 1, fill: 1, hover: 1, scroll: 1, press: 1, drag: 1 };
+    var VALID_ACTIONS_FOR_ACT = { click: 1, click_each: 1, type: 1, select: 1, fill: 1, hover: 1, scroll: 1, press: 1, drag: 1 };
     if (!VALID_ACTIONS_FOR_ACT[actionForAct]) {
-      return returnActForToolExec({ ok: false, error: 'page_act: unknown action "' + actionForAct + '". Use one of: click, type, select, fill, hover, scroll, press, drag.' });
+      return returnActForToolExec({ ok: false, error: 'page_act: unknown action "' + actionForAct + '". Use one of: click, click_each, type, select, fill, hover, scroll, press, drag.' });
     }
     if (typeof document === 'undefined' || !document.body) return returnActForToolExec({ ok: false, error: 'No document body available.' });
+    if (actionForAct === 'click_each') return returnActForToolExec(await pageActClickEachForToolExec(argsForAct, contextForAct, telemetryForAct));
+    // The proof a click_each needs, as it stood before this call. It is cleared just before the
+    // action reaches the page, so a call refused first (a stale ref, a bad argument) leaves it.
+    var priorClickProofForAct = clickProofForToolExec;
 
     var preparedFillBatchForAct = null;
     if (actionForAct === 'fill') {
@@ -7307,7 +7832,8 @@
       if (effectiveRefForAct == null) {
         return returnActForToolExec({ ok: false, error: 'page_act ' + actionForAct + ' requires a ref from the latest page_observe. Call page_observe first, then act on a ref number.' });
       }
-      resolvedForAct = resolveObserveRefForToolExec(effectiveRefForAct);
+      // A click may use a ref from an earlier result on this page that still reads the same.
+      resolvedForAct = resolveObserveRefForToolExec(effectiveRefForAct, actionForAct === 'click' ? { earlier: true } : null);
       telemetryForAct.resolveOutcome = resolvedForAct.ok
         ? 'ok'
         : (resolvedForAct.not_shown ? 'not_shown' : (resolvedForAct.unknown ? 'unknown' : 'stale'));
@@ -7325,7 +7851,11 @@
         var freshForStale = finalizeObserveSnapshotForToolExec(buildObserveSnapshotForToolExec({
           max_items: POST_ACTION_MAX_ITEMS_FOR_TOOL_EXEC
         }));
-        var reasonForStale = resolvedForAct.not_shown
+        var reasonForStale = resolvedForAct.renamed
+          ? renamedRefReasonForToolExec(effectiveRefForAct, resolvedForAct)
+          : (actionForAct === 'click' && (resolvedForAct.not_shown || resolvedForAct.unknown))
+            ? 'Ref ' + effectiveRefForAct + ' was never in a result you were shown on this page, so it cannot be clicked. Do not guess or offset a ref.'
+          : resolvedForAct.not_shown
           ? 'Ref ' + effectiveRefForAct + ' was not one of the refs returned to you in the latest page_observe or page_read find_text result, so it cannot be acted on. Do not guess or offset a ref: act only on a ref that appeared in the most recent result.'
           : resolvedForAct.unknown
             ? 'Ref ' + effectiveRefForAct + ' is not in the current snapshot.'
@@ -7343,6 +7873,9 @@
       }
     }
 
+    // Every action but a scroll ends the proof from here on. A click may start or extend it again
+    // below, once its result is known; an early return after this point leaves none.
+    if (actionForAct !== 'scroll') clickProofForToolExec = null;
     var preSigForAct = capturePreActSignatureForToolExec();
     var preDialogsForAct = [];
     try { preDialogsForAct = snapshotOpenDialogsForPageQuery(); } catch (ePreDialogsForAct) { preDialogsForAct = []; }
@@ -7360,6 +7893,11 @@
     // What the acted control was, so a control the window later centers on is named its copy only
     // when it is one (isSameControlCopyForToolExec).
     var actedEntryForAct = resolvedForAct ? (observeRegistryForToolExec.refs[String(effectiveRefForAct)] || null) : null;
+    // A left click that is not a confirmed delete may become one of the two clicks a click_each
+    // copies. Its shape and toggle state are read now, before the click changes them.
+    var proofShapeForAct = (actionForAct === 'click' && argsForAct.button !== 'right' && argsForAct.confirm !== true && resolvedForAct)
+      ? clickShapeForToolExec(elForAct, actedEntryForAct)
+      : null;
     // The row this control's menu or dialog came from, and where that row's trigger sits now.
     var preOverlayElsForAct = [];
     try { preOverlayElsForAct = openDialogElementsForObserve(); } catch (ePreOverlayForAct) { preOverlayElsForAct = []; }
@@ -7586,6 +8124,29 @@
 
     var dialogsForAct = diffOpenDialogsForToolExec(preDialogsForAct, postDialogsForAct);
     if (dialogsForAct) resultForAct.dialogs = dialogsForAct;
+    if (proofShapeForAct) {
+      var proofAfterElForAct = actedStillConnectedForAct ? elForAct : null;
+      if (!proofAfterElForAct && resultForAct.acted && resultForAct.acted.centered_on != null) {
+        var proofCopyForAct = observeRegistryForToolExec.refs[String(resultForAct.acted.centered_on)];
+        proofAfterElForAct = proofCopyForAct ? proofCopyForAct.el : null;
+      }
+      var proofRulesForAct = clickEachRulesForToolExec();
+      var recordedProofForAct = recordClickProofForToolExec(priorClickProofForAct, contextForAct, proofShapeForAct, elForAct, {
+        ok: okForAct,
+        effect: resultForAct.effect,
+        urlChanged: (typeof location !== 'undefined' ? location.href : '') !== preUrlForAct,
+        opened: !!(dialogsForAct && dialogsForAct.opened && dialogsForAct.opened.length),
+        rowRemoved: !!(resultForAct.acted && resultForAct.acted.row_removed),
+        pending: !!(effectForAct && effectForAct.trusted_retry_pending === true),
+        path: effectForAct && effectForAct.path === 'trusted' ? 'trusted' : 'synthetic',
+        toggle: proofRulesForAct
+          ? proofRulesForAct.toggleChange(proofShapeForAct.toggle, proofAfterElForAct ? readToggleStateForToolExec(proofAfterElForAct) : null)
+          : null
+      });
+      clickProofForToolExec = recordedProofForAct.state;
+      // Ahead of items, so the model reads it before the control list.
+      if (recordedProofForAct.ready) resultForAct.click_each_ready = true;
+    }
     // Ahead of items, so it is read before the long control list.
     if (messagesForAct) resultForAct.messages = messagesForAct;
 
@@ -8513,6 +9074,19 @@
         // come back empty and read as "not on the page".
         var hiddenMatchesForRead = [];
         var hiddenSeenForRead = new Set();
+        // A hidden text the result already says is left out: one that reads exactly as a visible
+        // match's text, or that a listed control's name holds. Gmail names each row's checkbox from
+        // hidden text, so a search for "reddit" listed 9 rows and then 9 hidden copies of their
+        // checkbox names, as bare "Reddit" when Gmail built the name from pieces and as the whole
+        // name when it did not, and the model told the user those might be older emails that had
+        // not loaded. Copies are dropped once every match has its controls, since one can come
+        // before its visible match, and are collected past the limit so they do not crowd out a
+        // real hidden match.
+        var hiddenTextsForRead = [];
+        var visibleTextsForRead = new Set();
+        var hiddenTextKeyForRead = function (textForKey) {
+          return String(textForKey || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        };
         while (seenForRead.size < limitForRead) {
           var nodeForRead = walkerForRead.nextNode();
           if (!nodeForRead) break;
@@ -8523,10 +9097,11 @@
           var parentForRead = nodeForRead.parentElement;
           if (!parentForRead || seenForRead.has(parentForRead)) continue;
           if (!isElementVisibleForPageQuery(parentForRead)) {
-            if (hiddenMatchesForRead.length < HIDDEN_MATCH_LIMIT_FOR_TOOL_EXEC && !hiddenSeenForRead.has(parentForRead) &&
+            if (hiddenMatchesForRead.length < HIDDEN_MATCH_LIMIT_FOR_TOOL_EXEC + limitForRead && !hiddenSeenForRead.has(parentForRead) &&
                 isReportableHiddenTextForToolExec(parentForRead)) {
               hiddenSeenForRead.add(parentForRead);
               hiddenMatchesForRead.push({ snippet: snippetAroundForRead(textNodeForRead, execForRead.index, execForRead[0].length), hidden: true });
+              hiddenTextsForRead.push(hiddenTextKeyForRead(textNodeForRead));
             }
             continue;
           }
@@ -8582,6 +9157,7 @@
             }
           }
           seenForRead.set(parentForRead, entryForRead);
+          visibleTextsForRead.add(hiddenTextKeyForRead(textNodeForRead));
         }
 
         var matchesForRead = [];
@@ -8651,6 +9227,36 @@
         for (var aForRead = 0; aForRead < matchesForRead.length; aForRead++) {
           if (matchesForRead[aForRead].ref != null) actionableForRead++;
         }
+        // Names the result shows, each with whether it was cut short (a name past 120 characters
+        // ends with an ellipsis, and the hidden text it came from goes on past it).
+        var shownNamesForRead = [];
+        var addShownNameForRead = function (nameForShown) {
+          if (!nameForShown) return;
+          var keyForShown = hiddenTextKeyForRead(nameForShown);
+          var cutForShown = keyForShown.slice(-1) === '\u2026';
+          if (cutForShown) keyForShown = keyForShown.slice(0, -1).trim();
+          if (keyForShown) shownNamesForRead.push({ key: keyForShown, cut: cutForShown });
+        };
+        for (var snIdxForRead = 0; snIdxForRead < matchesForRead.length; snIdxForRead++) {
+          addShownNameForRead(matchesForRead[snIdxForRead].name);
+          var snControlsForRead = matchesForRead[snIdxForRead].controls || [];
+          for (var sncIdxForRead = 0; sncIdxForRead < snControlsForRead.length; sncIdxForRead++) addShownNameForRead(snControlsForRead[sncIdxForRead].name);
+        }
+        var saysAlreadyForRead = function (hiddenKeyForSays) {
+          if (!hiddenKeyForSays || visibleTextsForRead.has(hiddenKeyForSays)) return true;
+          for (var nIdxForSays = 0; nIdxForSays < shownNamesForRead.length; nIdxForSays++) {
+            var shownForSays = shownNamesForRead[nIdxForSays];
+            if (shownForSays.key.indexOf(hiddenKeyForSays) !== -1) return true;
+            if (shownForSays.cut && hiddenKeyForSays.indexOf(shownForSays.key) === 0) return true;
+          }
+          return false;
+        };
+        var hiddenKeptForRead = [];
+        for (var hcIdxForRead = 0; hcIdxForRead < hiddenMatchesForRead.length && hiddenKeptForRead.length < HIDDEN_MATCH_LIMIT_FOR_TOOL_EXEC; hcIdxForRead++) {
+          if (!saysAlreadyForRead(hiddenTextsForRead[hcIdxForRead])) hiddenKeptForRead.push(hiddenMatchesForRead[hcIdxForRead]);
+        }
+        hiddenMatchesForRead = hiddenKeptForRead;
+
         // Hidden matches fill what the visible ones left of the limit, after them.
         for (var hIdxForRead = 0; hIdxForRead < hiddenMatchesForRead.length && matchesForRead.length < limitForRead; hIdxForRead++) {
           matchesForRead.push(hiddenMatchesForRead[hIdxForRead]);
@@ -17761,6 +18367,9 @@ self.onmessage = function (e) {
             role: chosenForFind.role,
             hint: chosenForFind.hint,
             region: regionsForChosen.length ? regionsForChosen[regionsForChosen.length - 1] : '',
+            // Whether a checkbox, radio or toggle button is on now, so a click step that leaves it
+            // on is not clicked again on a page an earlier run already ticked (toggleAlreadySet).
+            toggle: readToggleStateForToolExec(chosenForFind.el),
             before: macroCountsForToolExec(argsForFindStep.expect, rulesForFind),
             waitedMs: Date.now() - startedForFind
           };
@@ -17776,6 +18385,105 @@ self.onmessage = function (e) {
       waitedMs: Date.now() - startedForFind,
       similar: rulesForFind.similarNames(lastControlsForFind, targetForFind, 5)
     };
+  }
+
+  // The controls a click_each step could click: the page's visible controls of the step's kind,
+  // each with the regions around it when the step names one, and its row: a number shared by every
+  // control in one row (-1 for a control in none) and the row's text as the user reads it.
+  function macroEachCandidatesForToolExec(targetForEach, rulesForEach) {
+    var scannedForEach = macroControlsForToolExec();
+    var wantedRoleForEach = rulesForEach.normalize(targetForEach.role);
+    var poolForEach = scannedForEach.controls.filter(function (controlForEach) {
+      return !wantedRoleForEach || rulesForEach.normalize(controlForEach.role) === wantedRoleForEach;
+    });
+    if (targetForEach.within && poolForEach.length) macroRegionsForToolExec(poolForEach, scannedForEach.candidates);
+    var rowNumbersForEach = new Map();
+    poolForEach.forEach(function (entryForEach) {
+      var rowElForEach = rowElementOfControlForToolExec(entryForEach.el);
+      if (!rowElForEach) {
+        entryForEach.row = -1;
+        entryForEach.rowText = '';
+        return;
+      }
+      if (!rowNumbersForEach.has(rowElForEach)) rowNumbersForEach.set(rowElForEach, rowNumbersForEach.size);
+      entryForEach.row = rowNumbersForEach.get(rowElForEach);
+      var rowTextForEach = '';
+      try { rowTextForEach = String(rowElForEach.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 1000); } catch (eRowTextForEach) { rowTextForEach = ''; }
+      entryForEach.rowText = rowTextForEach;
+    });
+    return poolForEach;
+  }
+
+  // args: { target, rowHas, timeoutMs }. Finds every control a click_each step clicks and gives each
+  // a ref page_act accepts. With none, it looks again while the page changes and finds none once the
+  // page has held still for eachNoneQuietMs; with some, it counts them once the page has held still
+  // for eachSettleMs, so rows still loading are in the count, or once the count has held for 1.5 s on
+  // a page that never holds still (Gmail's timers). Either way it stops at timeoutMs. It
+  // never returns some of several: a row with two such controls, or more than the limit, is an
+  // error with nothing found. Only added and changed nodes count as the page changing; a page that
+  // sets classes as the pointer moves would otherwise never hold still.
+  async function macroFindEachForToolExec(argsForFindEach, contextForFindEach) {
+    var rulesForFindEach = macroRulesForToolExec();
+    if (!rulesForFindEach || typeof rulesForFindEach.eachMatches !== 'function') return { ok: false, error: 'The macro rules are not loaded in this tab.' };
+    if (typeof document === 'undefined' || !document.body) return { ok: false, error: 'No document body available.' };
+    var argsForEachStep = argsForFindEach || {};
+    var stepForFindEach = { target: argsForEachStep.target || {}, rowHas: argsForEachStep.rowHas || '' };
+    var signalForFindEach = contextForFindEach && contextForFindEach.signal;
+    var limitsForFindEach = rulesForFindEach.LIMITS;
+    var timeoutForFindEach = Math.min(limitsForFindEach.maxTimeoutMs, Math.max(0, Number(argsForEachStep.timeoutMs) || limitsForFindEach.findTimeoutMs));
+    var startedForFindEach = Date.now();
+    var lastChangeForFindEach = startedForFindEach;
+    var lastCountForFindEach = -1;
+    var countSinceForFindEach = startedForFindEach;
+    var observerForFindEach = null;
+    try {
+      observerForFindEach = new MutationObserver(function () { lastChangeForFindEach = Date.now(); });
+      observerForFindEach.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    } catch (eObserveForFindEach) { observerForFindEach = null; }
+    try {
+      while (true) {
+        if (signalForFindEach && signalForFindEach.aborted) return { ok: false, cancelled: true, error: 'Cancelled' };
+        var poolForFindEach = macroEachCandidatesForToolExec(stepForFindEach.target, rulesForFindEach);
+        var decidedForFindEach = rulesForFindEach.eachMatches(poolForFindEach, stepForFindEach);
+        var nowForFindEach = Date.now();
+        var quietForFindEach = nowForFindEach - lastChangeForFindEach;
+        var timedOutForFindEach = nowForFindEach - startedForFindEach >= timeoutForFindEach;
+        var waitedForFindEach = nowForFindEach - startedForFindEach;
+        var countNowForFindEach = decidedForFindEach.error ? -2 : decidedForFindEach.picked.length;
+        if (countNowForFindEach !== lastCountForFindEach) {
+          lastCountForFindEach = countNowForFindEach;
+          countSinceForFindEach = nowForFindEach;
+        }
+        var heldForFindEach = nowForFindEach - countSinceForFindEach >= 1500;
+        if (decidedForFindEach.error === 'two_in_row' || decidedForFindEach.error === 'too_many' || decidedForFindEach.error === 'no_words') {
+          if (decidedForFindEach.error === 'no_words' || quietForFindEach >= limitsForFindEach.eachSettleMs || timedOutForFindEach) {
+            return { ok: false, error_kind: decidedForFindEach.error, row: decidedForFindEach.rowText || '', count: decidedForFindEach.count || 0, waitedMs: waitedForFindEach };
+          }
+        } else if (decidedForFindEach.picked.length) {
+          if (quietForFindEach >= limitsForFindEach.eachSettleMs || heldForFindEach || timedOutForFindEach) {
+            var matchesForFindEach = decidedForFindEach.picked.map(function (indexForMatch) {
+              var entryForMatch = poolForFindEach[indexForMatch];
+              var refForMatch = ensureRefForControlElementToolExec(entryForMatch.el, new Map(), entryForMatch.category);
+              observeRegistryForToolExec.shownRefs.add(refForMatch);
+              rememberShownRefForToolExec(refForMatch, entryForMatch.el, false);
+              return {
+                ref: refForMatch,
+                name: entryForMatch.name,
+                role: entryForMatch.role,
+                row: clipWithMarkerForToolExec(entryForMatch.rowText || entryForMatch.name || '', 120),
+                toggle: readToggleStateForToolExec(entryForMatch.el)
+              };
+            });
+            return { ok: true, matches: matchesForFindEach, count: matchesForFindEach.length, waitedMs: waitedForFindEach };
+          }
+        } else if (quietForFindEach >= limitsForFindEach.eachNoneQuietMs || timedOutForFindEach) {
+          return { ok: true, matches: [], count: 0, waitedMs: waitedForFindEach };
+        }
+        await delayForPageActRefToolExec(150);
+      }
+    } finally {
+      if (observerForFindEach) { try { observerForFindEach.disconnect(); } catch (eDisconnectForFindEach) { /* gone */ } }
+    }
   }
 
   // args: { expect, before, act, navigated, seenGone, timeoutMs, markFrom }. Waits until the step's
@@ -18839,7 +19547,7 @@ self.onmessage = function (e) {
     }
   };
   // A macro run's find, wait and copy steps, run by content/pageToolRunner.js for offscreen/macroRun.js.
-  ns.macroOps = { find: macroFindForToolExec, wait: macroWaitForToolExec, copy: macroCopyForToolExec };
+  ns.macroOps = { find: macroFindForToolExec, findEach: macroFindEachForToolExec, wait: macroWaitForToolExec, copy: macroCopyForToolExec };
   // In the tab, for page_download's collector (tools/pageView.js), which loads after this file.
   ns.pageSectionNodes = pageSectionNodesForToolExec;
   // In the offscreen document, for a macro's Save images step (offscreen/macroRun.js).

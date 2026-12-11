@@ -5719,6 +5719,39 @@ function stopMacroRunOnTabForServiceWorker(tabIdForStop) {
   return true;
 }
 
+// "Open and run": the start page opens in a new tab beside the one the run began in, and the run
+// moves there. The tab entry and the snapshot move with it, since the yes, Stop and a reloaded
+// panel are all matched by the sender's tab; left on the old tab, the new tab's yes was refused.
+// The old tab's card is told to go, so its panel stops waiting on a run it no longer shows.
+// Resolves like __tab_load__, plus tabId, the tab the runner acts on from then on.
+async function openMacroStartTabForServiceWorker(fromTabIdForOpen, runIdForOpen, macroIdForOpen, urlForOpen) {
+  const optionsForOpen = { url: urlForOpen, active: true };
+  const fromTabForOpen = await getTabByIdForServiceWorker(fromTabIdForOpen);
+  if (fromTabForOpen && typeof fromTabForOpen.windowId === "number" && typeof fromTabForOpen.index === "number") {
+    optionsForOpen.windowId = fromTabForOpen.windowId;
+    optionsForOpen.index = fromTabForOpen.index + 1;
+    optionsForOpen.openerTabId = fromTabIdForOpen;
+  }
+  let openedForOpen = await createTabForFetchForServiceWorker(optionsForOpen);
+  if (!openedForOpen.tab && optionsForOpen.windowId !== undefined) {
+    // A popup or app window takes no new tabs, so the page opens in the last normal window instead.
+    openedForOpen = await createTabForFetchForServiceWorker({ url: urlForOpen, active: true });
+  }
+  if (!openedForOpen.tab) return { ok: false, error: "The start page could not be opened: " + (openedForOpen.error || "unknown error") };
+  const newTabIdForOpen = openedForOpen.tab.id;
+  const entryForOpen = macroRunTabsForServiceWorker.get(fromTabIdForOpen);
+  if (entryForOpen && entryForOpen.runId === runIdForOpen) macroRunTabsForServiceWorker.delete(fromTabIdForOpen);
+  macroRunTabsForServiceWorker.set(newTabIdForOpen, { runId: runIdForOpen, macroId: entryForOpen ? entryForOpen.macroId : macroIdForOpen });
+  const snapshotForOpen = macroRunSnapshotsForServiceWorker.get(fromTabIdForOpen);
+  if (snapshotForOpen && snapshotForOpen.runId === runIdForOpen) {
+    macroRunSnapshotsForServiceWorker.delete(fromTabIdForOpen);
+    macroRunSnapshotsForServiceWorker.set(newTabIdForOpen, snapshotForOpen);
+  }
+  sendMacroUpdateToTabForServiceWorker(fromTabIdForOpen, { runId: runIdForOpen, macroId: macroIdForOpen, moved: true, final: true, movedToTabId: newTabIdForOpen });
+  const loadedForOpen = await waitForMacroTabLoadForServiceWorker(newTabIdForOpen, MACRO_TAB_LOAD_CAP_MS_FOR_SERVICE_WORKER);
+  return Object.assign({}, loadedForOpen, { tabId: newTabIdForOpen });
+}
+
 // A find or wait step in the tab's top frame. When the tab's content script goes away mid-step
 // because the page is loading a new document, the answer says navigated so the runner can wait for
 // the new page and ask again there.
@@ -5788,8 +5821,10 @@ function waitForMacroTabLoadForServiceWorker(tabIdForLoad, capMsForLoad) {
     };
     chrome.tabs.onUpdated.addListener(watcherForLoad);
     timerForLoad = setTimeout(finishForLoad, Math.max(500, Math.min(MACRO_TAB_LOAD_CAP_MS_FOR_SERVICE_WORKER, Number(capMsForLoad) || MACRO_TAB_LOAD_CAP_MS_FOR_SERVICE_WORKER)));
+    // A tab just opened on an address can still read complete for its blank first page, with the
+    // address it is going to as pendingUrl.
     getTabByIdForServiceWorker(tabIdForLoad).then(function (tabNowForLoad) {
-      if (!tabNowForLoad || tabNowForLoad.status === "complete") finishForLoad();
+      if (!tabNowForLoad || (tabNowForLoad.status === "complete" && !tabNowForLoad.pendingUrl)) finishForLoad();
     });
   });
 }
@@ -6141,7 +6176,7 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
       runTopFramePageToolForServiceWorker(tabIdForTabOp, null, { tool: "__page_download_collect__", args: argsForTabOp, runId: runIdForTabOp, toolCallId: null, iteration: null }, sendResponseForServiceWorker);
       return true;
     }
-    if (toolForTabOp === "__macro_find__" || toolForTabOp === "__macro_wait__" || toolForTabOp === "__macro_copy__") {
+    if (toolForTabOp === "__macro_find__" || toolForTabOp === "__macro_find_each__" || toolForTabOp === "__macro_wait__" || toolForTabOp === "__macro_copy__") {
       runMacroTabStepForServiceWorker(tabIdForTabOp, runIdForTabOp, toolForTabOp, argsForTabOp).then(sendResponseForServiceWorker);
       return true;
     }
@@ -6169,13 +6204,7 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
         sendResponseForServiceWorker({ ok: false, error: "The start page is not a web address." });
         return false;
       }
-      chrome.tabs.update(tabIdForTabOp, { url: startUrlForOpen }, function () {
-        if (chrome.runtime.lastError) {
-          sendResponseForServiceWorker({ ok: false, error: chrome.runtime.lastError.message || "The start page could not be opened." });
-          return;
-        }
-        waitForMacroTabLoadForServiceWorker(tabIdForTabOp, MACRO_TAB_LOAD_CAP_MS_FOR_SERVICE_WORKER).then(sendResponseForServiceWorker);
-      });
+      openMacroStartTabForServiceWorker(tabIdForTabOp, runIdForTabOp, Number(messageForServiceWorker.macroId) || 0, startUrlForOpen).then(sendResponseForServiceWorker);
       return true;
     }
     sendResponseForServiceWorker({ ok: false, error: "Unknown macro step." });
@@ -6479,6 +6508,22 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
     // never reaches the content script, which cannot resolve a ref it did not mint. Handle it here
     // over CDP and reply with the result.
     const argsForCrossCheckDelegate = messageForServiceWorker.args || {};
+    // A bulk click needs the two single clicks it copies to have run in the same document, and an
+    // embedded app's controls are clicked over CDP here, out of the content script's sight.
+    if (messageForServiceWorker.tool === "page_act" && String(argsForCrossCheckDelegate.action || "") === "click_each"
+        && Array.isArray(argsForCrossCheckDelegate.refs)
+        && crossFrameAxForServiceWorker && typeof crossFrameAxForServiceWorker.isCrossFrameRef === "function"
+        && argsForCrossCheckDelegate.refs.some(function (refForBulkCheck) { return crossFrameAxForServiceWorker.isCrossFrameRef(Number(refForBulkCheck)); })) {
+      sendResponseForServiceWorker({
+        ok: true,
+        result: {
+          ok: false,
+          action: "click_each",
+          error: "click_each does not work inside embedded apps, and nothing was clicked. Click these controls one at a time with action click."
+        }
+      });
+      return true;
+    }
     const isCrossFrameActForDelegate = messageForServiceWorker.tool === "page_act"
       && crossFrameAxForServiceWorker && typeof crossFrameAxForServiceWorker.isCrossFrameRef === "function"
       && (

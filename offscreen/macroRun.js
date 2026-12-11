@@ -10,6 +10,10 @@
 // A copy step asks the tab for a section as Markdown and keeps it on the run; a note step saves
 // what the copies since the last note took, through the same repo the agent's notes go through,
 // and a clip step saves what the copies since the last clip or note took as a clip.
+// A click_each step clicks every control of one kind whose row holds the step's words. The tab
+// finds them all, and the run clicks them as the agent's bulk click did: two single clicks that
+// must go the same way, then the rest in one page_act click_each, which stops at the first click
+// that goes another way. When none matches, the run ends there as done, unless the step carries on.
 // An ai step is the one model call a macro makes: the copied text and the step's instruction go to
 // the helper model with no tools, and the answer is the next note's {ai}. The worker hands the run
 // the API key and the stored model ids, since this document cannot read chrome.storage.
@@ -438,6 +442,107 @@
     return { status: 'ok', detail: downloadRules.stepDetail(result) };
   }
 
+  function quoteRowForMacroRun(textForQuote) {
+    var text = String(textForQuote || '').replace(/\s+/g, ' ').trim();
+    return '"' + (text.length > 60 ? text.slice(0, 57).trimEnd() + '...' : text) + '"';
+  }
+
+  // A click_each step. Resolves like runStepForMacroRun, with endRun on an ok outcome when nothing
+  // matched and the step does not carry on.
+  async function eachStepForMacroRun(runForStep, stepForRun) {
+    var rules = rulesForMacroRun();
+    var limits = rules.LIMITS;
+    var signal = runForStep.controller.signal;
+    var stopped = function () { return { status: 'stopped', detail: runForStep.stopReason || 'Stopped.' }; };
+    var words = '"' + String(stepForRun.rowHas || '') + '"';
+    var findAll = function (timeoutForFind) {
+      return pageStepForMacroRun(runForStep, '__macro_find_each__', { target: stepForRun.target, rowHas: stepForRun.rowHas, timeoutMs: timeoutForFind });
+    };
+    var foundReply = await findAll(stepForRun.findTimeoutMs || limits.findTimeoutMs);
+    if (signal.aborted) return stopped();
+    if (!foundReply.ok) return { status: 'failed', detail: foundReply.error || 'The page could not be reached.' };
+    var found = foundReply.result || {};
+    if (found.cancelled) return stopped();
+    if (!found.ok) {
+      if (found.error_kind === 'two_in_row') {
+        return { status: 'failed', detail: 'A row holds two controls this step could click' + (found.row ? ' (' + quoteRowForMacroRun(found.row) + ')' : '') + ', so none was clicked. Name the control in the step, or the section it sits in.' };
+      }
+      if (found.error_kind === 'too_many') {
+        return { status: 'failed', detail: found.count + ' rows have ' + words + ', more than the ' + limits.eachMax + ' a step clicks, so none was clicked. Use words fewer rows have.' };
+      }
+      return { status: 'failed', detail: found.error || 'The controls could not be found.' };
+    }
+    var matches = Array.isArray(found.matches) ? found.matches : [];
+    if (!matches.length) {
+      if (stepForRun.whenNone === 'continue') return { status: 'skipped', detail: 'No row has ' + words + ', so nothing was clicked.' };
+      return { status: 'ok', endRun: true, detail: 'No row has ' + words + ', so nothing was clicked.' };
+    }
+    // Saved, the step named no control that sends; on the page, one of these may read as one now.
+    if (!stepForRun.state) {
+      var sending = matches.find(function (match) { return rules.isCommitName(match.name, ''); });
+      if (sending) return { status: 'failed', detail: quoteRowForMacroRun(sending.name) + ' reads as a button that sends, saves, pays or deletes, which a step that clicks many never clicks, so none was clicked.' };
+    }
+    var plan = rules.eachPlan(stepForRun, matches);
+    if (!plan.todo.length) return { status: 'ok', detail: rules.eachDetail(stepForRun, [], plan.already) };
+    var clickedRows = [];
+    var clickedRefs = {};
+    var soFar = function () { return clickedRows.length ? ' ' + rules.eachDetail(stepForRun, clickedRows, 0) : ''; };
+    var singleClick = async function (match) {
+      var actReply = await tabOpForMacroRun(runForStep, 'page_act', { action: 'click', ref: match.ref });
+      if (signal.aborted) return { result: stopped() };
+      if (!actReply || !actReply.ok) return { result: { status: 'failed', detail: (actReply && actReply.error) || 'The page could not be reached.' } };
+      var act = actReply.result || {};
+      var failure = rules.actFailure(act);
+      if (failure) return { result: act.cancelled ? stopped() : { status: 'failed', detail: 'Clicking ' + quoteRowForMacroRun(match.row) + ': ' + failure + soFar() } };
+      if (act.navigated === true) return { result: { status: 'failed', detail: 'Clicking ' + quoteRowForMacroRun(match.row) + ' loaded another page, so the rest were not clicked.' + soFar() } };
+      var turned = rules.toggleStateFromEffect(act.effect);
+      if (stepForRun.state ? turned !== stepForRun.state : !rules.expectMet(null, { act: act })) {
+        return { result: { status: 'failed', detail: 'Clicking ' + quoteRowForMacroRun(match.row) + (stepForRun.state ? ' did not turn it ' + stepForRun.state : ' changed nothing') + ', so the rest were not clicked.' + soFar() } };
+      }
+      clickedRows.push(match.row);
+      clickedRefs[match.ref] = true;
+      return { act: act };
+    };
+    var first = await singleClick(plan.todo[0]);
+    if (first.result) return first.result;
+    if (plan.todo.length === 1) return { status: 'ok', detail: rules.eachDetail(stepForRun, clickedRows, plan.already) };
+    var second = await singleClick(plan.todo[1]);
+    if (second.result) return second.result;
+    if (second.act.click_each_ready !== true) {
+      return { status: 'failed', detail: 'The first two clicks went differently, so the rest were not clicked.' + soFar() };
+    }
+    if (plan.todo.length === 2) return { status: 'ok', detail: rules.eachDetail(stepForRun, clickedRows, plan.already) };
+    // The rest, found again: the first two clicks changed the page, and its list may have moved.
+    var againReply = await findAll(3000);
+    if (signal.aborted) return stopped();
+    var again = againReply && againReply.ok ? againReply.result || {} : {};
+    if (again.cancelled) return stopped();
+    if (!again.ok) return { status: 'failed', detail: 'The rows changed after the first two clicks, so the rest were not clicked.' + soFar() };
+    var restPlan = rules.eachPlan(stepForRun, (again.matches || []).filter(function (match) { return !clickedRefs[match.ref]; }));
+    var rowsByRef = {};
+    (again.matches || []).forEach(function (match) { rowsByRef[match.ref] = match.row; });
+    var already = restPlan.already;
+    var refsLeft = restPlan.todo.map(function (match) { return match.ref; });
+    while (refsLeft.length) {
+      var bulkReply = await tabOpForMacroRun(runForStep, 'page_act', { action: 'click_each', refs: refsLeft });
+      if (signal.aborted) return stopped();
+      if (!bulkReply || !bulkReply.ok) return { status: 'failed', detail: ((bulkReply && bulkReply.error) || 'The page could not be reached.') + soFar() };
+      var bulk = bulkReply.result || {};
+      if (bulk.cancelled) return stopped();
+      (Array.isArray(bulk.clicked) ? bulk.clicked : []).forEach(function (ref) { clickedRows.push(rowsByRef[ref] || ''); });
+      already += Array.isArray(bulk.skipped) ? bulk.skipped.length : 0;
+      if (bulk.stopped_at) {
+        return { status: 'failed', detail: 'Stopped at ' + quoteRowForMacroRun(rowsByRef[bulk.stopped_at.ref] || '') + ', which ' + String(bulk.stopped_at.reason || 'went differently') + '.' + soFar() };
+      }
+      if (bulk.ok === false) return { status: 'failed', detail: (bulk.error || 'The bulk click failed.') + soFar() };
+      var notClicked = Array.isArray(bulk.not_clicked) ? bulk.not_clicked : [];
+      // The rest after the bulk click's own time ran out; a call that clicked none of them stops.
+      if (notClicked.length >= refsLeft.length) return { status: 'failed', detail: 'The bulk click clicked none of the rest.' + soFar() };
+      refsLeft = notClicked;
+    }
+    return { status: 'ok', detail: rules.eachDetail(stepForRun, clickedRows, already) };
+  }
+
   // Runs one step. Resolves with { status: 'ok' | 'skipped' | 'failed' | 'stopped', detail, ambiguous? }.
   async function runStepForMacroRun(runForStep, macroForStep, stepForRun, indexForStep) {
     var rules = rulesForMacroRun();
@@ -449,6 +554,7 @@
     if (stepForRun.action === 'clip') return clipStepForMacroRun(runForStep, stepForRun);
     if (stepForRun.action === 'ai') return aiStepForMacroRun(runForStep, stepForRun);
     if (stepForRun.action === 'images') return imagesStepForMacroRun(runForStep, stepForRun);
+    if (stepForRun.action === 'click_each') return eachStepForMacroRun(runForStep, stepForRun);
     // A {key} in the proof becomes this run's value before the find counts the proof text, so the
     // step waits for the value typed this time, not the one the macro was made with.
     if (stepForRun.expect) stepForRun = Object.assign({}, stepForRun, { expect: rules.fillProof(stepForRun.expect, macroForStep, runForStep.values) });
@@ -502,6 +608,11 @@
       findForStep = { before: measured.ok && measured.result && measured.result.now ? measured.result.now : null };
     }
 
+    // A box an earlier run left ticked is not clicked again, which would untick it, and nothing is
+    // asked for a step with nothing to do.
+    var alreadySet = rules.toggleAlreadySet(stepForRun, findForStep);
+    if (alreadySet) return { status: 'ok', detail: alreadySet };
+
     var liveName = findForStep && findForStep.name;
     var liveHint = findForStep && findForStep.hint;
     var commitStep = rules.stepNeedsYes(stepForRun, liveName, liveHint);
@@ -520,6 +631,8 @@
         if (signal.aborted) return stopped();
         if (!refound.ok || !refound.result || !refound.result.ok) return { status: 'failed', detail: 'The control changed on the page while the question was open.' };
         findForStep = refound.result;
+        var setWhileAsked = rules.toggleAlreadySet(stepForRun, findForStep);
+        if (setWhileAsked) return { status: 'ok', detail: setWhileAsked };
       }
     }
 
@@ -699,9 +812,11 @@
       if (!tabState.ok) { fail(tabState.error || 'The tab was closed.'); return; }
       var onSite = rules.originOf(tabState.result && tabState.result.url) === macro.origin;
       // A macro with no start page runs on whichever page of its site is open, so there is none to
-      // open from another site.
+      // open from another site. The start page opens in a new tab, which the worker moves the run
+      // to, so every later step, update and answer goes to that tab.
       if (!onSite && paramsForRun.openStart === true && macro.startUrl) {
         var opened = await tabOpForMacroRun(run, '__open_start__', { url: macro.startUrl });
+        if (opened && Number.isInteger(opened.tabId)) run.tabId = opened.tabId;
         if (!opened.ok) { fail(opened.error || 'The start page could not be opened.'); return; }
         onSite = rules.originOf(opened.result && opened.result.url) === macro.origin;
       }
@@ -734,6 +849,16 @@
         run.steps[index].status = outcome.status;
         run.steps[index].detail = outcome.detail || '';
         run.steps[index].ms = Date.now() - stepStartedMs;
+        // A click_each step that found nothing ends the run as done: the steps after it act on
+        // what it would have clicked ("Archive selected").
+        if (outcome.endRun === true) {
+          for (var restIndex = index + 1; restIndex < run.steps.length; restIndex++) {
+            run.steps[restIndex].status = 'skipped';
+            run.steps[restIndex].detail = 'Not run, since step ' + (index + 1) + ' had nothing to click.';
+          }
+          run.reason = 'Step ' + (index + 1) + ' had nothing to click, so the macro stopped there.';
+          break;
+        }
         if (outcome.status === 'ok' || outcome.status === 'skipped') continue;
         if (outcome.status === 'stopped') {
           run.state = 'stopped';

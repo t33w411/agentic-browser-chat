@@ -37,6 +37,22 @@ test('a text held inside a longer one is reported once, as the longer one', func
   assert.deepStrictEqual(appeared, [{ text: 'Error: Email is invalid. Fix it to continue.' }]);
 });
 
+// Checked against the rules before the collapse: the Gmail case there gives "9 selected" and six
+// gone counts, and the two order toasts were kept as they are here.
+test('a gone text that differs from a shown one only in its numbers is dropped as an earlier state', function () {
+  const seen = ['3 selected', '4 selected', '5 selected', '6 selected', '7 selected', '8 selected', '9 selected'];
+  assert.deepStrictEqual(rules.appeared(['2 selected'], ['9 selected'], seen), [{ text: '9 selected' }]);
+  assert.deepStrictEqual(rules.appeared([], ['Uploading 100%'], ['Uploading 40%', 'Saved', 'Uploading 100%']),
+    [{ text: 'Uploading 100%' }, { text: 'Saved', gone: true }]);
+});
+
+test('gone texts with numbers stay when no shown text is like them', function () {
+  assert.deepStrictEqual(rules.appeared([], [], ['Order 12 saved', 'Order 13 saved']),
+    [{ text: 'Order 12 saved', gone: true }, { text: 'Order 13 saved', gone: true }]);
+  assert.deepStrictEqual(rules.appeared([], ['Order 13 saved', 'Draft saved'], ['Draft saved']),
+    [{ text: 'Order 13 saved' }, { text: 'Draft saved' }]);
+});
+
 test('whitespace and case do not make a text new, and long text is cut', function () {
   assert.deepStrictEqual(rules.appeared(['No  results\nfound'], ['no results found'], []), []);
   const long = 'x'.repeat(500);

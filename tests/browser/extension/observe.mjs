@@ -259,10 +259,17 @@ export async function run({ extPath, urls }) {
       afterEarlier && afterEarlier.ok && ((afterEarlier.items || [])[0] || {}).role === 'button' && ((afterEarlier.items || [])[1] || {}).role === 'checkbox', brief(afterEarlier));
     const withinEarlier = await observe({ within: wideMain ? wideMain.ref : -1, max_items: 1 });
     check('within takes a region ref offered several results ago', withinEarlier && withinEarlier.ok && withinEarlier.within === (wideMain && wideMain.ref), brief(withinEarlier));
+    // A click may use an earlier ref while its control reads the same; every other action takes
+    // only the latest result's refs.
+    await observe({ name_filter: 'Nav 7' });
+    const hoverEarlier = await act({ action: 'hover', ref: link5Ref });
+    check('page_act refuses a ref that was not in the latest result for any action but a click',
+      hoverEarlier && hoverEarlier.ok === false && hoverEarlier.stale_ref === true, { ok: hoverEarlier && hoverEarlier.ok, error: hoverEarlier && hoverEarlier.error });
     await observe({ name_filter: 'Nav 7' });
     const actEarlier = await act({ action: 'click', ref: link5Ref });
     const hashAfterAct = await chrome.evaluate(page, 'location.hash');
-    check('page_act still refuses a ref that was not in the latest result', actEarlier && actEarlier.ok === false && hashAfterAct !== '#row-5', { ok: actEarlier && actEarlier.ok, error: actEarlier && actEarlier.error, hashAfterAct });
+    check('a click takes a ref from an earlier result while its control reads the same', actEarlier && actEarlier.ok === true && hashAfterAct === '#row-5', { ok: actEarlier && actEarlier.ok, error: actEarlier && actEarlier.error, hashAfterAct });
+    await chrome.evaluate(page, `(() => { history.replaceState(null, '', location.pathname + location.search); window.scrollTo(0, 0); return true; })()`);
 
     const row8 = await observe({ name_filter: 'Row 8' });
     const link8Ref = (((row8 && row8.items) || []).find((i) => i.name === 'Row 8') || {}).ref;

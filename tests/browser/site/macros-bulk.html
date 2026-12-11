@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bulk macro inbox</title>
+<!-- The macros suite's page for a step that clicks many. An inbox whose rows each hold a checkbox, a
+     star and an Important button, drawn as icons with no text, as Gmail's are, then the sender and
+     the subject. One Reddit row starts ticked. Archive takes the ticked rows away and says how many
+     went; Refresh only counts its clicks; Show older adds 51 digest rows. Every click is logged. -->
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 0; color: #111827; background: #f8fafc; }
+  main { max-width: 760px; padding: 16px 24px; }
+  .toolbar { display: flex; gap: 8px; margin: 8px 0; }
+  table { border-collapse: collapse; width: 100%; background: #fff; }
+  td { border-bottom: 1px solid #e5e7eb; padding: 4px 8px; }
+  button { font: inherit; padding: 2px 8px; border: 1px solid #9ca3af; border-radius: 6px; background: #fff; cursor: pointer; min-width: 28px; min-height: 24px; }
+  button.star::before { content: '\2606'; }
+  button.star[aria-pressed="true"]::before { content: '\2605'; }
+  button.important::before { content: '!'; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Inbox</h1>
+  <div class="toolbar">
+    <button type="button" id="archive">Archive</button>
+    <button type="button" id="refresh">Refresh</button>
+    <button type="button" id="older">Show older</button>
+  </div>
+  <p id="inbox-status" role="status"></p>
+  <table><tbody id="inbox"></tbody></table>
+  <table><tbody id="older-mail"></tbody></table>
+</main>
+<script>
+  window.__boxClicks = [];
+  window.__starClicks = [];
+  window.__archived = [];
+  window.__archiveClicks = 0;
+  window.__refreshClicks = 0;
+  var MAIL_FOR_BULK = [
+    ['Reddit', 'Anthropic caught a model', false],
+    ['Netflix', 'New this week', false],
+    ['Reddit', 'Why Opus talks German', false],
+    ['Reddit', 'Claude Profiles', true],
+    ['GitHub', 'Security alert', false],
+    ['Netflix', 'Top picks', false],
+    ['Reddit', 'Opus Max', false],
+    ['Netflix', 'Continue watching', false]
+  ];
+  function rowForBulk(sender, subject, ticked) {
+    var label = sender + ' ' + subject;
+    var row = document.createElement('tr');
+    var boxCell = document.createElement('td');
+    var box = document.createElement('input');
+    box.type = 'checkbox';
+    box.checked = ticked;
+    box.setAttribute('aria-label', 'Select conversation');
+    box.addEventListener('click', function () { window.__boxClicks.push(label); });
+    boxCell.appendChild(box);
+    var starCell = document.createElement('td');
+    var star = document.createElement('button');
+    star.type = 'button';
+    star.className = 'star';
+    star.setAttribute('aria-label', 'Star');
+    star.setAttribute('aria-pressed', 'false');
+    star.addEventListener('click', function () {
+      window.__starClicks.push(label);
+      star.setAttribute('aria-pressed', star.getAttribute('aria-pressed') === 'true' ? 'false' : 'true');
+    });
+    var important = document.createElement('button');
+    important.type = 'button';
+    important.className = 'important';
+    important.setAttribute('aria-label', 'Mark as important');
+    important.addEventListener('click', function () { window.__starClicks.push('important ' + label); });
+    starCell.appendChild(star);
+    starCell.appendChild(important);
+    var senderCell = document.createElement('td');
+    senderCell.textContent = sender;
+    var subjectCell = document.createElement('td');
+    subjectCell.textContent = subject;
+    row.appendChild(boxCell);
+    row.appendChild(starCell);
+    row.appendChild(senderCell);
+    row.appendChild(subjectCell);
+    row.dataset.label = label;
+    return row;
+  }
+  var inbox = document.getElementById('inbox');
+  MAIL_FOR_BULK.forEach(function (mail) { inbox.appendChild(rowForBulk(mail[0], mail[1], mail[2])); });
+  document.getElementById('archive').addEventListener('click', function () {
+    window.__archiveClicks += 1;
+    var ticked = Array.prototype.slice.call(document.querySelectorAll('tbody input:checked'));
+    var status = document.getElementById('inbox-status');
+    if (!ticked.length) {
+      status.textContent = 'Nothing selected.';
+      return;
+    }
+    ticked.forEach(function (box) {
+      var row = box.closest('tr');
+      window.__archived.push(row.dataset.label);
+      row.remove();
+    });
+    status.textContent = ticked.length + (ticked.length === 1 ? ' conversation archived.' : ' conversations archived.');
+  });
+  document.getElementById('refresh').addEventListener('click', function () {
+    window.__refreshClicks += 1;
+    document.getElementById('inbox-status').textContent = 'Refreshed ' + window.__refreshClicks + ' times.';
+  });
+  document.getElementById('older').addEventListener('click', function () {
+    var older = document.getElementById('older-mail');
+    for (var i = 1; i <= 51; i++) older.appendChild(rowForBulk('Digest bot', 'Weekly digest ' + i, false));
+    document.getElementById('older').disabled = true;
+  });
+</script>
+</body>
+</html>

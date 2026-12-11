@@ -12,8 +12,10 @@
   ns.ui = ns.ui || {};
 
   const PAGE_SIZE_FOR_MACROS = 50;
-  const ROLE_CHOICES_FOR_MACROS = ['', 'button', 'link', 'textbox', 'select', 'checkbox', 'radio', 'tab', 'menuitem', 'combobox', 'clickable'];
-  const ACTION_LABELS_FOR_MACROS = { click: 'Click', type: 'Type', select: 'Choose', press: 'Press a key', hover: 'Point at', copy: 'Copy text', ai: 'Ask AI', note: 'Save note', clip: 'Save clip', images: 'Save images' };
+  const ROLE_CHOICES_FOR_MACROS = ['', 'button', 'link', 'textbox', 'select', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'combobox', 'clickable'];
+  // The kinds a click turns on or off, whose card offers the state the click leaves them in.
+  const TOGGLE_ROLES_FOR_MACROS = ['checkbox', 'radio', 'switch'];
+  const ACTION_LABELS_FOR_MACROS = { click: 'Click', click_each: 'Click each', type: 'Type', select: 'Choose', press: 'Press a key', hover: 'Point at', copy: 'Copy text', ai: 'Ask AI', note: 'Save note', clip: 'Save clip', images: 'Save images' };
   // The marks Update macro puts on a step it added or changed.
   const CHANGE_LABELS_FOR_MACROS = { new: 'New', changed: 'Changed' };
   const PROOF_LABELS_FOR_MACROS = { '': 'No proof', textAppears: 'Text appears', textGone: 'Text goes away', urlIncludes: 'Address includes', dialogClosed: 'Dialog closes' };
@@ -263,6 +265,9 @@
         valueSource: value && typeof value === 'object' ? value.input : 'text',
         value: typeof value === 'string' ? value : '',
         keys: step.keys || '',
+        // On or off: the click is left out when the control is already that way. Carried through
+        // editorToStep, or Save drops it and the next run unticks a box an earlier run ticked.
+        toggleState: step.state === 'on' || step.state === 'off' ? step.state : '',
         proofKind: proofKind,
         proofText: proofText,
         proofSeconds: expect && expect.timeoutMs ? String(Math.round(expect.timeoutMs / 1000)) : '',
@@ -276,6 +281,9 @@
         findSeconds: step.findTimeoutMs ? String(Math.round(step.findTimeoutMs / 1000)) : '',
         growSeconds: step.growMs ? String(Math.round(step.growMs / 100) / 10) : '',
         minSize: step.minSize ? String(step.minSize) : '',
+        // A click_each step's words and what it does when no row has them.
+        rowHas: typeof step.rowHas === 'string' ? step.rowHas : '',
+        whenNone: step.whenNone === 'continue' ? 'continue' : '',
         // Set by Update macro on a step it added or changed; travels with the row when it moves.
         change: CHANGE_LABELS_FOR_MACROS[step.change] ? step.change : ''
       };
@@ -304,6 +312,19 @@
         if (row.aiModel === 'chat') aiStep.model = 'chat';
         return aiStep;
       }
+      if (row.action === 'click_each') {
+        // Left as typed, so an empty kind or words reach validateMacro and are named there.
+        const eachTarget = {};
+        const eachName = String(row.name || '').trim();
+        if (row.role) eachTarget.role = row.role;
+        if (eachName) eachTarget[row.targetKind === 'hint' ? 'hint' : 'name'] = eachName;
+        if (String(row.within || '').trim()) eachTarget.within = String(row.within).trim();
+        const eachStep = { action: 'click_each', target: eachTarget, rowHas: String(row.rowHas || '') };
+        if (row.toggleState === 'on' || row.toggleState === 'off') eachStep.state = row.toggleState;
+        if (row.whenNone === 'continue') eachStep.whenNone = 'continue';
+        if (String(row.findSeconds || '').trim()) eachStep.findTimeoutMs = Math.round(Number(row.findSeconds) * 1000);
+        return eachStep;
+      }
       const step = { action: row.action };
       const name = String(row.name || '').trim();
       if (row.action !== 'press' || name) {
@@ -313,6 +334,7 @@
         if (String(row.nth || '').trim()) target.nth = Number(row.nth);
         step.target = target;
       }
+      if (row.action === 'click' && (row.toggleState === 'on' || row.toggleState === 'off')) step.state = row.toggleState;
       if (row.action === 'type' || row.action === 'select') {
         step.value = row.valueSource && row.valueSource !== 'text' ? { input: row.valueSource } : String(row.value || '');
       }
@@ -411,6 +433,7 @@
       const label = ACTION_LABELS_FOR_MACROS[row.action] || 'Step';
       const needsControl = row.action === 'click' || row.action === 'type' || row.action === 'select' || row.action === 'hover';
       if ((needsControl && !String(row.name || '').trim())
+        || (row.action === 'click_each' && (!row.role || !String(row.rowHas || '').trim()))
         || (row.action === 'press' && !String(row.keys || '').trim())
         || (row.action === 'ai' && !String(row.aiPrompt || '').trim())) {
         return label + ' (not set up yet)';
@@ -448,11 +471,12 @@
       '</div>';
       html += '<div class="macro-step-body">';
       if (row.action === 'copy' || row.action === 'note' || row.action === 'clip' || row.action === 'ai' || row.action === 'images') return html + readStepEditorHtml(row) + '</div></div>';
+      if (row.action === 'click_each') return html + eachStepEditorHtml(row) + '</div></div>';
       html += '<div class="macro-step-grid">';
       html += '<label class="macro-field macro-field-wide"><span>' + (row.targetKind === 'hint' ? 'Icon (no name on the page)' : (row.action === 'press' ? 'Control (empty sends the key to the focused control)' : 'Control name, as on the page')) + '</span>' +
         '<input class="stg-input" data-field="name" value="' + esc(row.name) + '" maxlength="120" autocomplete="off" spellcheck="false"></label>';
       const roles = ROLE_CHOICES_FOR_MACROS.indexOf(row.role) === -1 ? ROLE_CHOICES_FOR_MACROS.concat([row.role]) : ROLE_CHOICES_FOR_MACROS;
-      html += '<label class="macro-field"><span>Kind</span><select class="stg-input" data-field="role">' +
+      html += '<label class="macro-field"><span>Kind</span><select class="stg-input" data-field="role" data-action="macro-step-change">' +
         roles.map(function (role) { return optionHtml(role, role || 'Any', row.role === role); }).join('') + '</select></label>';
       html += '<label class="macro-field"><span>In (dialog or section)</span><input class="stg-input" data-field="within" value="' + esc(row.within) + '" maxlength="120" placeholder="Anywhere" autocomplete="off"></label>';
       if (row.action === 'type' || row.action === 'select') {
@@ -464,6 +488,13 @@
           html += '<label class="macro-field macro-field-wide"><span>' + (row.action === 'type' ? 'Text to type (empty clears the field)' : 'Option to choose') + '</span>' +
             '<input class="stg-input" data-field="value" value="' + esc(row.value) + '" maxlength="2000" autocomplete="off"></label>';
         }
+      }
+      if (row.action === 'click' && (row.toggleState || TOGGLE_ROLES_FOR_MACROS.indexOf(row.role) !== -1)) {
+        html += '<label class="macro-field"><span>After the click</span><select class="stg-input" data-field="toggleState">' +
+          optionHtml('', 'Either way', !row.toggleState) +
+          optionHtml('on', 'On (ticked)', row.toggleState === 'on') +
+          optionHtml('off', 'Off (unticked)', row.toggleState === 'off') +
+          '</select><small class="macro-step-hint">On or off skips the click when it is already that way.</small></label>';
       }
       if (row.action === 'press') {
         html += '<label class="macro-field"><span>Key</span><input class="stg-input" data-field="keys" value="' + esc(row.keys) + '" maxlength="40" placeholder="Enter" autocomplete="off" spellcheck="false"></label>';
@@ -564,6 +595,35 @@
       root.querySelectorAll('#macro-editor-body .macro-step').forEach(function (stepEl) {
         stepEl.classList.toggle('has-error', Boolean(named[Number(stepEl.dataset.stepIndex)]));
       });
+    }
+
+    // The fields of a step that clicks every control of a kind whose row has some words. The kind and
+    // the words are required; a name narrows it to one control of each row.
+    function eachStepEditorHtml(row) {
+      const roles = ROLE_CHOICES_FOR_MACROS.indexOf(row.role) === -1 ? ROLE_CHOICES_FOR_MACROS.concat([row.role]) : ROLE_CHOICES_FOR_MACROS;
+      let html = '<div class="macro-step-grid">' +
+        '<label class="macro-field"><span>Kind</span><select class="stg-input" data-field="role" data-action="macro-step-change">' +
+          roles.map(function (role) { return optionHtml(role, role || 'Choose one', row.role === role); }).join('') + '</select></label>' +
+        '<label class="macro-field macro-field-wide"><span>Rows that have these words</span>' +
+          '<input class="stg-input" data-field="rowHas" value="' + esc(row.rowHas) + '" maxlength="120" placeholder="reddit" autocomplete="off" spellcheck="false"></label>' +
+        '<label class="macro-field macro-field-wide"><span>' + (row.targetKind === 'hint' ? 'Icon (no name on the page)' : 'Control name (empty for any of this kind)') + '</span>' +
+          '<input class="stg-input" data-field="name" value="' + esc(row.name) + '" maxlength="120" autocomplete="off" spellcheck="false"></label>' +
+        '<label class="macro-field"><span>In (dialog or section)</span><input class="stg-input" data-field="within" value="' + esc(row.within) + '" maxlength="120" placeholder="Anywhere" autocomplete="off"></label>';
+      if (row.toggleState || TOGGLE_ROLES_FOR_MACROS.indexOf(row.role) !== -1) {
+        html += '<label class="macro-field"><span>After the click</span><select class="stg-input" data-field="toggleState">' +
+          optionHtml('', 'Either way', !row.toggleState) +
+          optionHtml('on', 'On (ticked)', row.toggleState === 'on') +
+          optionHtml('off', 'Off (unticked)', row.toggleState === 'off') +
+          '</select></label>';
+      }
+      html += '<label class="macro-field"><span>When no row has them</span><select class="stg-input" data-field="whenNone">' +
+          optionHtml('', 'End as done', row.whenNone !== 'continue') +
+          optionHtml('continue', 'Go to next step', row.whenNone === 'continue') +
+        '</select></label>' +
+        '<label class="macro-field macro-field-narrow"><span>Wait to appear (s)</span><input class="stg-input" type="number" min="1" max="60" data-field="findSeconds" value="' + esc(row.findSeconds) + '" placeholder="10"></label>' +
+        '</div>' +
+        '<div class="macro-step-hint">Clicks every control of this kind in a row that has these words, up to 50. The first two are clicked one at a time and the rest together. A control already as the step leaves it is not clicked. Nothing is clicked when a row has two such controls or more than 50 rows match, and never a control that sends, saves, pays or deletes.</div>';
+      return html;
     }
 
     // The fields of a step that reads the page or saves a note or clip, which has no control to find.
@@ -1221,6 +1281,15 @@
 
     function handleRunUpdate(update, optionsForUpdate) {
       if (!update || typeof update !== 'object') return;
+      // Open and run went on in a new tab, which shows the card from then on. Kept here, the card
+      // would say a step is starting forever, and the chat would refuse to send.
+      if (update.moved === true) {
+        if (runUpdate && runUpdate.runId && runUpdate.runId !== update.runId) return;
+        runUpdate = null;
+        pendingStart = null;
+        renderRunCard();
+        return;
+      }
       const quiet = Boolean(optionsForUpdate && optionsForUpdate.quiet);
       const steps = Array.isArray(update.steps) ? update.steps : [];
       // A run seen going that has just ended, while the card for it is hidden on this tab.

@@ -45,8 +45,8 @@
     return Math.floor(refNumberForSlot / FRAME_REF_BASE_FOR_FRAME_RULES);
   }
 
-  // Every ref a call names: page_act's ref, to_ref and fill fields, and page_observe's within and
-  // after. A ref of 0 means "none" in page_act and is left out.
+  // Every ref a call names: page_act's ref, to_ref, fill fields and click_each refs, and
+  // page_observe's within and after. A ref of 0 means "none" in page_act and is left out.
   function refsOfCallForFrameRules(toolForRefs, argsForRefs) {
     var outForRefs = [];
     var safeArgsForRefs = argsForRefs && typeof argsForRefs === 'object' ? argsForRefs : {};
@@ -60,6 +60,7 @@
       if (Array.isArray(safeArgsForRefs.fields)) {
         safeArgsForRefs.fields.forEach(function (fieldForRefs) { if (fieldForRefs) addForRefs(fieldForRefs.ref); });
       }
+      if (Array.isArray(safeArgsForRefs.refs)) safeArgsForRefs.refs.forEach(addForRefs);
     } else if (toolForRefs === 'page_observe') {
       addForRefs(safeArgsForRefs.within);
       addForRefs(safeArgsForRefs.after);

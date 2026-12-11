@@ -107,7 +107,32 @@
       afterKeys[key] = true;
       out.push({ text: text, gone: true });
     });
-    return dropContainedForPageMessages(out);
+    return dropPastCountsForPageMessages(dropContainedForPageMessages(out));
+  }
+
+  // A gone text that differs from one still shown only in its numbers ("3 selected" against
+  // "9 selected", "Uploading 40%" against "Uploading 100%") is an earlier state of that line, and
+  // is dropped. A click_each on Gmail listed "3 selected" to "6 selected" as gone, five entries
+  // for one counter. Gone texts with no shown counterpart all stay, since two "Order 12 saved"
+  // and "Order 13 saved" toasts can be two separate messages.
+  function countTemplateForPageMessages(textForTemplate) {
+    const key = keyForPageMessages(textForTemplate);
+    const template = key.replace(/\d+(?:[.,:]\d+)*/g, '#');
+    return template === key ? '' : template;
+  }
+
+  function dropPastCountsForPageMessages(entriesForCounts) {
+    const shownTemplates = Object.create(null);
+    entriesForCounts.forEach(function (entry) {
+      if (entry.gone) return;
+      const template = countTemplateForPageMessages(entry.text);
+      if (template) shownTemplates[template] = true;
+    });
+    return entriesForCounts.filter(function (entry) {
+      if (!entry.gone) return true;
+      const template = countTemplateForPageMessages(entry.text);
+      return !(template && shownTemplates[template]);
+    });
   }
 
   // Fields whose error is new or has changed. before and after: [{ id, field, ref, message }],

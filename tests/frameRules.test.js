@@ -49,6 +49,9 @@ test('a call runs in the one frame its refs belong to', () => {
   assert.deepStrictEqual(rules.routeOfCall('page_act', { action: 'drag', ref: 2000003, to_ref: 2000009 }), { slot: 2 });
   assert.deepStrictEqual(rules.routeOfCall('page_act', { action: 'press', keys: 'Enter', ref: 0 }), { slot: 0 });
   assert.deepStrictEqual(rules.routeOfCall('page_act', { action: 'fill', fields: [{ ref: 1000004, text: 'a' }, { ref: 1000005, text: 'b' }] }), { slot: 1 });
+  // Without refs in refsOfCall a bulk click on a frame's controls went to the top frame, which
+  // reported every ref unknown; this line fails on the code before click_each.
+  assert.deepStrictEqual(rules.routeOfCall('page_act', { action: 'click_each', refs: [1000006, 1000007, 1000008] }), { slot: 1 });
   assert.deepStrictEqual(rules.routeOfCall('page_observe', {}), { slot: 0 });
   assert.deepStrictEqual(rules.routeOfCall('page_observe', { within: 1000020 }), { slot: 1 });
   assert.deepStrictEqual(rules.routeOfCall('page_observe', { after: 31 }), { slot: 0 });
@@ -60,6 +63,7 @@ test('a call naming two parts of the page is refused', () => {
   assert.ok(rules.routeOfCall('page_act', { action: 'fill', fields: [{ ref: 1000004, text: 'a' }, { ref: 2000004, text: 'b' }] }).error);
   assert.ok(rules.routeOfCall('page_act', { action: 'fill', fields: [{ ref: 100004, text: 'a' }, { ref: 1000004, text: 'b' }] }).error,
     'a debugger-fallback ref and a frame copy ref are two parts');
+  assert.ok(rules.routeOfCall('page_act', { action: 'click_each', refs: [12, 1000012] }).error);
 });
 
 test('only keys that type a character count as typing', () => {
