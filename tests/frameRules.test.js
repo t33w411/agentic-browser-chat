@@ -329,3 +329,27 @@ test('a payment frame is known by its own policy, its <iframe>, or a frame aroun
   assert.strictEqual(rules.paymentOfFrame(withPayingParent, rules.buildFrameTree(withPayingParent), 9), true,
     'unpaired, inside a frame of its parent\'s origin that may take payments');
 });
+
+// The video tool's page calls. Before this change a player embedded in a frame was never found, and
+// the tool told the model to open the video on its own page. Checked against a version that searched
+// frames only when the top frame had no video, which picked a small muted preview over the lesson
+// embedded beside it, and against page_read's size rule, which skipped a standard 560x315 embed.
+test('a page video call searches frames only when one may hold a bigger player, and numbers all videos together', function () {
+  assert.strictEqual(rules.mayHoldVideoPlayer({ rect: { width: 560, height: 315 }, fraction: 0.11 }), true, 'a standard embed on a laptop');
+  assert.strictEqual(rules.mayHoldVideoPlayer({ rect: { width: 300, height: 100 } }), false, 'a banner');
+
+  const watchPage = { videos: [{ area: 1280 * 720 }], frames: [{ area: 300 * 250, width: 300, height: 250 }] };
+  assert.strictEqual(rules.pageVideoNeedsFrames(watchPage), false, 'a video page with a small ad frame stays in the top frame');
+  assert.strictEqual(rules.pageVideoNeedsFrames({ videos: [{ area: 500 }], frames: [] }, 3), false, 'no frame to search');
+  const coursePage = { videos: [{ area: 300 * 170 }], frames: [{ area: 900 * 506, width: 900, height: 506 }] };
+  assert.strictEqual(rules.pageVideoNeedsFrames(coursePage), true, 'a muted preview beside a bigger embedded lesson');
+  assert.strictEqual(rules.pageVideoNeedsFrames({ videos: [], frames: [{ area: 560 * 315, width: 560, height: 315 }] }), true);
+  assert.strictEqual(rules.pageVideoNeedsFrames(watchPage, 1), true, 'an index past the top frame\'s videos');
+
+  const picked = rules.pickPageVideo([{ area: 300 * 170 }], [{ videos: [] }, { videos: [{ area: 900 * 506 }, { area: 100 * 60 }] }]);
+  assert.deepStrictEqual(picked, { frameIndex: 1, localIndex: 0, index: 0, count: 3 });
+  assert.deepStrictEqual(rules.pickPageVideo([{ area: 300 * 170 }], [{ videos: [{ area: 900 * 506 }] }], 1), { frameIndex: -1, localIndex: 0, index: 1, count: 2 });
+  assert.deepStrictEqual(rules.pickPageVideo([{ area: 400 }], [{ videos: [{ area: 400 }] }], 0).frameIndex, -1, 'the top frame first among equals');
+  assert.match(rules.pickPageVideo([{ area: 1 }], [{ videos: [{ area: 2 }] }], 2).error, /from 0 to 1; there are 2 videos/);
+  assert.match(rules.pickPageVideo([], [{ videos: [] }]).error, /no video showing/);
+});

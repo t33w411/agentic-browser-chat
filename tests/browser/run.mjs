@@ -45,7 +45,7 @@ if (!Number.isInteger(jobs) || jobs < 1) {
 }
 
 const PAGE_SUITES = ['scan-basics', 'field-variants', 'replay', 'dashboard', 'hidden-content', 'large-pages', 'flattener', 'perf'];
-const EXTENSION_SUITES = ['feed', 'reload', 'staleCopies', 'qa', 'panel', 'applyAll', 'apiLogs', 'models', 'priceFilter', 'panelSize', 'tabRow', 'narrowLayout', 'composer', 'sidebarSync', 'picker', 'generatedFiles', 'fileView', 'pageView', 'attachedPdf', 'largeFiles', 'observe', 'noteEditor', 'tabs', 'spreadsheet', 'pageFeedback', 'clippedControls', 'debugScreenshots', 'htmlPreview', 'compactCommand', 'selectorEscape', 'threadExpand', 'selectorThreads', 'frames', 'fetchTab', 'pageGuide', 'guideMe', 'panelShortcut', 'runNotice', 'macros', 'backForward', 'pageDownload'];
+const EXTENSION_SUITES = ['feed', 'reload', 'staleCopies', 'qa', 'panel', 'applyAll', 'apiLogs', 'models', 'priceFilter', 'panelSize', 'tabRow', 'narrowLayout', 'composer', 'sidebarSync', 'picker', 'generatedFiles', 'fileView', 'pageView', 'attachedPdf', 'largeFiles', 'observe', 'noteEditor', 'tabs', 'spreadsheet', 'pageFeedback', 'clippedControls', 'debugScreenshots', 'htmlPreview', 'compactCommand', 'selectorEscape', 'threadExpand', 'selectorThreads', 'frames', 'fetchTab', 'pageGuide', 'guideMe', 'panelShortcut', 'runNotice', 'macros', 'backForward', 'pageDownload', 'video'];
 const wanted = (name) => !only || only.includes(name);
 const pageSuitesToRun = PAGE_SUITES.filter(wanted);
 const extensionSuitesToRun = withExtension ? EXTENSION_SUITES.filter(wanted) : [];

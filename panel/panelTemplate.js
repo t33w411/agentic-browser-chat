@@ -241,6 +241,7 @@
                   <div class="attach-picker" id="attach-picker">
                     <button class="ap-item" data-action="open-image-upload"><span class="ap-icon">${icForPanelTemplate.image16}</span> Image upload</button>
                     <button class="ap-item" data-action="open-file-upload"><span class="ap-icon">${icForPanelTemplate.upload16}</span> File upload</button>
+                    <button class="ap-item" data-action="open-media-attach" title="Attach a video or audio file, up to 30 minutes"><span class="ap-icon">${icForPanelTemplate.video16}</span> Video or audio</button>
                     <button class="ap-item" data-action="capture-screenshot"><span class="ap-icon">${icForPanelTemplate.screenshot16}</span> Take screenshot</button>
                     <button class="ap-item" data-action="open-tab-picker"><span class="ap-icon">${icForPanelTemplate.browserTab16}</span> Browser tab content</button>
                     <button class="ap-item" data-action="open-note-picker"><span class="ap-icon">${icForPanelTemplate.fileText16}</span> Note</button>
@@ -641,6 +642,41 @@
                 <span>Choose which model is used when generating images</span>
               </div>
               <select class="stg-select" id="settings-image-model-select" data-action="save-image-model"></select>
+            </div>
+            <div class="stg-row">
+              <div class="stg-label">
+                <strong>Speech to text (video)</strong>
+                <span>Turns the speech in a video or audio file into text with a time for each word, so the agent can read a recording and draw captions. Billed by the length of the sound, once per file; prices are per hour of sound. Lists models that time each word.</span>
+              </div>
+              <select class="stg-select" id="settings-stt-model-select" data-action="save-media-model" data-media-catalog="stt"></select>
+            </div>
+            <div class="stg-row stg-row-col" id="settings-video-model-row">
+              <div class="stg-label">
+                <strong>Video clips</strong>
+                <span>Makes short video clips from a description or an image when you ask the agent for one. Billed by the second of video, at the size the agent asks for unless you name another, without sound.</span>
+              </div>
+              <div class="vmc" id="settings-video-model-chooser"></div>
+            </div>
+            <div class="stg-row">
+              <div class="stg-label">
+                <strong>Music</strong>
+                <span>Makes music for a video when you ask the agent for it. Billed by the track.</span>
+              </div>
+              <select class="stg-select" id="settings-music-model-select" data-action="save-media-model" data-media-catalog="music"></select>
+            </div>
+            <div class="stg-row">
+              <div class="stg-label">
+                <strong>Voiceover</strong>
+                <span>Speaks a voiceover for a video when you ask the agent for one. Separate from Read aloud. Most are billed by the character, priced per million characters; the rest say what they charge for.</span>
+              </div>
+              <select class="stg-select" id="settings-voiceover-model-select" data-action="save-voiceover-model"></select>
+            </div>
+            <div class="stg-row hidden" id="settings-voiceover-voice-row">
+              <div class="stg-label">
+                <strong>Voiceover voice</strong>
+                <span>The voice the voiceover model speaks in. The agent uses another only when you ask for one.</span>
+              </div>
+              <select class="stg-select" id="settings-voiceover-voice-select" data-action="save-voiceover-voice"></select>
             </div>
             <div class="stg-row">
               <div class="stg-label">

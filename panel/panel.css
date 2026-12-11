@@ -1349,6 +1349,62 @@
   line-height: 0;
 }
 .generated-document-link .gen-doc-icon svg { display: block; }
+/* A video or audio file the agent made (hydrateMediaCardsForPanelRuntime). */
+.gen-media-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 420px;
+  /* The card's own width decides how much its button may take, in every panel layout. */
+  container: gen-media / inline-size;
+  margin: 6px 0;
+  padding: 8px;
+  border: 1px solid var(--abchat-border);
+  border-radius: var(--abchat-r-md);
+  background: var(--abchat-bg-input);
+}
+.gen-media-poster {
+  position: relative;
+  flex: 0 0 auto;
+  width: 96px;
+  height: 54px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--abchat-r-sm);
+  background: #0f172a;
+  color: #ffffff;
+  cursor: pointer;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.gen-media-card.is-portrait .gen-media-poster { width: 54px; height: 96px; }
+.gen-media-poster img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.gen-media-card.has-poster .gen-media-glyph { display: none; }
+.gen-media-play {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.gen-media-play svg, .gen-media-glyph svg { display: block; }
+.gen-media-poster:hover .gen-media-play { background: var(--abchat-accent); }
+.gen-media-text { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.gen-media-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--abchat-text-primary); }
+.gen-media-meta { font-size: 12px; color: var(--abchat-text-muted); font-variant-numeric: tabular-nums; }
+.gen-media-download { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px; }
+@container gen-media (max-width: 340px) {
+  .gen-media-card .gen-media-download > span { display: none; }
+}
+.gen-media-card.is-missing { opacity: 0.6; }
+.gen-media-card.is-missing .gen-media-poster, .gen-media-card.is-missing .gen-media-download { pointer-events: none; }
 .msg-edit-textarea {
   width: 100%;
   border: 1px solid var(--abchat-border-med);
@@ -1690,6 +1746,12 @@ pre code:not(.hljs) { border: 0 !important; border-color: transparent !important
   font-size: 12px;
   color: var(--abchat-accent);
 }
+.abchat-lt-progress {
+  margin-left: 6px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--abchat-text-secondary);
+}
 .abchat-lt-tool-chip.ic-status-success {
   background: rgba(22, 101, 52, 0.07);
   border-color: rgba(22, 101, 52, 0.22);
@@ -1739,6 +1801,10 @@ pre code:not(.hljs) { border: 0 !important; border-color: transparent !important
 .panel-host[data-theme="dark"] .m-chip-paste   { background:#1e1433; color:#c4b5fd; border-color:#6d28d9; }
 .m-chip-page-snapshot { background:#ccfbf1; color:#0f766e; border-color:#5eead4; }
 .panel-host[data-theme="dark"] .m-chip-page-snapshot { background:#0d2e2a; color:#5eead4; border-color:#0f766e; }
+.m-chip-video   { background:#fff1f2; color:#9f1239; border-color:#fda4af; }
+.m-chip-audio   { background:#f7fee7; color:#3f6212; border-color:#bef264; }
+.panel-host[data-theme="dark"] .m-chip-video   { background:#3b0a17; color:#fda4af; border-color:#9f1239; }
+.panel-host[data-theme="dark"] .m-chip-audio   { background:#1f2a0a; color:#bef264; border-color:#4d7c0f; }
 /* Clip chips are m-chip-note plus m-chip-clip, so these must stay after the note variants to win. */
 .m-chip-clip    { background:#fef3c7; color:#92400e; border-color:#fcd34d; }
 .panel-host[data-theme="dark"] .m-chip-clip    { background:#3a2a08; color:#fcd34d; border-color:#8a6a12; }
@@ -2986,6 +3052,64 @@ pre code:not(.hljs) { border: 0 !important; border-color: transparent !important
   padding: 5px 8px; background: var(--abchat-bg-input); color: var(--abchat-text-primary);
   font-family: var(--abchat-font); font-size: 13px; outline: none; cursor: pointer;
 }
+
+/* Video clip model chooser (Settings, Models): the chosen model with what it can do, and a list
+   that filters by goal and search. Names and tags wrap so the row fits a 300px panel. */
+/* Capped so a price stays near its model's name in a wide expanded panel. */
+.vmc { display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: 760px; min-width: 0; }
+.vmc-current {
+  display: flex; align-items: flex-start; gap: 10px; min-width: 0; padding: 8px 10px;
+  border: 1px solid var(--abchat-border); border-radius: var(--abchat-r-md); background: var(--abchat-bg-input);
+}
+.vmc-current-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.vmc-current-head, .vmc-item-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+/* A name wraps rather than being cut, since two models often differ only at the end
+   ("Seedance 2.0" and "Seedance 2.0 Fast"). */
+.vmc-current-name, .vmc-item-name {
+  flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere;
+  font-size: 13px; font-weight: 600; color: var(--abchat-text-primary);
+}
+.vmc-current-note { font-size: 12px; color: var(--abchat-text-muted); }
+.vmc-price { flex: 0 0 auto; font-size: 12px; font-weight: 600; color: var(--abchat-text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.vmc-toggle { flex: 0 0 auto; }
+.vmc-tags { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.vmc-tag {
+  display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px;
+  font-size: 11px; font-weight: 500; line-height: 1.5; white-space: nowrap;
+  color: var(--abchat-text-secondary); background: var(--abchat-bg-hover);
+}
+.vmc-tag.is-yes { color: #15803d; background: rgba(34, 197, 94, 0.13); }
+.vmc-tag.is-no { color: #b91c1c; background: rgba(239, 68, 68, 0.12); }
+.panel-host[data-theme="dark"] .vmc-tag.is-yes { color: #86efac; background: rgba(34, 197, 94, 0.16); }
+.panel-host[data-theme="dark"] .vmc-tag.is-no { color: #fca5a5; background: rgba(239, 68, 68, 0.16); }
+.vmc-panel { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.vmc-panel[hidden] { display: none; }
+.vmc-goals { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.vmc-goals-label { font-size: 12px; color: var(--abchat-text-muted); margin-right: 2px; }
+.vmc-search-row { margin-bottom: 0; }
+.vmc-search { padding-right: 8px; }
+.vmc-count { font-size: 11.5px; color: var(--abchat-text-muted); }
+.vmc-list {
+  display: flex; flex-direction: column; gap: 2px; max-height: 340px; overflow-y: auto; padding: 4px;
+  border: 1px solid var(--abchat-border); border-radius: var(--abchat-r-md); background: var(--abchat-bg-panel);
+}
+.vmc-item {
+  display: flex; flex-direction: column; gap: 4px; width: 100%; min-width: 0; flex-shrink: 0;
+  padding: 7px 9px; border: 1px solid transparent; border-radius: var(--abchat-r-sm);
+  background: transparent; color: var(--abchat-text-primary); font-family: var(--abchat-font);
+  text-align: left; cursor: pointer;
+}
+.vmc-item:hover { background: var(--abchat-bg-hover); }
+.vmc-item:focus-visible { outline: 2px solid var(--abchat-accent); outline-offset: -2px; }
+.vmc-item.active { border-color: var(--abchat-accent); background: color-mix(in srgb, var(--abchat-accent) 8%, transparent); }
+.vmc-item.active .vmc-item-name { color: var(--abchat-accent); }
+.vmc-empty { padding: 10px; font-size: 12px; color: var(--abchat-text-muted); }
+.vmc-foot { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; color: var(--abchat-text-muted); }
+.vmc-link { align-self: flex-start; color: var(--abchat-accent); font-weight: 500; text-decoration: none; }
+.vmc-link:hover { text-decoration: underline; }
+/* The switch under a reply whose clip needed something the chosen model can't do. Its text wraps,
+   unlike a page-changes row's single line. */
+.mmc-text { flex: 1 1 100%; min-width: 0; padding-right: 7px; overflow-wrap: anywhere; }
 
 /* Toggle switch */
 .ts { position: relative; width: 36px; height: 20px; flex-shrink: 0; }

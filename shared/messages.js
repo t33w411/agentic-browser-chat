@@ -54,6 +54,20 @@
     addImageToChat: "addImageToChat",
     addSelectionToChat: "addSelectionToChat",
     saveSelectionToClips: "saveSelectionToClips",
+    // Video and audio files. Their bytes live in the extension's private file storage, which a
+    // content script cannot open, so the panel asks the worker and the worker uses extension pages.
+    //   mediaAttachOpen:  panel → SW. Open the attach window for the sender's tab.
+    //   mediaAttachDone:  attach window → SW. A file is stored; add its chip to that tab's panel.
+    //   addMediaToChat:   SW → content. Add the chip for a stored media row.
+    //   mediaOpenPlayer:  panel → SW. Open the player page for a media row.
+    //   mediaDownload:    panel → SW. Open the player, which saves the file to Downloads.
+    //   mediaModelList:   panel → SW. The speech-to-text, video or music models Settings offers.
+    mediaAttachOpen: "mediaAttachOpen",
+    mediaAttachDone: "mediaAttachDone",
+    addMediaToChat: "addMediaToChat",
+    mediaOpenPlayer: "mediaOpenPlayer",
+    mediaDownload: "mediaDownload",
+    mediaModelList: "mediaModelList",
     // Cross-tab live chat streaming relay.
     //   receiverDeliver: SW → content. Receivers process and render the stream
     //                    events the offscreen loop emits (see offscreenStreamBroadcast).

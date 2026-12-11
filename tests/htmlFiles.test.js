@@ -587,7 +587,7 @@ test('an HTML file waits for builtin-html alone, not the office-format rules', f
   const callForTest = { format: 'html', html: PAGE_FOR_TEST };
   const refusalForTest = guidesForTest.gateToolCall('create_document', callForTest, []);
   assert.ok(/needs the builtin-html guide,/.test(refusalForTest.reason));
-  assert.deepStrictEqual(refusalForTest.guide.match(/\[built-in guide: [a-z-]+\]/g), ['[built-in guide: builtin-html]']);
+  assert.deepStrictEqual(refusalForTest.guide.match(/\[built-in guide: [a-z-]+(?:, version [0-9a-f]+)?\]/g), [guidesForTest.marker('builtin-html')]);
 
   const readForTest = { role: 'tool', tool_call_id: 'g', content: JSON.stringify(guidesForTest.readResult('builtin-html', [])) };
   assert.strictEqual(guidesForTest.gateToolCall('create_document', callForTest, [readForTest]), null);

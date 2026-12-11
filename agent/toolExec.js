@@ -17532,6 +17532,22 @@ self.onmessage = function (e) {
     return resultForGuide;
   }
 
+  // The video tool runs in offscreen/mediaTools.js, which needs Chrome's media decoders and the
+  // extension's file storage, so it exists only in the offscreen document. These helpers are the
+  // parts of this file it uses.
+  function videoToolForToolExec(args, context) {
+    var mediaToolsForVideo = (globalScopeForToolExec.ABChatOffscreen || {}).mediaTools;
+    if (!mediaToolsForVideo || typeof mediaToolsForVideo.run !== 'function') {
+      return Promise.resolve({ ok: false, error: 'The video tool is not available here.' });
+    }
+    return mediaToolsForVideo.run(args, context, {
+      signal: getAbortSignalForToolExec(context),
+      log: writeSecondaryLlmLogForToolExec,
+      describe: describeImageBlobForToolExec,
+      progress: context && typeof context.reportProgress === 'function' ? context.reportProgress : null
+    });
+  }
+
   async function executeToolForToolExec(name, args, context) {
     args = args || {};
     switch (name) {
@@ -17573,6 +17589,7 @@ self.onmessage = function (e) {
       case 'view_file':             return viewFileToolForToolExec(args, context);
       case 'page_view':             return pageViewToolForToolExec(args, context);
       case 'generate_image':        return generateImageToolForToolExec(args, context);
+      case 'video':                 return videoToolForToolExec(args, context);
       case 'generate_questions':    return generateQuestionsToolForToolExec(args, context);
       case 'ask_research_questions': return askResearchQuestionsToolForToolExec(args, context);
       case 'get_environment':       return getEnvironmentToolForToolExec();

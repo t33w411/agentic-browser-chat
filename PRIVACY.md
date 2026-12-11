@@ -1,12 +1,12 @@
 # Privacy Policy
 
-_Last updated: 2026-11-13_
+_Last updated: 2026-12-10_
 
 Agentic Browser Chat ("the extension") is a Chrome extension that lets you chat with an AI model about web pages, manage notes and tasks, and attach files for context. This policy describes what data the extension handles, where it goes, and what it does not do.
 
 ## Summary
 
-- **All your data stays on your device.** Chat history, notes, tasks, attachments, settings, and your API key are stored locally in your browser (IndexedDB and `chrome.storage`).
+- **All your data stays on your device.** Chat history, notes, tasks, attachments, settings, and your API key are stored locally in your browser (IndexedDB and `chrome.storage`). Video and sound files are kept in the browser's private file storage for the extension.
 - **Your conversations go only to OpenRouter.** When you send a message, the extension calls the [OpenRouter](https://openrouter.ai) API using the API key you provided. OpenRouter then routes the request to the underlying model provider (OpenAI, Anthropic, Google, Meta, etc.) you selected.
 - **PDF fonts come from jsDelivr.** When Chrome prints a PDF for you, the page it prints downloads font files from `cdn.jsdelivr.net`. The document's text is never sent.
 - **There is no telemetry, analytics, tracking, or remote server operated by the developer.** The developer has no servers and receives no data from the extension.
@@ -20,6 +20,10 @@ Stored in IndexedDB on your device:
 - Tasks and reminders
 - Quizzes
 - Attachment blobs (files, screenshots, generated images and documents)
+
+Stored in the browser's private file storage for the extension (the origin private file system), on your device:
+
+- Video and sound files you attach, and videos, music and voiceovers the assistant makes. Each is deleted with the chat that holds it.
 
 Stored in `chrome.storage`:
 
@@ -41,6 +45,12 @@ When you send a message, the extension makes an HTTPS request directly from your
 - System prompt, tool definitions, and model parameters
 
 OpenRouter then forwards the request to the underlying model provider (OpenAI, Anthropic, Google, Meta, etc.) that hosts the model you selected. OpenRouter's and the underlying provider's privacy policies and terms govern how they handle that data. See [openrouter.ai/privacy](https://openrouter.ai/privacy) and the policy of the model provider you choose. The developer of this extension does not see, intercept, or store any of that traffic.
+
+### Video and sound
+
+A video or sound file you attach is not sent anywhere when you attach it. When the assistant looks at it, the frames it looks at are sent as pictures with your message, like any other picture. When it writes out what is said, the file's sound is sent to the speech-to-text model you chose in Settings, through OpenRouter. When it looks at a video playing in a tab, the frames it looks at are sent the same way; the video itself is never downloaded.
+
+When you ask for a generated video clip, music, or a voiceover, your prompt or the words to speak go to the model you chose in Settings, through OpenRouter, and the finished file is downloaded from the address OpenRouter returns and kept on your device. Each of these calls is billed to your OpenRouter account.
 
 ### Fonts for printed PDFs
 

@@ -12,6 +12,8 @@
 //   - file and image uploads: the name and byte size, which the chip has while loading and keeps
 //     after. Two uploads of one file make two separate blobs, so the blob id cannot tell them apart.
 //     An image added from the page has no size until it has loaded, so it gets no key while loading.
+//   - video and audio files: the name and byte size too. Each pass through the attach window copies
+//     the file into a new row, so here as well the blob id cannot tell two copies of one file apart.
 //   - a generated image: its blob id.
 //   - a chip that carries its text (pasted text, selected text, a page element, a spreadsheet):
 //     the type and the exact text. agent/contextBuilder.js sends byte-identical text once per
@@ -49,7 +51,7 @@
       const blobIdForKey = positiveIdForChipIdentity(chipForKey.refId);
       return blobIdForKey ? 'generated_image' + SEP_FOR_CHIP_IDENTITY + blobIdForKey : '';
     }
-    if (typeForKey === 'file' || typeForKey === 'image') {
+    if (typeForKey === 'file' || typeForKey === 'image' || typeForKey === 'video' || typeForKey === 'audio') {
       const nameForKey = String(chipForKey.label || '').trim();
       const sizeForKey = positiveIdForChipIdentity(chipForKey.size);
       return nameForKey && sizeForKey

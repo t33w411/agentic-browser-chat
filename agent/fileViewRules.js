@@ -296,9 +296,14 @@
     // control's ref drawn on it. It has no described fallback, so the refusal note offers no call.
     look: { of: 'the screen with the ref of each listed control drawn on it, for you to look at', content: 'page', tool: 'page_observe with look: true', refusedAs: 'screens with refs drawn on them', describable: false },
     web: { of: 'images you fetched with web_fetch, for you to look at', content: 'web', tool: 'web_fetch', refusedAs: 'images from web_fetch' },
-    attachment: { of: 'image attachments you read, for you to look at', content: 'attachment', tool: 'read', refusedAs: 'image attachments' }
+    attachment: { of: 'image attachments you read, for you to look at', content: 'attachment', tool: 'read', refusedAs: 'image attachments' },
+    // Frames of a stored video or of the video playing in the tab (the video tool), each labelled
+    // with its time.
+    video: { of: 'frames of a video, each labelled with its time, for you to look at', content: 'video', tool: 'video', refusedAs: 'video frames' }
   };
-  const PICTURE_ORIGIN_ORDER_FOR_FILE_VIEW = ['file', 'page', 'screen', 'look', 'web', 'attachment'];
+  // Every origin above must be listed here, or its pictures are named as nothing ("Pictures of .").
+  // A new origin goes at the end, so the wording for the others stays the same byte for byte.
+  const PICTURE_ORIGIN_ORDER_FOR_FILE_VIEW = ['file', 'page', 'screen', 'look', 'web', 'attachment', 'video'];
 
   // The origins present in a list of entries or names, in the fixed order, each once.
   function pictureOriginsForFileView(itemsForOrigins) {
@@ -369,7 +374,7 @@
   // The user message the agent loop adds after a round's tool results. entries: [{ label,
   // dataUrl, origin }] in call order, where origin is one of PICTURE_ORIGINS ('page' for page_view,
   // 'screen' for take_screenshot, 'look' for a page_act or page_observe look, 'web' for web_fetch,
-  // 'attachment' for read) and absent for a
+  // 'attachment' for read, 'video' for the video tool's looks) and absent for a
   // file's. A label before each picture says which file and page, or which item, it is.
   function imagesMessageForFileView(entriesForMessage) {
     const entries = (Array.isArray(entriesForMessage) ? entriesForMessage : []).filter(function (entry) {
@@ -677,6 +682,7 @@
     imagesMessage: imagesMessageForFileView,
     imagesMessageOrigins: imagesMessageOriginsForFileView,
     PICTURE_STATES: PICTURE_STATES_FOR_FILE_VIEW,
+    PICTURE_ORIGINS: PICTURE_ORIGINS_FOR_FILE_VIEW,
     PICTURE_SHOWN_EARLIER: SHOWN_EARLIER_FOR_FILE_VIEW,
     markPictures: markPicturesForFileView,
     addFileLook: addFileLookForFileView,

@@ -28,6 +28,7 @@
     'agent/threadExpandRules.js',
     'agent/toolExec.js',
     'tools/flattenedContent.js',
+    'tools/pageVideo.js',
     'content/pageToolRunner.js',
     'content/frameMain.js'
   ];
@@ -313,8 +314,10 @@
   // down, frames that pass shouldReadFrame inside the top frame or inside a frame kept already, in
   // the order their parent lists them, up to MAX_FRAME_DEPTH levels and MAX_FRAMES in all. A frame
   // that could not be paired with its <iframe>, or cannot take a copy, is left out; the notes about
-  // unreadable regions still cover it.
-  async function collectReadableFramesForFrameCopies(tabIdForCollect) {
+  // unreadable regions still cover it. shouldKeepForCollect replaces shouldReadFrame for a tool
+  // that needs other frames: the video tool searches frames big enough to hold a player.
+  async function collectReadableFramesForFrameCopies(tabIdForCollect, shouldKeepForCollect) {
+    var keepTestForCollect = typeof shouldKeepForCollect === 'function' ? shouldKeepForCollect : frameRulesForFrameCopies.shouldReadFrame;
     var snapshotForCollect = await snapshotTabForFrameCopies(tabIdForCollect);
     if (!snapshotForCollect) return [];
     var treeForCollect = snapshotForCollect.tree;
@@ -329,7 +332,7 @@
         var keptForCollect = snapshotForCollect.snapshots.filter(function (snapForKeep) {
           var linkForKeep = treeForCollect[snapForKeep.frameId];
           return snapForKeep.frameId > 0 && linkForKeep && linkForKeep.parentFrameId === parentIdForCollect &&
-            frameRulesForFrameCopies.shouldReadFrame(linkForKeep.child);
+            keepTestForCollect(linkForKeep.child);
         }).sort(function (aForSort, bForSort) {
           return treeForCollect[aForSort.frameId].childIndex - treeForCollect[bForSort.frameId].childIndex;
         }).slice(0, Math.max(0, maxFramesForCollect - outForCollect.length));

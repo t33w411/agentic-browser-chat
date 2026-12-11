@@ -6,7 +6,8 @@
 // first of two exact matches fails "two controls with the same name are refused"; expectMet passing
 // on presence alone fails "text already on the page before the action is not proof"; dropping
 // "wipe" from isCommitName fails the destructive-words test; and a converter that does not forget
-// controls after a navigation fails "a navigation forgets the old page's controls".
+// controls after a navigation fails "a navigation forgets the old page's controls". A converter
+// that lists every video call as left out fails "a look at a video is skipped quietly".
 
 const test = require('node:test');
 const assert = require('node:assert');
@@ -626,6 +627,29 @@ test('what a macro cannot repeat is named on the review screen, once each', func
     'The run saved a memory here, which a macro cannot do. It was left out.',
     'The run saved a task here, which a macro cannot do. It was left out.',
     'The run saved a note it wrote without reading the page first, so a macro has no copied text to give an Ask AI step. The note was left out.'
+  ]);
+});
+
+test('a look at a video is skipped quietly, and a video the run made is named as left out', function () {
+  const looks = [
+    { id: 1, role: 'user', content: 'Watch the lesson' },
+    { id: 2, role: 'assistant', tool_calls: [call('l', 'video', { operation: 'page_look', at: ['1:00'] }), call('t', 'video', { operation: 'transcribe', blob_id: 4 }), call('w', 'video', { operation: 'look', blob_id: 4 })] },
+    toolMessage(3, 'l', { ok: true, times: ['1:00'] }),
+    toolMessage(4, 't', { ok: true, text: '[0:00] Hello' }),
+    toolMessage(5, 'w', { ok: true, times: ['0:01'] }),
+    { id: 6, role: 'assistant', content: 'It is a lesson on colours.' }
+  ];
+  const watched = rules.stepsFromRun(looks, 6);
+  assert.deepStrictEqual(watched.steps, []);
+  assert.deepStrictEqual(watched.problems, []);
+  const made = [
+    { id: 1, role: 'user', content: 'Make a short' },
+    { id: 2, role: 'assistant', tool_calls: [call('k', 'video', { operation: 'make', plan: {} })] },
+    toolMessage(3, 'k', { ok: true, blob_id: 9 }),
+    { id: 4, role: 'assistant', content: 'Done.' }
+  ];
+  assert.deepStrictEqual(rules.stepsFromRun(made, 4).problems.map(function (problem) { return problem.text; }), [
+    'The run made a video or sound file, or moved a video\'s player here, which a macro cannot do. It was left out.'
   ]);
 });
 

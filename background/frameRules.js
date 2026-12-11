@@ -126,6 +126,66 @@
     return Number(rectForRead.width) >= MIN_FRAME_WIDTH_FOR_FRAME_RULES && Number(rectForRead.height) >= MIN_FRAME_HEIGHT_FOR_FRAME_RULES;
   }
 
+  // The video tool's page_look and page_seek search an embedded frame at least the size of the
+  // smallest usable 16:9 player. page_read's share of the window is too strict here: a standard
+  // 560x315 embed covers about a tenth of a laptop window.
+  var MIN_VIDEO_FRAME_WIDTH_FOR_FRAME_RULES = 200;
+  var MIN_VIDEO_FRAME_HEIGHT_FOR_FRAME_RULES = 112;
+
+  function mayHoldVideoPlayerForFrameRules(descForVideo) {
+    var rectForVideo = (descForVideo && descForVideo.rect) || descForVideo || {};
+    return Number(rectForVideo.width) >= MIN_VIDEO_FRAME_WIDTH_FOR_FRAME_RULES
+      && Number(rectForVideo.height) >= MIN_VIDEO_FRAME_HEIGHT_FOR_FRAME_RULES;
+  }
+
+  function videoIndexForFrameRules(indexForVideo) {
+    return indexForVideo === undefined || indexForVideo === null || indexForVideo === '' ? 0 : Math.floor(Number(indexForVideo));
+  }
+
+  // Whether a page video call searches the page's frames. topList is the top frame's list:
+  // { videos: [{ area }], frames: [{ area, width, height }] }. Frames are searched when one that
+  // can hold a player is bigger on screen than the top frame's largest video, or when the index
+  // asks for a video past the top frame's own. A YouTube watch page has no such frame, so its call
+  // goes straight to the top frame.
+  function pageVideoNeedsFramesForFrameRules(topListForNeed, indexForNeed) {
+    var listForNeed = topListForNeed || {};
+    var videosForNeed = Array.isArray(listForNeed.videos) ? listForNeed.videos : [];
+    var framesForNeed = (Array.isArray(listForNeed.frames) ? listForNeed.frames : []).filter(mayHoldVideoPlayerForFrameRules);
+    if (!framesForNeed.length) return false;
+    var largestForNeed = videosForNeed.reduce(function (largest, videoForNeed) {
+      return Math.max(largest, Number(videoForNeed && videoForNeed.area) || 0);
+    }, 0);
+    if (framesForNeed.some(function (frameForNeed) { return (Number(frameForNeed.area) || 0) > largestForNeed; })) return true;
+    return videoIndexForFrameRules(indexForNeed) >= videosForNeed.length;
+  }
+
+  // Numbers the top frame's videos and the searched frames' together, largest first and the top
+  // frame's first among equals, and finds the one the index names. frameLists: [{ videos: [{ area }] }]
+  // in the order the frames were searched. Each list is in the order its own frame numbers its
+  // videos, so localIndex is what that frame is sent. Returns { frameIndex (-1 for the top frame),
+  // localIndex, index, count } or { error }.
+  function pickPageVideoForFrameRules(topVideosForPick, frameListsForPick, indexForPick) {
+    var allForPick = [];
+    (Array.isArray(topVideosForPick) ? topVideosForPick : []).forEach(function (videoForPick, localForPick) {
+      allForPick.push({ frameIndex: -1, localIndex: localForPick, area: Number(videoForPick && videoForPick.area) || 0, order: allForPick.length });
+    });
+    (Array.isArray(frameListsForPick) ? frameListsForPick : []).forEach(function (listForPick, frameIndexForPick) {
+      (listForPick && Array.isArray(listForPick.videos) ? listForPick.videos : []).forEach(function (videoForPick, localForPick) {
+        allForPick.push({ frameIndex: frameIndexForPick, localIndex: localForPick, area: Number(videoForPick && videoForPick.area) || 0, order: allForPick.length });
+      });
+    });
+    if (!allForPick.length) {
+      return { error: 'There is no video showing on this page or in the players embedded in it. Scroll it into view, or start it playing, and try again.' };
+    }
+    allForPick.sort(function (a, b) { return (b.area - a.area) || (a.order - b.order); });
+    var indexForChoice = videoIndexForFrameRules(indexForPick);
+    if (!Number.isFinite(indexForChoice) || indexForChoice < 0 || indexForChoice >= allForPick.length) {
+      return { error: 'video_index must be from 0 to ' + (allForPick.length - 1) + '; there ' + (allForPick.length === 1 ? 'is 1 video' : 'are ' + allForPick.length + ' videos') + ' on the page.' };
+    }
+    var chosenForPick = allForPick[indexForChoice];
+    return { frameIndex: chosenForPick.frameIndex, localIndex: chosenForPick.localIndex, index: indexForChoice, count: allForPick.length };
+  }
+
   // How a frame is named to the model: its site, or "an inline frame" for one with no address of
   // its own (about:blank, srcdoc), which shows the page's own content.
   function frameLabelForFrameRules(frameForLabel) {
@@ -524,6 +584,9 @@
     isTypingKeyCombo: isTypingKeyComboForFrameRules,
     paymentFrameRefusal: paymentFrameRefusalForFrameRules,
     shouldReadFrame: shouldReadFrameForFrameRules,
+    mayHoldVideoPlayer: mayHoldVideoPlayerForFrameRules,
+    pageVideoNeedsFrames: pageVideoNeedsFramesForFrameRules,
+    pickPageVideo: pickPageVideoForFrameRules,
     frameLabel: frameLabelForFrameRules,
     mergeReadContent: mergeReadContentForFrameRules,
     mergeFindText: mergeFindTextForFrameRules,

@@ -807,6 +807,43 @@
       }
     },
 
+    // ---- Video and audio ----
+
+    {
+      type: 'function',
+      function: {
+        name: 'video',
+        description: 'Watch, transcribe and make videos. look shows you frames of a video file in this chat (an attached <video> or one you made) as pictures labelled with their times, in the next message, this once; it adds the file\'s transcript for those moments when there is one. transcribe returns a video\'s or audio file\'s speech with times, a part at a time; the first call on a file is billed and saves the transcript with it. page_look shows frames of the video playing in the current tab (a YouTube lesson, say): the frame showing now, or chosen times, after which the player is put back as it was. page_seek moves that player to a time, only when the user asks. A video on a website is only watched: never download, record or cut one, or put it in a video you make. make renders a new MP4, vertical 9:16 by default, from clips, images, colour cards and sound, with captions, titles and banners drawn on; recipe returns the plan a video you made was made from, to change it and make it again. generate_clip, generate_music and voiceover make new files with the models the user chose in Settings, and each is billed. Read the builtin-video guide with the skill tool before make, generate_clip, generate_music or voiceover; a call made before the guide is in the conversation is not run, and its result carries the guide. Returns { ok, ... } or { ok: false, error }.',
+        parameters: {
+          type: 'object',
+          properties: {
+            operation: { type: 'string', enum: ['look', 'transcribe', 'page_look', 'page_seek', 'make', 'recipe', 'generate_clip', 'generate_music', 'voiceover'], description: 'What to do.' },
+            blob_id: { type: 'integer', description: 'look, transcribe, recipe: the file\'s blob_id, from its <video> or <audio> element, or N in #abchat-mediablob-N for a file you made.' },
+            at: { type: 'array', items: { type: 'string' }, description: 'look, page_look: moments to show, as seconds ("75") or minutes and seconds ("1:15"); up to 36 for look and 12 for page_look. Four or fewer come one picture each; more come as contact sheets of 9. page_seek: the one time to move to.' },
+            from: { type: 'string', description: 'look, page_look: start of evenly spaced frames, with to and count. transcribe: where to start reading.' },
+            to: { type: 'string', description: 'look, page_look: end of the frames (default: the end). transcribe: where to stop reading.' },
+            count: { type: 'integer', description: 'look, page_look: how many frames between from and to (default 36 for look, 9 for page_look).' },
+            language: { type: 'string', description: 'transcribe: optional code of the spoken language, such as "en", for the first call on a file.' },
+            video_index: { type: 'integer', description: 'page_look, page_seek: which video on the page, from 0 (the largest, the default); page_look\'s result says how many there are.' },
+            plan: { type: 'object', description: 'make: { title, shape, scenes, audio, captions, texts }, as the builtin-video guide sets out.' },
+            prompt: { type: 'string', description: 'generate_clip: the shot to make. generate_music: the music to make.' },
+            duration: { type: 'number', description: 'generate_clip: length in seconds; the nearest the model makes is used.' },
+            aspect_ratio: { type: 'string', enum: ['9:16', '16:9', '1:1'], description: 'generate_clip: the clip\'s shape (default "9:16").' },
+            resolution: { type: 'string', description: 'generate_clip: optional, such as "720p" (the default when the model makes it).' },
+            image_blob_id: { type: 'integer', description: 'generate_clip: optional blob id of a picture to start the clip from: an image, or a video, which starts it from the video\'s last frame so the new clip carries on from it.' },
+            image_at: { type: 'string', description: 'generate_clip: with a video in image_blob_id, the moment to start from instead of its last frame, as seconds or "m:ss".' },
+            end_blob_id: { type: 'integer', description: 'generate_clip: optional blob id of a picture to end the clip on, on models that can: an image, or a video, which ends it on the video\'s first frame so the clip leads into it.' },
+            end_at: { type: 'string', description: 'generate_clip: with a video in end_blob_id, the moment to end on instead of its first frame, as seconds or "m:ss".' },
+            references: { type: 'array', maxItems: 3, items: { type: 'object', properties: { blob_id: { type: 'integer' }, at: { type: 'string' } }, required: ['blob_id'] }, description: 'generate_clip: up to 3 pictures of people, things or a place for the clip to match, without fixing any frame: an image\'s blob_id, or a video\'s with at, a moment that shows them. Not with image_blob_id or end_blob_id.' },
+            sound: { type: 'boolean', description: 'generate_clip: true for the model\'s own sound, on models that make it.' },
+            text: { type: 'string', description: 'voiceover: the words to speak, up to 4,000 characters.' },
+            voice: { type: 'string', description: 'voiceover: optional voice id. The voice chosen in Settings by default.' }
+          },
+          required: ['operation']
+        }
+      }
+    },
+
     // ---- Looking at a file ----
 
     {

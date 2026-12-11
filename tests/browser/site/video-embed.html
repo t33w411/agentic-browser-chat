@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Course page with an embedded lesson</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 24px; }
+    #preview { width: 240px; height: 135px; background: #000; display: block; margin-bottom: 16px; }
+    iframe { width: 640px; height: 360px; border: 0; display: block; }
+  </style>
+</head>
+<body>
+  <h1>Week 3: colours</h1>
+  <video id="preview" src="media/colors.mp4" preload="auto" muted playsinline></video>
+  <iframe id="lesson-frame" title="Lesson player" allow="autoplay; fullscreen"></iframe>
+  <script>
+    // The player comes from the same server under its other name, so it is cross-origin to this
+    // page, as a YouTube or Vimeo embed is on a course site.
+    document.getElementById('lesson-frame').src = 'http://localhost:' + location.port + '/video-frame.html';
+  </script>
+</body>
+</html>

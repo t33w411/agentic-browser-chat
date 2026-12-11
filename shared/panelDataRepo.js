@@ -144,6 +144,9 @@
     deleteAttachmentBlob:         function (id)                                       { return sendDbOpForPanelDataRepo('deleteAttachmentBlob',         [id]); },
     deleteAttachmentBlobIfUnreferenced:
                                   function (id, protectedBlobIds)                     { return sendDbOpForPanelDataRepo('deleteAttachmentBlobIfUnreferenced', [id, protectedBlobIds]); },
+    updateMediaBlob:              function (id, patch)                                { return sendDbOpForPanelDataRepo('updateMediaBlob',              [id, patch]); },
+    sweepMediaFiles:              function ()                                         { return sendDbOpForPanelDataRepo('sweepMediaFiles',              []); },
+    clearMediaPending:            function (id)                                       { return sendDbOpForPanelDataRepo('clearMediaPending',            [id]); },
     seedIfEmpty:                  function (data)                                     { return sendDbOpForPanelDataRepo('seedIfEmpty',                  [data]); },
     getNote:                      function (id)                                       { return sendDbOpForPanelDataRepo('getNote',                      [id]); },
     getTask:                      function (id)                                       { return sendDbOpForPanelDataRepo('getTask',                      [id]); },

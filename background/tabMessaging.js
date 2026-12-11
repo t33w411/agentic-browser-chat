@@ -36,6 +36,8 @@
     "shared/domainConfig.js",
     "shared/storage.js",
     "shared/secondaryModels.js",
+    "shared/speechModels.js",
+    "shared/videoModelChoice.js",
     "shared/siteNotes.js",
     "shared/debugScreenshots.js",
     "lib/flexsearch.min.js",
@@ -104,6 +106,7 @@
     "tools/pageLayoutRules.js",
     "tools/pageLayout.js",
     "tools/pageView.js",
+    "tools/pageVideo.js",
     "tools/pageGuide.js",
     "content/pageToolRunner.js",
     "content/main.js"

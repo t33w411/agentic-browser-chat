@@ -11,6 +11,7 @@ This extension bundles the following third-party libraries under `lib/`. Each re
 | mammoth.js | `mammoth.min.js` | BSD-2-Clause | https://github.com/mwilliamson/mammoth.js |
 | marked | `marked.min.js` | MIT | https://marked.js.org |
 | MathJax | `mathjax-startup.js`, `tex-svg.js` | Apache-2.0 | https://www.mathjax.org |
+| Mediabunny 1.66.6 | `mediabunny.min.js`, `mediabunny.worker.js` | MPL-2.0 | https://mediabunny.dev |
 | Mermaid | `mermaid.min.js`, `mermaid-guard.js` (wrapper) | MIT | https://mermaid.js.org |
 | PapaParse | `papaparse.min.js` | MIT | https://www.papaparse.com |
 | PDF.js | `pdf.min.js`, `pdf.worker.min.js` | Apache-2.0 | https://mozilla.github.io/pdf.js/ |
@@ -19,6 +20,8 @@ This extension bundles the following third-party libraries under `lib/`. Each re
 | SheetJS (xlsx) | `xlsx.min.js` | Apache-2.0 (Community Edition) | https://sheetjs.com |
 
 `lib/mermaid-guard.js` is original code in this repository, not third-party. It only wraps Mermaid's `customElements.define` call.
+
+`lib/mediabunny.min.js` and `lib/mediabunny.worker.js` are the unmodified `dist/bundles/mediabunny.min.cjs` and `dist/bundles/mediabunny.worker.js` of the npm package. Each file keeps its MPL-2.0 header, and the source is published at https://github.com/Vanilagy/mediabunny.
 
 `lib/docx-preview.js` is modified. The header comment at the top of the file lists the changes, and each one is marked "abchat patch" in the code.
 

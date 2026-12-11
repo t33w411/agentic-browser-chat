@@ -35,6 +35,22 @@
     if (messageForFrameMain.action !== 'runDelegatedPageTool') return false;
     const toolForFrameMain = messageForFrameMain.tool;
 
+    // The video tool's page_look and page_seek on a player embedded in this frame
+    // (tools/pageVideo.js). The worker lists this frame's videos first and sends the index it chose.
+    if (toolForFrameMain === '__page_video__') {
+      const pageVideoForFrameMain = contentNamespaceForFrameMain.pageVideo;
+      if (!pageVideoForFrameMain || typeof pageVideoForFrameMain.run !== 'function') {
+        sendResponseForFrameMain({ ok: false, error: 'The embedded player cannot be read.' });
+        return false;
+      }
+      Promise.resolve(pageVideoForFrameMain.run(messageForFrameMain.args || {})).then(function (resultForVideo) {
+        sendResponseForFrameMain(resultForVideo);
+      }, function (errForVideo) {
+        sendResponseForFrameMain({ ok: false, error: (errForVideo && errForVideo.message) || 'The embedded player could not be read.' });
+      });
+      return true;
+    }
+
     // The boxes of this frame's listed controls for a look, in this frame's window. The worker
     // moves them into the top window and adds them to the top frame's capture.
     if (toolForFrameMain === '__page_look_boxes__') {

@@ -149,8 +149,12 @@
     generate_questions: 'made quiz questions',
     page_layout: 'changed the page\'s layout',
     page_spreadsheet: 'worked in a spreadsheet on the page',
-    page_guide: 'showed you a step to do yourself'
+    page_guide: 'showed you a step to do yourself',
+    video: 'made a video or sound file, or moved a video\'s player'
   };
+  // The video tool's operations that only read (look, transcribe, page_look) are left out without
+  // a word, like any reading tool.
+  const VIDEO_READ_OPERATIONS_FOR_MACRO_RULES = { look: true, transcribe: true, page_look: true };
   // A control that only shows more of what is there. Once shown, it is gone or renamed ("Show
   // less"), so a step that clicks it is skipped when it is not there.
   const EXPANDER_NAME_RE_FOR_MACRO_RULES = /^(?:\.{3}|\u2026)?\s*(?:(?:show|read|see|view)\s+)?more\s*(?:\.{3}|\u2026)?$|^expand$/i;
@@ -1689,6 +1693,7 @@
           out.steps.push(noteStep);
           continue;
         }
+        if (toolName === 'video' && VIDEO_READ_OPERATIONS_FOR_MACRO_RULES[String(args.operation || '')]) continue;
         if (LEFT_OUT_TOOLS_FOR_MACRO_RULES[toolName] && result.ok !== false) {
           addProblem('The run ' + LEFT_OUT_TOOLS_FOR_MACRO_RULES[toolName] + ' here, which a macro cannot do. It was left out.');
           continue;

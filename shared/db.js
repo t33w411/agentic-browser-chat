@@ -43,10 +43,11 @@
   }
 
   // A message "has an attachment" if it carries a real file/image chip (an uploaded
-  // file, attached image, screenshot, or spreadsheet) or its markdown embeds a
-  // generated image (__blob:N__) or generated document (#abchat-docblob-N). Text/context
-  // chips (page, page-snapshot, selection, paste, note, chat, tab) do not count.
-  const ATTACHMENT_FILE_CHIP_TYPES_FOR_DB = { file: true, image: true, screenshot: true, spreadsheet: true };
+  // file, attached image, screenshot, spreadsheet, video or audio file) or its markdown embeds a
+  // generated image (__blob:N__), generated document (#abchat-docblob-N) or generated video or
+  // audio (#abchat-mediablob-N). Text/context chips (page, page-snapshot, selection, paste, note,
+  // chat, tab) do not count.
+  const ATTACHMENT_FILE_CHIP_TYPES_FOR_DB = { file: true, image: true, screenshot: true, spreadsheet: true, video: true, audio: true };
   function messageHasAttachmentForDb(messageForDb) {
     if (!messageForDb || typeof messageForDb !== 'object') return false;
     if (Array.isArray(messageForDb.chips)) {
@@ -58,7 +59,7 @@
       }
     }
     const mdForDb = typeof messageForDb.md === 'string' ? messageForDb.md : '';
-    if (mdForDb && (/__blob:\d+__/.test(mdForDb) || /#abchat-docblob-\d+/.test(mdForDb))) return true;
+    if (mdForDb && (/__blob:\d+__/.test(mdForDb) || /#abchat-docblob-\d+/.test(mdForDb) || /#abchat-mediablob-\d+/.test(mdForDb))) return true;
     return false;
   }
 

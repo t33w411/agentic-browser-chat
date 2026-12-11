@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Video</title>
+  <link rel="stylesheet" href="media.css" />
+</head>
+<body>
+  <main class="player-page">
+    <div class="player-head">
+      <div class="player-title">
+        <h1 id="player-name">Loading...</h1>
+        <div class="file-meta" id="player-meta"></div>
+      </div>
+      <a class="button" id="player-download" href="#" download aria-disabled="true">Download</a>
+    </div>
+    <div class="player-stage" id="player-stage"></div>
+    <p class="status" id="player-status" role="status" aria-live="polite"></p>
+    <section class="player-transcript" id="player-transcript" hidden>
+      <h2>Transcript</h2>
+      <ol id="player-transcript-list"></ol>
+    </section>
+  </main>
+  <script src="../shared/panelDataRepo.js"></script>
+  <script src="../shared/mediaFiles.js"></script>
+  <script src="../agent/videoRules.js"></script>
+  <script src="player.js"></script>
+</body>
+</html>

@@ -53,6 +53,17 @@
        where each tag goes. Read by agentRun.js and fileViewRender.js only, so it is in no other list. -->
   <script src="../agent/pageLookRules.js"></script>
   <script src="fileViewRender.js"></script>
+  <!-- The video tool: Mediabunny over Chrome's media decoders and encoders, the extension's file
+       storage where video and audio bytes live, the rules (pure, also required by
+       tests/videoRules.test.js), the engine that decodes, draws and renders, and the tool itself,
+       which toolExec.js calls. contextBuilder.js reads the rules when it describes an attached
+       video. Only the loop uses them; the attach window and the player load their own copies. -->
+  <script src="../lib/mediabunny.min.js"></script>
+  <script src="../shared/mediaFiles.js"></script>
+  <script src="../shared/mediaProbe.js"></script>
+  <script src="../agent/videoRules.js"></script>
+  <script src="mediaEngine.js"></script>
+  <script src="mediaTools.js"></script>
 
   <script src="../agent/tools.js"></script>
   <script src="../agent/builtinGuides.js"></script>
@@ -86,6 +97,8 @@
   <script src="../agent/hooks/registry.js"></script>
   <script src="../agent/hooks/builtin/memoryClaimGuard.js"></script>
   <script src="../agent/hooks/builtin/imageGenerationCap.js"></script>
+  <!-- The video tool's billed operations per message. Missing here, nothing caps them. -->
+  <script src="../agent/hooks/builtin/videoGenerationCap.js"></script>
   <script src="../agent/hooks/builtin/toolCallCap.js"></script>
   <script src="../agent/hooks/builtin/builtinGuideGate.js"></script>
   <!-- Refuses page and tab actions while Guide me is on. Missing here, nothing refuses them. -->

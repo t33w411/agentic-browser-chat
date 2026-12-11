@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Attach a video or audio file</title>
+  <link rel="stylesheet" href="media.css" />
+</head>
+<body>
+  <main class="page">
+    <h1>Attach a video or audio file</h1>
+    <p class="lead">The file is kept in your browser, on this computer, and added to the chat you came from.</p>
+
+    <div class="drop" id="media-drop">
+      <button type="button" class="primary" id="media-choose-btn">Choose a file</button>
+      <p>or drop it here. Up to 30 minutes and 4 GB. MP4, MOV, WebM, MP3, M4A, WAV or OGG.</p>
+      <input type="file" id="media-file-input" accept="video/*,audio/*,.mp4,.m4v,.mov,.webm,.mkv,.mp3,.m4a,.aac,.wav,.ogg,.oga,.opus,.flac" hidden />
+    </div>
+
+    <div class="file" id="media-file" hidden>
+      <div class="file-poster" id="media-file-poster"></div>
+      <div class="file-text">
+        <div class="file-name" id="media-file-name"></div>
+        <div class="file-meta" id="media-file-meta"></div>
+        <div class="bar" id="media-bar" hidden><span id="media-bar-fill"></span></div>
+      </div>
+    </div>
+
+    <p class="status" id="media-status" role="status" aria-live="polite"></p>
+
+    <div class="actions">
+      <button type="button" id="media-cancel-btn">Close</button>
+    </div>
+
+    <p class="note">When you ask the assistant about this file, pictures from it and its sound are sent to your AI provider, the same as anything else you attach.</p>
+  </main>
+  <script src="../lib/mediabunny.min.js"></script>
+  <script src="../shared/panelDataRepo.js"></script>
+  <script src="../shared/mediaFiles.js"></script>
+  <script src="../shared/mediaProbe.js"></script>
+  <script src="../agent/videoRules.js"></script>
+  <script src="attach.js"></script>
+</body>
+</html>

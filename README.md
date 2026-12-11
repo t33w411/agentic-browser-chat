@@ -109,6 +109,7 @@ Attach context to a chat via the **`+`** button in the input area:
 |---|---|
 | **Image upload** | `.png`, `.jpg`, `.webp`, `.gif` |
 | **File upload** | `.txt`, `.md`, `.json`, `.csv`, `.pdf`, `.docx`, `.xlsx`, `.xls`, `.ods`, `.pptx` (and other `text/*`) |
+| **Video or audio** | `.mp4`, `.mov`, `.webm`, `.mp3`, `.m4a`, `.wav`, `.ogg`, up to 30 minutes and 4 GB. A small window keeps the file in the browser on this computer and adds it to the chat. Nothing is sent until the assistant looks at it or writes out what is said. |
 | **Take screenshot** | Snapshots the current tab and attaches the image inline |
 | **Browser tab content** | Pick another open tab; its content gets flattened and attached |
 | **Note** | Attach an existing note as context |
@@ -186,6 +187,7 @@ The page surface is **ref-based**: the model never writes CSS selectors or finge
 - `convert_document` turns a DOCX (attached, or made in the chat) into a PDF laid out the way Word lays it out, with its fonts, tables, headers and footers, page numbers, pictures and watermark. It needs Chrome printing. A file with content fixed to spots on the page, such as a sidebar CV, is refused with a pointer to Word's Save as PDF.
 - `edit_document` changes an attached DOCX in place by paragraph id. It can replace or rewrite text, add or remove paragraphs and table rows, and change formatting, optionally as tracked changes. Everything the edits do not touch stays exactly as it was. To give a document a new layout instead, the model rebuilds it from the `read_document_structure` HTML with `create_document`.
 - `view_file` shows the chat model a picture, PDF, DOCX, deck or HTML page it made (or a picture, PDF or DOCX you attached) as images, so it can check how the file looks before it says it is done, or see a chart, figure or scanned page in an attached PDF that its text leaves out. Every DOCX, PDF, deck and HTML page it makes, and every image it makes for you, is shown to it this way without a call. Up to four pages come at full size; more come as contact sheets of six numbered thumbnails, up to 24 pages a call. An HTML page is opened in a blank background tab and drawn at desktop and phone width, with the errors its scripts reported. A DOCX, a deck made in the same reply, and an HTML page are drawn by Chrome, so they need Chrome printing, and a look never opens the consent window. The pictures go to the model for one request and are never saved. A reply can show at most 24 pictures and look at a file three times. The tool is offered only to chat models that take images. Spreadsheets are not supported.
+- `video` — watch, write out and make videos. It looks at frames of an attached video (one picture each for a few moments, contact sheets for more, each frame labelled with its time), writes out what is said with a time for each word, and looks at or jumps the video playing in the tab, such as a YouTube lesson or a player embedded in a course page, putting the player back afterwards. It never downloads a site's video, and it cannot read a protected one such as Netflix's. `make` renders a new video on this computer from attached clips, images and sound: vertical 1080x1920 for Reels and Shorts by default, up to 3 minutes, with cuts, fades, dissolves, slides or wipes between scenes, captions drawn word by word in time with the speech, titles and name banners that move in, plain colour cards, and music that drops under speech. Each video keeps the plan it was made from, so a later change is made from its parts. It can also generate a clip from a prompt, an image, or the last frame of another clip so the two join without a jump, end one on a frame so a new middle joins the footage on both sides, or make one match pictures of a person who is out of the frame, as well as a music track and a voiceover, each billed through OpenRouter, with at most 4 clips, 4 tracks and 8 voiceovers per message. Speech to text, video clips, music and the voiceover each use a model you pick in Settings, Models, where each list shows its prices, and the video clip list also shows what each model can do and filters by goal; none is picked by default, and the voiceover's model and voice are separate from Read aloud's. Finished files show as a card in the chat with Play and Download.
 - `generate_image` — image generation through the configured image model, at most six images per message. Generated images are displayed inline and can be iterated on by passing the prior image's blob id as `source_blob_id`, which also accepts an attached image to edit.
 - `generate_questions` — produces quiz items (MCQ or fill-in-the-blank) from source material and saves them directly to the Quiz tab.
 
@@ -375,7 +377,7 @@ The extension does not:
 
 The extension does:
 
-- Store chats, notes, tasks, quizzes, settings, memory, skills, and attachment blobs in your browser's IndexedDB and `chrome.storage`.
+- Store chats, notes, tasks, quizzes, settings, memory, skills, and attachment blobs in your browser's IndexedDB and `chrome.storage`, and video and sound files in the browser's private file storage for the extension.
 - Send your conversation, attachments, and API key to OpenRouter over HTTPS on each turn you initiate.
 
 Full details: [PRIVACY.md](./PRIVACY.md).
@@ -462,14 +464,16 @@ agentic-browser-chat/
 │   ├── flattenedContent.js    # Clean HTML extraction
 │   ├── pageLayoutRules.js     # page_layout value parsers, sort order, CSS allowlist (pure, unit-tested)
 │   ├── pageLayout.js          # page_layout runtime: scan, sort/filter/hide/style, undo bar, replay
-│   └── pageGuide.js           # page_guide ring and card, Done, a click on the control, a step carried over a page load, the Guide me waiting card
+│   ├── pageGuide.js           # page_guide ring and card, Done, a click on the control, a step carried over a page load, the Guide me waiting card
+│   └── pageVideo.js           # The video tool's look at and seek of the video playing in the tab
 ├── ui/                        # Shared UI primitives
 │   ├── floatingPanel.js       # Panel host element + show/hide
 │   └── toast.js               # Toast notifications
 ├── utils/                     # Pure utilities
 │   ├── dom.js
 │   └── clipboard.js
-├── offscreen/                 # MV3 offscreen document: the agent loop, the macro runner, DOM-only APIs
+├── offscreen/                 # MV3 offscreen document: the agent loop, the macro runner, DOM-only APIs, the video engine
+├── media/                     # The video and audio attach window and the player page
 ├── print/                     # Blank print page and the one-time PDF printing consent window
 ├── lib/                       # Vendored third-party libraries (see THIRD_PARTY_NOTICES.md)
 ├── sounds/                    # Notification sounds
@@ -496,6 +500,7 @@ Highlights:
 | Mermaid + MathJax | Diagrams and math rendering inline |
 | PDF.js, mammoth.js, SheetJS, PapaParse, JSZip | Parsing attached files |
 | docx-preview (modified) | Laying out a Word file to print it as a PDF |
+| Mediabunny | Reading and writing MP4, WebM, MP3 and other media files through Chrome's own encoders, for the video tool |
 
 ## Development
 

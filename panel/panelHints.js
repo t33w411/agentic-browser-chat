@@ -152,6 +152,12 @@
       feature: 'attach-file'
     },
     {
+      id: 'video',
+      text: 'Attach a video or a sound file with + → Video or audio. The assistant can watch it, write out what is said, and cut it into a captioned Reel or Short.',
+      button: { label: 'Attach a video', action: 'open-media-attach' },
+      feature: 'video'
+    },
+    {
       id: 'choose-model',
       text: 'Each chat can use its own model, such as a cheap fast one for quick questions and a stronger one for hard work.',
       button: CHOOSE_MODEL_BUTTON_FOR_HINTS,
@@ -276,6 +282,7 @@
     'open-tab-picker': 'attach-tab',
     'capture-screenshot': 'screenshot',
     'open-file-upload': 'attach-file',
+    'open-media-attach': 'video',
     'open-note-picker': 'attach-note',
     'open-clip-picker': 'clips',
     'attach-clip-to-chat': 'clips',

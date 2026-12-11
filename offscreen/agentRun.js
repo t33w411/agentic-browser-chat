@@ -44,13 +44,20 @@
   // page_download may wait up to a minute for the user's answer in the downloads consent window,
   // download up to 100 images (300 MB), and wait up to a minute for Chrome to save them.
   var ITER_TOOL_PAGE_DOWNLOAD_TIMEOUT_MS_FOR_AGENT_RUN = 5 * 60 * 1000;
+  // The video tool's operations: a look decodes up to 36 frames, speech-to-text sends a long file
+  // in five-minute pieces one after another, a generated clip can queue at the provider for
+  // minutes, and make renders up to three minutes of 1080p frame by frame.
+  var VIDEO_TIMEOUTS_MS_FOR_AGENT_RUN = {
+    look: 3 * 60 * 1000, page_look: 2 * 60 * 1000, page_seek: 60 * 1000, transcribe: 12 * 60 * 1000, recipe: 60 * 1000,
+    make: 15 * 60 * 1000, generate_clip: 10 * 60 * 1000, generate_music: 4 * 60 * 1000, voiceover: 3 * 60 * 1000
+  };
   // The tools whose result may carry pictures for the chat model in _viewImages. The loop sends
   // them in the next request only and saves the result without them. A tool missing here has its
   // pictures dropped with no error; one that is here but should not be could put a page's bytes in
   // a request.
   // page_act and page_observe return a picture only when the loop adds a look to their result
   // (addPageLookForAgentRun), never from the tab.
-  var VIEW_PICTURE_TOOL_NAMES_FOR_AGENT_RUN = { view_file: true, page_view: true, take_screenshot: true, web_fetch: true, read: true, page_act: true, page_observe: true };
+  var VIEW_PICTURE_TOOL_NAMES_FOR_AGENT_RUN = { view_file: true, page_view: true, take_screenshot: true, web_fetch: true, read: true, page_act: true, page_observe: true, video: true };
   var SOFT_ITERATION_CHECKPOINT_FOR_AGENT_RUN = 20;
   var ITERATION_EXTENSION_SIZE_FOR_AGENT_RUN = 20;
   // Hard ceilings per run, by the model's cost tier. They exist to stop a runaway loop, and a
@@ -110,8 +117,13 @@
     if (nameForMutCheck === 'page_layout') {
       return String(argsForMutCheck.operation || '') !== 'scan';
     }
+    if (nameForMutCheck === 'video') {
+      return VIDEO_MUTATING_OPERATIONS_FOR_AGENT_RUN[String(argsForMutCheck.operation || '')] === true;
+    }
     return false;
   }
+  // The video tool's operations that make a file or move the player. look and transcribe only read.
+  var VIDEO_MUTATING_OPERATIONS_FOR_AGENT_RUN = { make: true, generate_clip: true, generate_music: true, voiceover: true, page_seek: true };
 
   // What the model sees after a document is made, by create_document, edit_document, convert_document, eval
   // returning __document__, or edit on an HTML file. The file itself (dataUrl) is saved and shown to the user, never sent back. The
@@ -450,6 +462,14 @@
   function buildCollectPageImagesForAgentRun(chatIdForCollect) {
     return function collectPageImagesDelegatedForAgentRun(argsForCollect) {
       return delegatePageToolForAgentRun('__page_download_collect__', argsForCollect || {}, chatIdForCollect);
+    };
+  }
+
+  // The video tool's page_look and page_seek work on the <video> in the target tab
+  // (tools/pageVideo.js); the frames come back here to be drawn and shown.
+  function buildPageVideoForAgentRun(chatIdForVideo) {
+    return function pageVideoDelegatedForAgentRun(argsForVideo) {
+      return delegatePageToolForAgentRun('__page_video__', argsForVideo || {}, chatIdForVideo);
     };
   }
 
@@ -1077,6 +1097,18 @@
     var model = String(paramsForRun.model || '');
     var apiKey = String(paramsForRun.apiKey || '');
     var imageModelForRun = String(paramsForRun.imageModel || '');
+    // The video tool's models from Settings. '' means none is chosen: every one of these calls is
+    // billed, so none has a default.
+    var mediaModelsForRun = {
+      transcriptionModel: String(paramsForRun.transcriptionModel || ''),
+      videoModel: String(paramsForRun.videoModel || ''),
+      musicModel: String(paramsForRun.musicModel || ''),
+      // Settings, Voiceover: its own model and voice, apart from Read aloud's.
+      voiceoverModel: String(paramsForRun.voiceoverModel || ''),
+      voiceoverVoice: String(paramsForRun.voiceoverVoice || ''),
+      // Dollars per million characters, or null when the panel does not know it.
+      voiceoverPricePerMillion: Number.isFinite(paramsForRun.voiceoverPricePerMillion) && paramsForRun.voiceoverPricePerMillion >= 0 ? paramsForRun.voiceoverPricePerMillion : null
+    };
     // The helper models from Settings, as the panel stored them ('' means the default). A panel copy
     // from before the setting sends neither, which gives the defaults.
     var secondaryModelsForRun = (globalScopeForAgentRun.ABChatShared || {}).secondaryModels || null;
@@ -1290,6 +1322,12 @@
       else if (toolNameForCut === 'page_read' && toolArgsForCut && toolArgsForCut.expand === true) errorForCut += ' It may already have opened some replies on the page.';
       else if (toolNameForCut === 'page_save') errorForCut += ' It may already have saved, so check the clips or notes before saving again.';
       else if (toolNameForCut === 'page_download') errorForCut += ' Chrome may already have been handed some of the images, so ask the user before saving them again.';
+      else if (toolNameForCut === 'video') {
+        var videoOpForCut = String((toolArgsForCut && toolArgsForCut.operation) || '');
+        if (videoOpForCut === 'generate_clip' || videoOpForCut === 'generate_music' || videoOpForCut === 'voiceover') errorForCut += ' It may already have been billed, so ask the user before making it again.';
+        else if (videoOpForCut === 'transcribe') errorForCut += ' Some of the speech may already have been sent for transcription and billed.';
+        else if (videoOpForCut === 'page_seek' || videoOpForCut === 'page_look') errorForCut += ' The video on the page may have been left at another time.';
+      }
       return { ok: false, cancelled: true, error: errorForCut };
     }
 
@@ -2211,6 +2249,23 @@
                 : captureScreenshotForRun,
               collectPageMedia: collectPageMediaForRun,
               collectPageImages: buildCollectPageImagesForAgentRun(chatId),
+              pageVideo: tcNameForExec === 'video' ? buildPageVideoForAgentRun(chatId) : null,
+              transcriptionModel: mediaModelsForRun.transcriptionModel,
+              videoModel: mediaModelsForRun.videoModel,
+              musicModel: mediaModelsForRun.musicModel,
+              voiceoverModel: mediaModelsForRun.voiceoverModel,
+              voiceoverVoice: mediaModelsForRun.voiceoverVoice,
+              voiceoverPricePerMillion: mediaModelsForRun.voiceoverPricePerMillion,
+              // A make call's render takes minutes; its step shows how far it has got.
+              reportProgress: tcNameForExec === 'video' ? (function (toolCallIdForProgress) {
+                var lastPercentForProgress = -1;
+                return function (fractionForProgress) {
+                  var percentForProgress = Math.floor(Math.max(0, Math.min(1, Number(fractionForProgress) || 0)) * 20) * 5;
+                  if (percentForProgress === lastPercentForProgress) return;
+                  lastPercentForProgress = percentForProgress;
+                  emitForAgentRun('stream_tool_step_status', chatId, { toolCallId: toolCallIdForProgress, status: 'loading', statusText: 'Rendering ' + percentForProgress + '%' });
+                };
+              })(tc.id) : null,
               copyPage: buildCopyPageForAgentRun(chatId, { runId: runIdForRun, toolCallId: tc.id, iteration: iterCount }),
               // draft_macro reads the steps from the chat's saved messages, up to the message that
               // holds the call, which was saved before the round's tools ran.
@@ -2244,6 +2299,9 @@
             toolExecTimeoutMsForRun = Math.max(toolExecTimeoutMsForRun, ITER_TOOL_PAGE_SAVE_TIMEOUT_MS_FOR_AGENT_RUN);
           } else if (nameForTimeout === 'page_download') {
             toolExecTimeoutMsForRun = Math.max(toolExecTimeoutMsForRun, ITER_TOOL_PAGE_DOWNLOAD_TIMEOUT_MS_FOR_AGENT_RUN);
+          } else if (nameForTimeout === 'video') {
+            var videoOpForTimeout = String(toolCallArgsForRun(tcForTimeout).operation || '');
+            toolExecTimeoutMsForRun = Math.max(toolExecTimeoutMsForRun, VIDEO_TIMEOUTS_MS_FOR_AGENT_RUN[videoOpForTimeout] || ITER_TOOL_STD_TIMEOUT_MS_FOR_AGENT_RUN);
           } else if (nameForTimeout === 'generate_questions') {
             toolExecTimeoutMsForRun = Math.max(toolExecTimeoutMsForRun, ITER_TOOL_QUIZ_TIMEOUT_MS_FOR_AGENT_RUN);
           } else if (nameForTimeout === 'page_spreadsheet' && agentNsForRun && typeof agentNsForRun.spreadsheetStepLimitMs === 'function') {
@@ -2311,6 +2369,11 @@
           if (toolResultForModel && typeof toolResultForModel === 'object' && '_usage' in toolResultForModel) {
             toolResultForModel = Object.assign({}, toolResultForModel);
             delete toolResultForModel._usage;
+          }
+          // The files the video tool made are saved as chat messages below; the list is not for the model.
+          if (toolResultForModel && typeof toolResultForModel === 'object' && '_mediaOutputs' in toolResultForModel) {
+            toolResultForModel = Object.assign({}, toolResultForModel);
+            delete toolResultForModel._mediaOutputs;
           }
           // page_layout's record of what it changed, for the chat's per-reply Apply and Undo
           // buttons. It is saved on the tool message beside the result and never sent to the model.
@@ -2444,6 +2507,36 @@
               }
             }
           } catch (e) {}
+        }
+
+        // The video tool's new files: each is shown in the chat by a display message whose link
+        // names its row, and that message is what keeps the row and its file from being pruned,
+        // so the row's pending mark is cleared only once the message is saved.
+        for (var gmi = 0; gmi < toolCallsForLoop.length; gmi++) {
+          var tcNameForMedia = toolCallsForLoop[gmi].function && toolCallsForLoop[gmi].function.name;
+          var toolResultForMedia = toolResultsForRun[gmi];
+          if (tcNameForMedia !== 'video' || !toolResultForMedia || !Array.isArray(toolResultForMedia._mediaOutputs)) continue;
+          for (var gmo = 0; gmo < toolResultForMedia._mediaOutputs.length; gmo++) {
+            var outputForMedia = toolResultForMedia._mediaOutputs[gmo] || {};
+            var blobIdForMedia = Number(outputForMedia.blobId);
+            if (!Number.isFinite(blobIdForMedia) || blobIdForMedia <= 0) continue;
+            var labelForMedia = String(outputForMedia.name || 'video').replace(/[\[\]\r\n]+/g, ' ').trim() || 'video';
+            try {
+              var mediaMsgPersisted = await repoForRun.createMessage(chatId, {
+                role: 'assistant',
+                content: '',
+                md: '[' + labelForMedia + '](#abchat-mediablob-' + blobIdForMedia + ')',
+                displayOnly: true,
+                tool_call_id: toolCallsForLoop[gmi].id
+              }, { touchChat: false });
+              if (mediaMsgPersisted) {
+                messagesForRun.push(mediaMsgPersisted);
+                if (typeof repoForRun.clearMediaPending === 'function') repoForRun.clearMediaPending(blobIdForMedia).catch(function () {});
+              }
+              hasAppendedRenderableAssistantMessageForRun = true;
+              emitForAgentRun('stream_message_persisted', chatId, null);
+            } catch (eMediaMsgForRun) { /* the pending mark keeps the file for an hour */ }
+          }
         }
 
         // Persist generated document blobs + display messages.

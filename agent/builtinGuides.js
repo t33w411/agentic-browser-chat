@@ -7,6 +7,9 @@
   // builtin-guide-gate PreToolUse hook refuses a covered tool call until the guide's text is in the
   // live message window. The gate finds the guide by its marker line, so every copy the model can
   // see (a skill read, or a refusal that carries the guide) must be built by guideTextForBuiltinGuides.
+  // The marker carries the guide's version, a hash of its text, so a chat that read a guide before
+  // it changed gets the new text once, on its next covered call or read, rather than working from
+  // the old copy for the rest of the chat.
   // The documents guide is split by task, so a chat carries only the part it uses: builtin-documents
   // holds the rules for every office file and comes with whichever part is read first. builtin-html
   // stands alone, since a page needs none of the office rules.
@@ -435,6 +438,91 @@ Describe what the image should show. When changing an existing image, describe o
 - With <image name="logo.png" blob_id="31" /> attached, "put our logo on a coffee mug": { "prompt": "A white ceramic coffee mug on a wooden table with the logo printed on its side", "reference_blob_ids": [31], "aspect_ratio": "1:1" }.
 - "A 4:5 portrait of my cat for Instagram": { "prompt": "...", "aspect_ratio": "3:4" }, then tell the user it was made at 3:4, the closest portrait shape available.`;
 
+  const VIDEO_GUIDE_BODY_FOR_BUILTIN_GUIDES = String.raw`# Making videos
+
+This guide covers the video tool's make, generate_clip, generate_music and voiceover. Once it is in the conversation you do not need to read it again.
+
+## 1. What a video can be made from
+- The user's attached videos and audio: the blob_id on a <video> or <audio> element.
+- Images in the chat, attached or made with generate_image: the blob_id on an <image> or <screenshot> placeholder, or N in __blob:N__.
+- Files you make with generate_clip, generate_music and voiceover: blob_id in the result, or N in #abchat-mediablob-N.
+- Never a video on a website. page_look only watches one. Do not offer to download, cut, record or reuse a site's video, even a short part. If the user asks, say the extension only watches videos on websites, and offer to work with a file they can attach.
+
+## 2. Before you call make
+1. Look at each video you will cut from (look with from, to and count over the part you want), and transcribe each clip whose speech you keep.
+2. Choose cut points from the transcript's times, at the end of a sentence, not in the middle of a word. A clip of speech reads best from 3 to 20 seconds.
+3. For Reels, Shorts and TikTok keep the default shape "9:16" and keep the total under 60 seconds unless the user asks for more. Put the strongest moment first.
+4. Tell the user the plan in a line or two (the clips and their order, the music, the captions) when it is not obvious from what they asked; then make it.
+
+## 3. plan
+{ "title": "file name without extension", "shape": "9:16", "scenes": [...], "audio": [...], "captions": {...}, "texts": [...] }
+- shape: "9:16" (default, vertical for Reels, Shorts and TikTok), "16:9", "1:1" or "4:5". 1080 pixels on the short side, 30 frames a second, MP4.
+- scenes, in order, each one after the last:
+  - A clip: { "blob_id": 12, "from": "1:02.5", "to": "1:09", "fit": "blur", "volume": 1 }. from and to are times in the source; the scene lasts to minus from.
+  - An image: { "blob_id": 31, "duration": 3, "motion": "zoom_in" }. duration from 0.2 to 20 seconds (default 3); motion "zoom_in" (default), "zoom_out", "pan" or "none".
+  - A colour card: { "color": "#0B1F3A", "duration": 2.5 }, with "color2" to blend into a second colour from corner to corner. #RRGGBB or a colour name; duration from 0.2 to 20 seconds (default 3). Use it for a title card, an end card or a pause between parts, and put its words in texts over the same time.
+  - fit: "blur" (default for clips: the whole picture over a blurred copy of itself), "cover" (default for images: fills the frame and crops), or "contain" (black bars). With cover, focus from 0 (left) to 1 (right) picks the part kept; 0.5 is the centre. Use cover with focus on a landscape talking-head clip to keep the speaker in a vertical frame; use blur when the whole picture matters, such as a slide or a screen.
+  - volume: the clip's own sound, from 0 to 2 (default 1). 0 mutes it.
+  - transition: "dissolve" blends the scene before into this one over half a second; "slide" pushes it out to the left as this one comes in from the right; "wipe" uncovers this one from left to right. These three overlap the two scenes, so the video is that much shorter. "fade" dips to black into this scene. The default is a cut, which is right where a clip carries on from the one before (see generate_clip). Keep to one kind through a video rather than a new one at every cut.
+- audio, each laid over the scenes: { "blob_id": 40, "role": "music", "start": 0, "from": 0, "to": 30, "volume": 0.2, "loop": true }.
+  - role "voice" or "music". A voiceover is "voice", anything else "music", when role is left out.
+  - start is where it begins in the new video; from and to pick the part of the source. Music is faded in and out.
+  - Music defaults to volume 0.2 when anything speaks and 0.8 when nothing does. loop repeats a short track to the end.
+- captions are drawn on the video, a few words at a time, with the spoken word highlighted:
+  - { "source": "speech" } (the default when anything speaks) shows each word as it is said, for every clip with sound and every voice. When the user asks for captions on a video that speaks, this is what they mean. Transcribe each clip with sound first, a generated one included. A voiceover has its words already.
+  - { "source": "text", "lines": [{ "text": "...", "start": 0, "end": 2.5 }] } is only for a video nobody speaks in, such as images with music. It shows your lines at your times, each spread evenly over its time. A plan with text captions over a clip or voice that speaks is refused, unless reworded is true. Words nobody says, such as a title, go in texts.
+  - "reworded": true, with source "text", puts your lines over the speech. Use it only when the user asked for captions in other words than the ones spoken, such as a translation or a shorter version, never just because they asked for captions. Transcribe first, and time each line to the sentence it stands for from the transcript. Its words show without the moving highlight. A line that is word for word what is said is refused.
+  - { "source": "none" } for no captions.
+  - Style: position "lower" (default), "middle" or "upper"; size "small", "medium" or "large"; color and highlight_color (#RRGGBB or a colour name); uppercase true; max_words 1 to 8 (default 4).
+- texts are titles, labels and name banners: { "text": "3 tips for faster notes", "start": 0, "end": 2.5, "position": "top", "size": "large", "background": true }. position "top", "center" or "bottom"; size "small", "medium", "large" or "xlarge" (for a title card). Keep them short and away from where the captions sit.
+  - "subtitle": a smaller line under the text, such as a date or a role.
+  - "style": "banner" names a person or a place: the text and its subtitle at the left on a dark box with a bar in "accent" (a colour), at the bottom unless position says otherwise. Show it when a speaker first appears: { "text": "Ada Obi", "subtitle": "Head of Design", "style": "banner", "start": 1, "end": 5 }.
+  - "animate" is how it comes in: "fade" (default), "rise" (moves up into place), "pop" (grows in), "slide" (in from the left; the default for a banner), "type" (letter by letter) or "none". Each fades out at its end. Use one or two through a video, not a new one for each text.
+- Limits: 3 minutes, 60 scenes, 12 audio items, 30 texts.
+
+## 4. After make
+- The video is in the chat with Play and Download as soon as the call succeeds. Every make adds a new file.
+- Look at the result before you say it is done: look with count 9 over the whole video, then at any moment that looks wrong. Check the crops (no heads cut off), the captions (readable, not over a text, in step with the speech) and the cuts (no word cut in half, no jump where a shot should carry on).
+- make costs nothing and runs on this computer, and a video with a fault is not yet what the user asked for. So when you find a fault the plan can fix (captions, crops, cuts, texts, timing, order, volume), make it again with the fix and look again, before you answer. Do not ask the user whether to: fixing your own video is part of the task, not an extra step. If it is still wrong after two more makes for one request, tell the user what is left.
+- Ask first only when the fix costs money (a new clip, music or a voiceover) or changes what the user asked for. Then say what is wrong and what fixing it would cost.
+- Tell the user which file is final, its length and what is in it, and that they download it from the chat.
+- To change a video you made, change its plan and make it again. The plan is in your make call; when that call is no longer in the conversation, call video with operation "recipe" and the video's blob_id, which returns the plan and where each scene sits in the video. Never put a video you made in a scene to change part of it: its captions and texts are drawn into the picture, so new ones would show over the old.
+- A change in the middle that needs new footage, such as something new happening from 0:04 to 0:08 of the video: find the source clip and its own times for those two moments in recipe's timeline. Generate a clip that starts on the source clip's frame at the first (image_blob_id and image_at) and, when the model can, ends on its frame at the second (end_blob_id and end_at). Take the frames from the source clip, not the made video, whose frames have captions on them that the new clip would copy. In the plan, end the source clip at the first time, put the new clip next, then the source clip again from the second, all with cuts, and make again. Without an end frame the new clip ends wherever the model takes it, so do not go back to the source clip after it.
+
+## 5. generate_clip
+- Billed per second by the model the user picked under Settings, Models, "Video clips". At most 4 per message. Unless the user asked for several, make one, show it, and ask before making more.
+- prompt: write it yourself, however short the request, as one continuous shot, in this order:
+  1. Who is in it, each in the same few words in every clip: age, hair, clothes, anything that marks them out. The model knows no names, so describe a person instead of naming them.
+  2. Where each one is: left, right, in front, at the back, or out of frame and the side they come in from.
+  3. What each does from the first frame to the last, one change per clip. When the clip carries on from another, say what was happening as that one ended, such as "the woman who walked out to the left a moment ago".
+  4. The setting and the light, then the camera: how close, from what angle, and how it moves or that it stays still.
+- Keep the prompt under about 150 words, and describe what the picture shows, not how it is filmed: "filmed on a tripod" can put a tripod in the shot. Transitions belong in make, not in the clip. Leave words out of the picture, since they come out garbled; put them in texts instead. When someone speaks, add "no on-screen text, no subtitles". A model may still write the words on the picture.
+- duration: seconds; the nearest length the model makes is used. aspect_ratio "9:16" for Reels and Shorts.
+- image_blob_id starts the clip from a picture. An attached photo or one from generate_image keeps a person or product looking the same. A video starts it from the video's last frame, or from image_at.
+- end_blob_id ends the clip on a picture, on models that can: an image, or a video, from its first frame or from end_at. With image_blob_id as well, both ends of the clip match footage you have.
+- To extend a clip, or to show what happens next in the same scene, start the new clip from the last frame of the one before (image_blob_id is its blob_id) with the same aspect_ratio, and describe only what happens from there. In make, put the two one after the other with a cut, and the shot runs on without a jump. Two clips made from prompts alone never match. The person, the room and the framing all change at the cut.
+- Someone who is not in the frame a clip starts from is only words to the model, which makes a look-alike: what the prompt names comes out right, and the rest (a collar, a lining, the face) changes. To bring a person back:
+  - In the same shot, end the clip on a frame where they are in place (end_blob_id and end_at), when the model can.
+  - Otherwise cut to a new shot made from references: up to 3 frames or images that show them clearly (look first to find the moments), with no image_blob_id or end_blob_id. Say in prompt who is who, such as "the woman in the first picture", and add a frame of the room as a reference to keep the setting.
+- references cannot be sent with image_blob_id or end_blob_id, since most models refuse the pair or drop the references. A model that takes no references refuses the call before it is billed. Tell the user, and offer a start frame instead.
+- sound: true asks for the model's own sound, on models that make it. Otherwise add music or a voiceover in make. When the clip speaks, transcribe it before make so its captions follow the words. The voice can change from one clip to the next.
+- Look at a new clip (count 9) before you use it. A clip can come back as a split screen, with a blank band across it, with words drawn on it, or with the person changed. If it does, tell the user, and ask before you make another.
+- It takes from 30 seconds to several minutes. If it fails, say why and do not try again on your own: it may still have been billed.
+
+## 6. generate_music
+- The model the user picked under Settings, Models, "Music". At most 4 per message. Google's Lyria 3 Clip makes about 30 seconds; Lyria 3 Pro makes a whole song.
+- prompt: genre, mood, instruments, tempo in BPM, and vocals or "instrumental". Ask for instrumental music for a video with speech.
+- Put it in make's audio with role "music", and loop true when the video is longer than the track.
+
+## 7. voiceover
+- Spoken by the model and voice the user picked under Settings, Models, "Voiceover", which is separate from Read aloud. At most 8 per message, 4,000 characters each. voice overrides the voice for one call; use it only when the user asks for another voice.
+- Write for the ear: short sentences, one idea each.
+- Its words come with their times, so captions follow the voice. In make, put it in audio with role "voice" and a start, make the scenes at least as long as the voice, and set clips that have their own speech to volume 0 so the two do not talk over each other.
+
+## 8. Errors
+- No model chosen, or no API key: tell the user what to pick in Settings, and do not call again.
+- A plan error names each field to fix. Fix them all and call make again.`;
+
   const SPREADSHEETS_GUIDE_BODY_FOR_BUILTIN_GUIDES = String.raw`# Reading and writing Google Sheets cells
 
 This guide covers page_spreadsheet. Once it is in the conversation you do not need to read it again.
@@ -685,6 +773,20 @@ A page can be up to 1,000,000 characters, and the file with its pictures up to 1
       }
     },
     {
+      slug: 'builtin-video',
+      title: 'Making videos',
+      summary: 'making a video from clips, images and sound, and generating clips, music and voiceovers (video with make, generate_clip, generate_music or voiceover)',
+      body: VIDEO_GUIDE_BODY_FOR_BUILTIN_GUIDES,
+      // look, transcribe, page_look and page_seek are described in the tool itself and only read
+      // or move a player, so they run without the guide.
+      coversToolCall: function (toolNameForCovers, argsForCovers) {
+        if (toolNameForCovers !== 'video') return false;
+        var operationForCovers = String((argsForCovers && argsForCovers.operation) || '').trim().toLowerCase();
+        return operationForCovers === 'make' || operationForCovers === 'generate_clip'
+          || operationForCovers === 'generate_music' || operationForCovers === 'voiceover';
+      }
+    },
+    {
       slug: 'builtin-spreadsheets',
       title: 'Reading and writing Google Sheets cells',
       summary: 'reading and writing cells in a Google Sheet (page_spreadsheet)',
@@ -713,8 +815,28 @@ A page can be up to 1,000,000 characters, and the file with its pictures up to 1
     return null;
   }
 
+  // A guide's version: FNV-1a over its text, as 8 hex digits. Any change to the text is a new
+  // version, so nobody has to remember to bump it.
+  const versionsForBuiltinGuides = {};
+
+  function versionForBuiltinGuides(guideForVersion) {
+    if (versionsForBuiltinGuides[guideForVersion.slug]) return versionsForBuiltinGuides[guideForVersion.slug];
+    var textForVersion = String(guideForVersion.body || '');
+    var hashForVersion = 0x811c9dc5;
+    for (var iForVersion = 0; iForVersion < textForVersion.length; iForVersion++) {
+      hashForVersion ^= textForVersion.charCodeAt(iForVersion);
+      hashForVersion = Math.imul(hashForVersion, 0x01000193) >>> 0;
+    }
+    versionsForBuiltinGuides[guideForVersion.slug] = ('0000000' + hashForVersion.toString(16)).slice(-8);
+    return versionsForBuiltinGuides[guideForVersion.slug];
+  }
+
+  // The current copy's marker, which names the version. A copy from before versions, or of another
+  // version, has a different marker and does not count as the guide.
   function markerForBuiltinGuides(slugForMarker) {
-    return '[built-in guide: ' + slugForMarker + ']';
+    var guideForMarker = getGuideForBuiltinGuides(slugForMarker);
+    if (!guideForMarker) return '[built-in guide: ' + slugForMarker + ']';
+    return '[built-in guide: ' + guideForMarker.slug + ', version ' + versionForBuiltinGuides(guideForMarker) + ']';
   }
 
   function guideTextForBuiltinGuides(guideForText) {
@@ -772,10 +894,12 @@ A page can be up to 1,000,000 characters, and the file with its pictures up to 1
     var deliveredForRead = deliveredSetForBuiltinGuides(messagesForRead);
     var heldForRead = [];
     var sendForRead = [];
+    var replacedForRead = [];
     withRequiredGuidesForBuiltinGuides([guideForRead]).forEach(function (guideForNeed) {
       var isHeldForNeed = !!deliveredForRead
         && (!!deliveredForRead[guideForNeed.slug] || isGuideInMessagesForBuiltinGuides(guideForNeed.slug, messagesForRead));
       (isHeldForNeed ? heldForRead : sendForRead).push(guideForNeed);
+      if (!isHeldForNeed && hasOlderCopyForBuiltinGuides(guideForNeed.slug, messagesForRead)) replacedForRead.push(guideForNeed);
     });
     var resultForRead = {
       ok: true,
@@ -788,12 +912,15 @@ A page can be up to 1,000,000 characters, and the file with its pictures up to 1
       sendForRead.forEach(function (guideForSend) { if (deliveredForRead) deliveredForRead[guideForSend.slug] = true; });
       resultForRead.body = sendForRead.map(guideTextForBuiltinGuides).join('\n\n');
     }
+    var notesForRead = [];
+    if (replacedForRead.length > 0) notesForRead.push(replacedNoteForBuiltinGuides(replacedForRead));
     if (heldForRead.length > 0) {
-      resultForRead.note = joinSlugsForBuiltinGuides(heldForRead)
+      notesForRead.push(joinSlugsForBuiltinGuides(heldForRead)
         + (heldForRead.length === 1 ? ' is' : ' are')
         + ' already in the conversation, in another tool result, so '
-        + (heldForRead.length === 1 ? 'it is' : 'they are') + ' not repeated here.';
+        + (heldForRead.length === 1 ? 'it is' : 'they are') + ' not repeated here.');
     }
+    if (notesForRead.length > 0) resultForRead.note = notesForRead.join(' ');
     return resultForRead;
   }
 
@@ -808,8 +935,36 @@ A page can be up to 1,000,000 characters, and the file with its pictures up to 1
     return '';
   }
 
+  function escapeRegExpForBuiltinGuides(textForEscape) {
+    return String(textForEscape).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  // True when a tool result in the window carries a copy of the guide that is not the current one:
+  // one read before versions, or of an earlier version.
+  function hasOlderCopyForBuiltinGuides(slugForOlder, messagesForOlder) {
+    if (!Array.isArray(messagesForOlder)) return false;
+    var slugNormalForOlder = normalizeSlugForBuiltinGuides(slugForOlder);
+    var currentForOlder = markerForBuiltinGuides(slugNormalForOlder);
+    var anyForOlder = new RegExp('\\[built-in guide: ' + escapeRegExpForBuiltinGuides(slugNormalForOlder) + '(?:, version [0-9a-f]+)?\\]', 'g');
+    for (var iForOlder = 0; iForOlder < messagesForOlder.length; iForOlder++) {
+      var messageForOlder = messagesForOlder[iForOlder];
+      if (!messageForOlder || messageForOlder.role !== 'tool') continue;
+      var foundForOlder = messageTextForBuiltinGuides(messageForOlder).match(anyForOlder) || [];
+      if (foundForOlder.some(function (markerForOlder) { return markerForOlder !== currentForOlder; })) return true;
+    }
+    return false;
+  }
+
+  function replacedNoteForBuiltinGuides(guidesForReplaced) {
+    var isOneForReplaced = guidesForReplaced.length === 1;
+    return joinSlugsForBuiltinGuides(guidesForReplaced) + (isOneForReplaced ? ' has' : ' have')
+      + ' changed since ' + (isOneForReplaced ? 'it was' : 'they were') + ' read earlier in this conversation. '
+      + 'This copy replaces the earlier one; where they differ, follow this one.';
+  }
+
   // True when a tool result in the given API messages (the live, post-compaction window the model is
-  // about to see) carries the guide. A guide that compaction summarised away no longer counts.
+  // about to see) carries the current version of the guide. A guide that compaction summarised away,
+  // or an older version of it, does not count.
   function isGuideInMessagesForBuiltinGuides(slugForCheck, messagesForCheck) {
     if (!Array.isArray(messagesForCheck)) return false;
     var markerForCheck = markerForBuiltinGuides(normalizeSlugForBuiltinGuides(slugForCheck));
@@ -840,6 +995,17 @@ A page can be up to 1,000,000 characters, and the file with its pictures up to 1
     sendForGate.forEach(function (guideForSend) { deliveredForGate[guideForSend.slug] = true; });
 
     var isOneForGate = missingForGate.length === 1;
+    var changedForGate = missingForGate.filter(function (guideForChanged) { return hasOlderCopyForBuiltinGuides(guideForChanged.slug, messagesForGate); });
+    var whyForGate;
+    if (changedForGate.length === 0) {
+      whyForGate = isOneForGate ? ' guide, which was not in the conversation yet. ' : ' guides, which were not in the conversation yet. ';
+    } else if (changedForGate.length === missingForGate.length) {
+      whyForGate = isOneForGate ? ' guide, which has changed since it was read in this conversation. ' : ' guides, which have changed since they were read in this conversation. ';
+    } else {
+      whyForGate = ' guides, which were not in the conversation yet or have changed since they were read. ';
+    }
+    var followForGate = isOneForGate ? 'it' : 'them';
+    if (changedForGate.length > 0) followForGate += changedForGate.length === 1 ? ', not the earlier copy' : ', not the earlier copies';
     var whereForGate;
     if (sendForGate.length === missingForGate.length) {
       whereForGate = isOneForGate ? 'The guide is in this result\'s guide field' : 'They are in this result\'s guide field';
@@ -851,8 +1017,7 @@ A page can be up to 1,000,000 characters, and the file with its pictures up to 1
     var callLabelForGate = toolNameForGate === 'eval' ? 'eval code that returns __document__' : toolNameForGate;
     var gateForGate = {
       reason: 'Not run: ' + callLabelForGate + ' needs the ' + joinSlugsForBuiltinGuides(missingForGate)
-        + (isOneForGate ? ' guide, which was' : ' guides, which were') + ' not in the conversation yet. '
-        + whereForGate + '; follow ' + (isOneForGate ? 'it' : 'them') + ', then make the call again.'
+        + whyForGate + whereForGate + '; follow ' + followForGate + ', then make the call again.'
     };
     if (sendForGate.length > 0) gateForGate.guide = sendForGate.map(guideTextForBuiltinGuides).join('\n\n');
     return gateForGate;
@@ -877,6 +1042,11 @@ A page can be up to 1,000,000 characters, and the file with its pictures up to 1
     isReservedSlug: isReservedSlugForBuiltinGuides,
     readResult: readResultForBuiltinGuides,
     isGuideInMessages: isGuideInMessagesForBuiltinGuides,
+    marker: markerForBuiltinGuides,
+    version: function (slugForVersion) {
+      var guideForVersion = getGuideForBuiltinGuides(slugForVersion);
+      return guideForVersion ? versionForBuiltinGuides(guideForVersion) : '';
+    },
     gateToolCall: gateToolCallForBuiltinGuides,
     renderIndex: renderIndexForBuiltinGuides
   };

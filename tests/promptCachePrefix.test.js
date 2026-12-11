@@ -14,6 +14,9 @@
 // message came. The test within one run passes on both, by design: it guards the steps of a run,
 // which the old note did not break. The database test needs the new field, so it has no old form.
 //
+// The attached video test was checked against a copy of agent/videoRules.js whose attachmentAttrs
+// marks the sound as transcribed once the row has a transcript: it fails at message 1.
+//
 // The compaction test was checked the same way. Over HEAD it fails because there is no summary
 // message, the summary being in the system message. Over the new code with the skills list left
 // out of the loop's updateChat it fails at message 1, because the next run builds the summary
@@ -42,6 +45,7 @@ require('../agent/contextBuilder.js');
 require('../agent/client.js');
 require('../agent/researchMode.js');
 require('../agent/compactor.js');
+require('../agent/videoRules.js');
 const pageGuideRules = require('../agent/pageGuideRules.js');
 require('../offscreen/agentRun.js');
 // Tool rounds skip the loop's 1.5 s on-screen wait. agentRunTimers.test.js covers the wait.
@@ -167,6 +171,26 @@ test('the first request for a new message, sent from another tab, begins with th
   const savedUsers = store.records.filter(function (r) { return r.role === 'user'; });
   assert.deepStrictEqual(savedUsers.map(function (r) { return r.sentFromTabId; }), [812, 790]);
   assert.ok(savedUsers.every(function (r) { return r.content.indexOf('sent_from_tab') === -1; }));
+});
+
+test('an attached video reads the same after it is transcribed and its poster changes', async function () {
+  const store = createStoreForTest();
+  const videoRow = { id: 41, name: 'talk.mp4', kind: 'video', mediaState: 'ready', media: { duration: 65.5, hasVideo: true, hasAudio: true, width: 1920, height: 1080, poster: 'data:image/jpeg;base64,AAAA' } };
+  store.repo.getAttachmentBlob = async function (id) { return id === 41 ? copyForTest(videoRow) : null; };
+  store.addUserMessage({ content: 'what is said in this', md: 'what is said in this', chips: [{ type: 'video', label: 'talk.mp4', refId: 41 }] });
+  const firstRun = await runOnceForTest(store, function () {
+    return { message: { role: 'assistant', content: 'It is a talk.' }, usage: null };
+  }, { targetTabId: 812, initiatorTabId: 812 });
+  // The video tool saves a transcript on the row, and a later probe can give it another poster.
+  videoRow.transcript = { words: [['Hello', 0, 0.4]], segments: [[0, 0.4, 'Hello']], source: 'stt' };
+  videoRow.media.poster = 'data:image/jpeg;base64,BBBB';
+  store.addUserMessage({ content: 'and at the end?', md: 'and at the end?' });
+  const secondRun = await runOnceForTest(store, function () {
+    return { message: { role: 'assistant', content: 'A thank you.' }, usage: null };
+  }, { targetTabId: 812, initiatorTabId: 812 });
+  assertStartsWithForTest(secondRun[0], firstRun[firstRun.length - 1]);
+  assert.ok(JSON.stringify(firstRun[0]).indexOf('<video name=\\"talk.mp4\\" blob_id=\\"41\\" duration=\\"1:05.5\\" size=\\"1920x1080\\" sound=\\"yes\\" />') !== -1,
+    'the video is described in the first request');
 });
 
 test('a Deep research message keeps its instructions when an ordinary message follows it', async function () {

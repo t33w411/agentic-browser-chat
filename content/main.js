@@ -597,6 +597,21 @@
           });
         return true;
       }
+      // The video tool's page_look and page_seek (tools/pageVideo.js): reads frames from the
+      // page's <video> or moves it. It needs no mounted panel.
+      if (delegatedToolForContentMain === '__page_video__') {
+        var pageVideoNsForDelegate = contentNamespaceForContentMain.pageVideo;
+        if (!pageVideoNsForDelegate || typeof pageVideoNsForDelegate.run !== 'function') {
+          sendResponseForContentMain({ ok: false, error: 'The page video tool is not available in this tab yet. The page may still be loading.' });
+          return true;
+        }
+        Promise.resolve(pageVideoNsForDelegate.run(delegatedArgsForContentMain))
+          .then(function (resultForPageVideo) { sendResponseForContentMain(resultForPageVideo); })
+          .catch(function (errForPageVideo) {
+            sendResponseForContentMain({ ok: false, error: (errForPageVideo && errForPageVideo.message) || 'The video on the page could not be read.' });
+          });
+        return true;
+      }
       // page_download's collector, and a macro's Save images step's (tools/pageView.js): the images
       // to save and their addresses. The offscreen document downloads and saves them. It reads the
       // page only, so it needs no mounted panel.
@@ -831,6 +846,32 @@
           var panelRuntimeNsForAddImage = contentNamespaceForContentMain.ui && contentNamespaceForContentMain.ui.panelRuntime;
           if (panelRuntimeNsForAddImage && typeof panelRuntimeNsForAddImage.addImageChipFromContextMenu === 'function') {
             panelRuntimeNsForAddImage.addImageChipFromContextMenu(srcUrlForContentMain);
+          }
+        });
+      }
+    );
+
+    // A video or audio file the attach window stored for this tab (background/mediaStore.js).
+    contentNamespaceForContentMain.registerActionHandler(
+      actionsForContentMain.addMediaToChat || 'addMediaToChat',
+      function handleAddMediaToChatForContentMain(payloadForContentMain) {
+        var innerPayloadForAddMedia = payloadForContentMain && payloadForContentMain.payload
+          ? payloadForContentMain.payload
+          : (payloadForContentMain || {});
+        var chipForAddMedia = innerPayloadForAddMedia.chip && typeof innerPayloadForAddMedia.chip === 'object'
+          ? innerPayloadForAddMedia.chip
+          : null;
+        if (!chipForAddMedia) return;
+        var floatingPanelNsForAddMedia = contentNamespaceForContentMain.ui && contentNamespaceForContentMain.ui.floatingPanel;
+        if (floatingPanelNsForAddMedia && typeof floatingPanelNsForAddMedia.open === 'function') {
+          floatingPanelNsForAddMedia.open();
+        }
+        var panelUiNsForAddMedia = contentNamespaceForContentMain.ui && contentNamespaceForContentMain.ui.panel;
+        if (!panelUiNsForAddMedia || typeof panelUiNsForAddMedia.whenVisible !== 'function') return;
+        panelUiNsForAddMedia.whenVisible(function () {
+          var panelRuntimeNsForAddMedia = contentNamespaceForContentMain.ui && contentNamespaceForContentMain.ui.panelRuntime;
+          if (panelRuntimeNsForAddMedia && typeof panelRuntimeNsForAddMedia.addMediaChip === 'function') {
+            panelRuntimeNsForAddMedia.addMediaChip(chipForAddMedia);
           }
         });
       }

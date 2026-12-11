@@ -57,6 +57,8 @@
   var questionPaths = '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/>';
   var pausePaths = '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>';
   var copyPaths = '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>';
+  var videoPaths = '<path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/>';
+  var audioPaths = '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>';
   var downloadPaths = '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>';
   var chipTabPaths = '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/>';
   var cameraPaths = '<path d="M4 7h4l2-2h4l2 2h4v12H4z"/><circle cx="12" cy="13" r="4"/>';
@@ -143,6 +145,11 @@
   icons.send14 = svgForPanelIcon(14, 2.5, sendPaths);
   icons.calendar32 = svgForPanelIcon(32, 1.5, calendarPaths);
   icons.play11 = svgForPanelIcon(11, 2.5, playPath);
+  icons.play16 = svgForPanelIcon(16, 2, playPath);
+  icons.video10 = svgForPanelIcon(10, 2.5, videoPaths);
+  icons.video16 = svgForPanelIcon(16, 2, videoPaths);
+  icons.audio10 = svgForPanelIcon(10, 2.5, audioPaths);
+  icons.audio16 = svgForPanelIcon(16, 2, audioPaths);
   icons.question28 = svgForPanelIcon(28, 1.5, questionPaths, 'color="#94a3b8"');
   icons.pause11 = svgForPanelIcon(11, 2.3, pausePaths);
   icons.copy12 = svgForPanelIcon(12, 2.5, copyPaths);

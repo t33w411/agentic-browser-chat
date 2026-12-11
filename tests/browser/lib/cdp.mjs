@@ -134,7 +134,7 @@ export async function launchChrome({ windowSize = '1280,900', extensionDebugging
   return { send, evaluate, attach, events, close };
 }
 
-const CONTENT_TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml', '.pdf': 'application/pdf' };
+const CONTENT_TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4' };
 
 // Serves rootDir on 127.0.0.1. The same server answers as http://localhost:port too, which the
 // panel suite uses as a second origin. Every request is kept in `requests`, with its Host and
@@ -148,8 +148,28 @@ export function serveDirectory(rootDir) {
     if (!filePath.startsWith(normalize(rootDir + sep))) { res.writeHead(403).end(); return; }
     try {
       if (!statSync(filePath).isFile()) throw new Error('not a file');
-      res.writeHead(200, { 'content-type': CONTENT_TYPES[extname(filePath)] || 'application/octet-stream' });
-      res.end(readFileSync(filePath));
+      const typeForFile = CONTENT_TYPES[extname(filePath)] || 'application/octet-stream';
+      const bodyForFile = readFileSync(filePath);
+      // Byte ranges, which Chrome needs before it lets a <video> seek.
+      const rangeForFile = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range || ''));
+      if (rangeForFile) {
+        const startForRange = rangeForFile[1] === '' ? Math.max(0, bodyForFile.length - Number(rangeForFile[2])) : Number(rangeForFile[1]);
+        const endForRange = rangeForFile[1] !== '' && rangeForFile[2] !== '' ? Math.min(Number(rangeForFile[2]), bodyForFile.length - 1) : bodyForFile.length - 1;
+        if (startForRange >= bodyForFile.length || startForRange > endForRange) {
+          res.writeHead(416, { 'content-range': 'bytes */' + bodyForFile.length }).end();
+          return;
+        }
+        res.writeHead(206, {
+          'content-type': typeForFile,
+          'accept-ranges': 'bytes',
+          'content-range': 'bytes ' + startForRange + '-' + endForRange + '/' + bodyForFile.length,
+          'content-length': String(endForRange - startForRange + 1)
+        });
+        res.end(bodyForFile.subarray(startForRange, endForRange + 1));
+        return;
+      }
+      res.writeHead(200, { 'content-type': typeForFile, 'accept-ranges': 'bytes', 'content-length': String(bodyForFile.length) });
+      res.end(bodyForFile);
     } catch (errNotFound) {
       res.writeHead(404).end();
     }

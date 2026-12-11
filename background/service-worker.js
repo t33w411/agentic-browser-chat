@@ -35,7 +35,11 @@ importScripts(
   "./cdpAutomation.js",
   "./documentPrinter.js",
   "./downloadSaver.js",
-  "./fetchBody.js"
+  "./fetchBody.js",
+  "../shared/mediaFiles.js",
+  "../agent/videoRules.js",
+  "../shared/videoModelChoice.js",
+  "./mediaStore.js"
 );
 
 const sharedNamespaceForServiceWorker = globalThis.ABChatShared || {};
@@ -1113,11 +1117,78 @@ function unplaceFrameInputReplyForServiceWorker(replyForUnplace, offsetForUnplac
   return outForUnplace;
 }
 
+// A page video call can take a minute or two: a look seeks up to 12 times. The offscreen document
+// gives page_look 2 minutes, so a frame that hangs is given up on before that.
+const PAGE_VIDEO_FRAME_TIMEOUT_MS_FOR_SERVICE_WORKER = 100000;
+
+// The video tool's page_look and page_seek, for a player that may be embedded from another site
+// (a YouTube or Vimeo player on a course page or a blog). The top frame lists its videos and the
+// frames on screen. Frames are searched only when one that can hold a player is bigger than the top
+// frame's largest video, or the index asks for more videos than the top frame has
+// (frameRules.pageVideoNeedsFrames); otherwise the call goes to the top frame as before. Searched
+// videos are numbered together, largest first, and the call runs where the chosen one is, with
+// that frame's own index. The result names the frame's site in video.in_frame.
+function runPageVideoAcrossFramesForServiceWorker(tabIdForVideo, chatIdForVideo, argsForVideo, extraForVideo) {
+  return (async function () {
+    const safeArgsForVideo = argsForVideo || {};
+    const runTopForVideo = function (argsForTop) {
+      return sendRunDelegatedPageToolForServiceWorker(tabIdForVideo, "__page_video__", argsForTop, chatIdForVideo, extraForVideo);
+    };
+    const listedForVideo = await runTopForVideo({ operation: "list" });
+    const topListForVideo = listedForVideo.ok && listedForVideo.result && listedForVideo.result.ok ? listedForVideo.result : null;
+    if (!topListForVideo || !frameRulesForServiceWorker.pageVideoNeedsFrames(topListForVideo, safeArgsForVideo.index)) {
+      return runTopForVideo(safeArgsForVideo);
+    }
+    let framesForVideo = [];
+    try {
+      framesForVideo = await frameCopiesForServiceWorker.collectReadableFrames(tabIdForVideo, frameRulesForServiceWorker.mayHoldVideoPlayer);
+    } catch (eCollectForVideo) { framesForVideo = []; }
+    if (!framesForVideo.length) return runTopForVideo(safeArgsForVideo);
+    const messageBaseForVideo = Object.assign(runIdentityForServiceWorker(extraForVideo), {
+      action: "runDelegatedPageTool",
+      tool: "__page_video__",
+      chatId: chatIdForVideo
+    });
+    const answersForVideo = await Promise.all(framesForVideo.map(function (frameForList) {
+      return frameCopiesForServiceWorker.callFrame(tabIdForVideo, frameForList,
+        Object.assign({}, messageBaseForVideo, { args: { operation: "list" } }), FRAME_READ_TIMEOUT_MS_FOR_SERVICE_WORKER);
+    }));
+    const frameListsForVideo = answersForVideo.map(function (answerForList) {
+      const resultForList = answerForList && answerForList.ok ? answerForList.result : null;
+      return { videos: resultForList && resultForList.ok && Array.isArray(resultForList.videos) ? resultForList.videos : [] };
+    });
+    const pickedForVideo = frameRulesForServiceWorker.pickPageVideo(topListForVideo.videos, frameListsForVideo, safeArgsForVideo.index);
+    if (pickedForVideo.error) return { ok: true, result: { ok: false, error: pickedForVideo.error } };
+    const argsForChosen = Object.assign({}, safeArgsForVideo, { index: pickedForVideo.localIndex });
+    let responseForVideo;
+    let frameLabelForVideo = "";
+    if (pickedForVideo.frameIndex < 0) {
+      responseForVideo = await runTopForVideo(argsForChosen);
+    } else {
+      const frameForChosen = framesForVideo[pickedForVideo.frameIndex];
+      frameLabelForVideo = frameRulesForServiceWorker.frameLabel(frameForChosen);
+      const answerForChosen = await frameCopiesForServiceWorker.callFrame(tabIdForVideo, frameForChosen,
+        Object.assign({}, messageBaseForVideo, { args: argsForChosen }), PAGE_VIDEO_FRAME_TIMEOUT_MS_FOR_SERVICE_WORKER);
+      responseForVideo = answerForChosen.ok
+        ? { ok: true, result: answerForChosen.result }
+        : { ok: true, result: { ok: false, error: answerForChosen.error || "The embedded player could not be reached." } };
+    }
+    const resultForVideo = responseForVideo && responseForVideo.result;
+    if (resultForVideo && resultForVideo.video && typeof resultForVideo.video === "object") {
+      resultForVideo.video.index = pickedForVideo.index;
+      resultForVideo.video.videos_on_page = pickedForVideo.count;
+      if (frameLabelForVideo) resultForVideo.video.in_frame = frameLabelForVideo;
+    }
+    return responseForVideo;
+  })();
+}
+
 // The delegate path's part for embedded frames. Returns a promise of the delegate response when
 // the call is handled here: a page_act or page_observe naming a frame copy's refs runs in that frame
-// (refs from two parts of the page are refused), a page_read merges the page's frames, and a look
-// over a frame's refs boxes them from that frame. Returns null for everything else, which the
-// usual path takes; page_observe merges frames in runMergedObserveForServiceWorker.
+// (refs from two parts of the page are refused), a page_read merges the page's frames, a look
+// over a frame's refs boxes them from that frame, and a page video call finds a player embedded in
+// a frame. Returns null for everything else, which the usual path takes; page_observe merges frames
+// in runMergedObserveForServiceWorker.
 function runFrameAwarePageToolForServiceWorker(tabIdForAware, chatIdForAware, messageForAware) {
   if (!frameToolsAvailableForServiceWorker() || !messageForAware) return null;
   const toolForAware = messageForAware.tool;
@@ -1131,6 +1202,9 @@ function runFrameAwarePageToolForServiceWorker(tabIdForAware, chatIdForAware, me
   }
   if (toolForAware === "page_read") {
     return runMergedReadForServiceWorker(tabIdForAware, chatIdForAware, argsForAware, identityForAware);
+  }
+  if (toolForAware === "__page_video__" && typeof frameRulesForServiceWorker.pageVideoNeedsFrames === "function") {
+    return runPageVideoAcrossFramesForServiceWorker(tabIdForAware, chatIdForAware, argsForAware, identityForAware);
   }
   if (toolForAware === "__page_look__" && Array.isArray(argsForAware.refs) && (
     argsForAware.refs.some(function (refForLookRoute) { return frameRulesForServiceWorker.slotForRef(refForLookRoute) > 0; })
@@ -6849,6 +6923,13 @@ chrome.runtime.onMessage.addListener((messageForServiceWorker, senderForServiceW
       sendResponseForServiceWorker({ ok: true, enabled: false });
     });
     return true;
+  }
+
+  // Video and audio files: the attach window, the player, downloads and the model lists in
+  // Settings (background/mediaStore.js).
+  var mediaStoreForMessage = (globalThis.ABChatBackground || {}).mediaStore;
+  if (mediaStoreForMessage && mediaStoreForMessage.handles(messageForServiceWorker.action)) {
+    return mediaStoreForMessage.handleMessage(messageForServiceWorker, senderForServiceWorker, sendResponseForServiceWorker);
   }
 
   // page_download and a macro's Save images step (background/downloadSaver.js). The permission

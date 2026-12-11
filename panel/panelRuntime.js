@@ -26,6 +26,7 @@
   var _exposedOpenTaskForPanelRuntime = null;
   var _pendingOpenTaskIdForPanelRuntime = null;
   var _exposedAddImageChipFromContextMenuForPanelRuntime = null;
+  var _exposedAddMediaChipForPanelRuntime = null;
   var _exposedAddTextChipFromContextMenuForPanelRuntime = null;
   // Relays for cross-tab UI mirroring via panelStateSync.
   var _exposedSetSidebarCollapsedForPanelRuntime = null;
@@ -680,10 +681,11 @@
     }
 
     // A message "has an attachment" if it carries a real file/image chip (an uploaded
-    // file, attached image, screenshot, or spreadsheet) or its markdown embeds a
-    // generated image (__blob:N__) or generated document (#abchat-docblob-N). Text/context
-    // chips (page, page-snapshot, selection, paste, note, chat, tab) do not count.
-    const ATTACHMENT_FILE_CHIP_TYPES_FOR_PANEL_RUNTIME = { file: true, image: true, screenshot: true, spreadsheet: true };
+    // file, attached image, screenshot, spreadsheet, video or audio file) or its markdown embeds a
+    // generated image (__blob:N__), generated document (#abchat-docblob-N) or generated video or
+    // audio (#abchat-mediablob-N). Text/context chips (page, page-snapshot, selection, paste, note,
+    // chat, tab) do not count. Keep in step with shared/db.js.
+    const ATTACHMENT_FILE_CHIP_TYPES_FOR_PANEL_RUNTIME = { file: true, image: true, screenshot: true, spreadsheet: true, video: true, audio: true };
     function messageHasAttachmentForPanelRuntime(messageForPanelRuntime) {
       if (!messageForPanelRuntime || typeof messageForPanelRuntime !== 'object') return false;
       if (Array.isArray(messageForPanelRuntime.chips)) {
@@ -695,7 +697,7 @@
         }
       }
       const mdForAttach = typeof messageForPanelRuntime.md === 'string' ? messageForPanelRuntime.md : '';
-      if (mdForAttach && (/__blob:\d+__/.test(mdForAttach) || /#abchat-docblob-\d+/.test(mdForAttach))) return true;
+      if (mdForAttach && (/__blob:\d+__/.test(mdForAttach) || /#abchat-docblob-\d+/.test(mdForAttach) || /#abchat-mediablob-\d+/.test(mdForAttach))) return true;
       return false;
     }
 
@@ -1511,6 +1513,11 @@
       if (nameForMutCheck === 'skill') {
         const opForMutCheck = String(argsForMutCheck.operation || '');
         return opForMutCheck === 'create' || opForMutCheck === 'update' || opForMutCheck === 'delete';
+      }
+      if (nameForMutCheck === 'video') {
+        const videoOpForMutCheck = String(argsForMutCheck.operation || '');
+        return videoOpForMutCheck === 'make' || videoOpForMutCheck === 'generate_clip' || videoOpForMutCheck === 'generate_music'
+          || videoOpForMutCheck === 'voiceover' || videoOpForMutCheck === 'page_seek';
       }
       return false;
     }
@@ -3639,6 +3646,109 @@
       });
     }
 
+    // A video or audio file the agent made is shown as a card in place of its link
+    // ([name](#abchat-mediablob-N)): a poster, its length, Play and Download. Play and Download
+    // open the player page, since the file is in the extension's own storage, which this content
+    // script cannot read. The row's details are kept per id so a re-render reads them once.
+    const MEDIA_CARD_DETAILS_LIMIT_FOR_PANEL_RUNTIME = 60;
+    const mediaCardDetailsForPanelRuntime = new Map();
+
+    function mediaCardDetailsForIdForPanelRuntime(blobIdForDetails) {
+      if (mediaCardDetailsForPanelRuntime.has(blobIdForDetails)) return mediaCardDetailsForPanelRuntime.get(blobIdForDetails);
+      const repoForDetails = getPanelDataRepoForPanelRuntime();
+      const promiseForDetails = (repoForDetails && typeof repoForDetails.getAttachmentBlob === 'function'
+        ? repoForDetails.getAttachmentBlob(blobIdForDetails, { bytes: false })
+        : Promise.resolve(null)
+      ).then(function (rowForDetails) {
+        if (!rowForDetails) return null;
+        const mediaForDetails = rowForDetails.media || {};
+        return {
+          name: String(rowForDetails.name || ''),
+          ready: rowForDetails.mediaState === 'ready',
+          duration: Number(mediaForDetails.duration) || 0,
+          width: Number(mediaForDetails.width) || 0,
+          height: Number(mediaForDetails.height) || 0,
+          hasVideo: !!mediaForDetails.hasVideo,
+          poster: typeof mediaForDetails.poster === 'string' && mediaForDetails.poster.indexOf('data:image/') === 0 ? mediaForDetails.poster : '',
+          size: Number(rowForDetails.size) || 0
+        };
+      }).catch(function () { return null; });
+      mediaCardDetailsForPanelRuntime.set(blobIdForDetails, promiseForDetails);
+      if (mediaCardDetailsForPanelRuntime.size > MEDIA_CARD_DETAILS_LIMIT_FOR_PANEL_RUNTIME) {
+        mediaCardDetailsForPanelRuntime.delete(mediaCardDetailsForPanelRuntime.keys().next().value);
+      }
+      return promiseForDetails;
+    }
+
+    function mediaDurationTextForPanelRuntime(secondsForText) {
+      const totalForText = Math.max(0, Math.round(Number(secondsForText) || 0));
+      const minutesForText = Math.floor(totalForText / 60);
+      const restForText = totalForText % 60;
+      return minutesForText + ':' + (restForText < 10 ? '0' : '') + restForText;
+    }
+
+    function hydrateMediaCardsForPanelRuntime(containerForMedia) {
+      if (!containerForMedia) return;
+      const linksForMedia = containerForMedia.querySelectorAll('a[href^="#abchat-mediablob-"]');
+      linksForMedia.forEach(function (linkForMedia) {
+        const matchForMedia = String(linkForMedia.getAttribute('href') || '').match(/^#abchat-mediablob-(\d+)$/);
+        if (!matchForMedia) return;
+        const blobIdForMedia = Number(matchForMedia[1]);
+        const card = document.createElement('span');
+        card.className = 'gen-media-card';
+        card.dataset.mediaBlobId = String(blobIdForMedia);
+        card.innerHTML =
+          '<button type="button" class="gen-media-poster" data-action="media-open-player" data-media-blob-id="' + blobIdForMedia + '" aria-label="Play">'
+          + '<span class="gen-media-glyph" aria-hidden="true">' + (ic.video16 || '') + '</span>'
+          + '<span class="gen-media-play" aria-hidden="true">' + (ic.play16 || '') + '</span></button>'
+          + '<span class="gen-media-text"><span class="gen-media-name"></span><span class="gen-media-meta"></span></span>'
+          + '<button type="button" class="btn btn-sm gen-media-download" data-action="media-download" data-media-blob-id="' + blobIdForMedia + '" title="Save to your Downloads folder" aria-label="Download">'
+          + (ic.download13 || '') + '<span>Download</span></button>';
+        const nameNodeForMedia = card.querySelector('.gen-media-name');
+        if (nameNodeForMedia) nameNodeForMedia.textContent = String(linkForMedia.textContent || 'video').trim();
+        linkForMedia.replaceWith(card);
+        mediaCardDetailsForIdForPanelRuntime(blobIdForMedia).then(function (detailsForMedia) {
+          if (!card.isConnected) return;
+          const metaNodeForMedia = card.querySelector('.gen-media-meta');
+          if (!detailsForMedia) {
+            card.classList.add('is-missing');
+            if (metaNodeForMedia) metaNodeForMedia.textContent = 'No longer stored';
+            return;
+          }
+          const partsForMedia = [];
+          if (detailsForMedia.duration > 0) partsForMedia.push(mediaDurationTextForPanelRuntime(detailsForMedia.duration));
+          if (detailsForMedia.hasVideo && detailsForMedia.width > 0) partsForMedia.push(detailsForMedia.width + 'x' + detailsForMedia.height);
+          if (detailsForMedia.size > 0) partsForMedia.push(formatBytesForPanelRuntime(detailsForMedia.size));
+          if (!detailsForMedia.ready) partsForMedia.push('saving');
+          // Each part keeps its own words together, so a narrow card wraps only between parts.
+          if (metaNodeForMedia) metaNodeForMedia.textContent = partsForMedia.map(function (partForMedia) { return String(partForMedia).replace(/ /g, '\u00a0'); }).join(' \u00b7 ');
+          if (!detailsForMedia.hasVideo) {
+            const glyphForMedia = card.querySelector('.gen-media-glyph');
+            if (glyphForMedia) glyphForMedia.innerHTML = ic.audio16 || '';
+            card.classList.add('is-audio');
+          }
+          if (detailsForMedia.poster) {
+            const posterButtonForMedia = card.querySelector('.gen-media-poster');
+            const imageForMedia = document.createElement('img');
+            imageForMedia.alt = '';
+            imageForMedia.src = detailsForMedia.poster;
+            if (posterButtonForMedia) posterButtonForMedia.insertBefore(imageForMedia, posterButtonForMedia.firstChild);
+            card.classList.add('has-poster');
+            if (detailsForMedia.height > detailsForMedia.width) card.classList.add('is-portrait');
+          }
+        });
+      });
+    }
+
+    function openMediaFromCardForPanelRuntime(actionForCard, blobIdForCard) {
+      const blobIdNumberForCard = Number(blobIdForCard);
+      if (!Number.isFinite(blobIdNumberForCard) || blobIdNumberForCard <= 0) return;
+      sendRuntimeMessageForPanelRuntime({ action: actionForCard, blobId: blobIdNumberForCard }).then(function (answerForCard) {
+        if (answerForCard && answerForCard.ok) return;
+        showGeneratedDocumentToastForPanelRuntime((answerForCard && answerForCard.error) || 'The file could not be opened.');
+      });
+    }
+
     const generatedDocumentDownloadsInFlightForPanelRuntime = new Set();
 
     function showGeneratedDocumentToastForPanelRuntime(messageForDocumentToast) {
@@ -3684,6 +3794,7 @@
       if (!containerForPanelRuntime) return Promise.resolve();
       attachCodeCopyButtons(containerForPanelRuntime);
       hydrateGeneratedDocumentsForPanelRuntime(containerForPanelRuntime);
+      hydrateMediaCardsForPanelRuntime(containerForPanelRuntime);
       const mermaidPromiseForHydrate = renderMermaidWhenVisibleForContainerForPanelRuntime(containerForPanelRuntime, 12);
       typesetMathJax(containerForPanelRuntime);
       return mermaidPromiseForHydrate;
@@ -3703,7 +3814,11 @@
       screenshot: ic.screenshot10,
       spreadsheet: ic.spreadsheet10,
       paste: ic.paste10,
-      clip: ic.bookmark10
+      clip: ic.bookmark10,
+      video: ic.video10,
+      audio: ic.audio10,
+      generated_video: ic.video10,
+      generated_audio: ic.audio10
     };
 
     function escHtml(s) {
@@ -3876,6 +3991,9 @@
       // the latest call that drafted, whose reply offers Review macro.
       let macroDraftCallForRender = null;
       let macroDraftIdSinceLastUserMsgForRender = 0;
+      // A clip the video tool refused for something the chosen model can't do (its model_choice),
+      // whose reply offers a switch while nothing was sent after it.
+      let modelNeedSinceLastUserMsgForRender = '';
 
       const pageChangesForRender = buildPageChangeGroupsForPanelRuntime(messages, S.activeChatId);
       pageChangeGroupsForPanelRuntime = pageChangesForRender.groups;
@@ -3984,6 +4102,11 @@
           + (chatPageChangesForPanelRuntime && chatPageChangesForPanelRuntime.anchorMsgId === Number(last.msgId)
             ? '<div class="msg-page-changes" data-page-changes-scope="chat" hidden></div>'
             : '');
+        // Filled in by refreshModelChoiceRowsForPanelRuntime from the video model list.
+        const modelNeedForFlush = asstMergeBuffer.reduce(function (latest, b) { return b.modelNeed || latest; }, '');
+        const modelChoiceRowHtmlForFlush = modelNeedForFlush
+          ? '<div class="msg-page-changes msg-model-choice" data-model-need="' + escHtml(modelNeedForFlush) + '" hidden></div>'
+          : '';
         html +=
           '<div class="msg-wrap">' +
             '<div class="msg-bubble asst">' +
@@ -3994,6 +4117,7 @@
             '</div>' +
             footerHtmlForFlush +
             pageChangesRowHtmlForFlush +
+            modelChoiceRowHtmlForFlush +
           '</div>';
         asstMergeBuffer = [];
       }
@@ -4042,6 +4166,10 @@
               && /"drafted"\s*:\s*true/.test(String(msg.content || ''))) {
             macroDraftIdSinceLastUserMsgForRender = macroDraftCallForRender.messageId;
           }
+          if (isToolRoleMessageForPanelRuntime) {
+            const modelNeedMatchForRender = /"model_choice"\s*:\s*"(end_frame|pictures)"/.exec(String(msg.content || ''));
+            if (modelNeedMatchForRender) modelNeedSinceLastUserMsgForRender = modelNeedMatchForRender[1];
+          }
           if (hasToolCallAssistantPayloadForPanelRuntime) {
             for (var tcIdxForBadge = 0; tcIdxForBadge < msg.tool_calls.length; tcIdxForBadge++) {
               const classifiedForBadge = classifyToolCallForMemoryGuardForPanelRuntime(msg.tool_calls[tcIdxForBadge]);
@@ -4080,6 +4208,7 @@
           pageReadSinceLastUserMsgForRender = false;
           macroDraftCallForRender = null;
           macroDraftIdSinceLastUserMsgForRender = 0;
+          modelNeedSinceLastUserMsgForRender = '';
           const hiddenIds = [];
           while (i < messages.length && messages[i].role === 'user' && S.hiddenPairIds.has(messages[i].id)) {
             hiddenIds.push(messages[i].id);
@@ -4131,6 +4260,7 @@
               pageAct: pageActSinceLastUserMsgForRender,
               macroDraftId: macroDraftIdSinceLastUserMsgForRender,
               macroRepairHandoffId: macroRepairHandoffIdForRender,
+              modelNeed: i > lastUserIndexForFixHint ? modelNeedSinceLastUserMsgForRender : '',
               incomplete: Boolean(msg.incomplete)
             });
           }
@@ -4146,6 +4276,7 @@
         pageReadSinceLastUserMsgForRender = false;
         macroDraftCallForRender = null;
         macroDraftIdSinceLastUserMsgForRender = 0;
+        modelNeedSinceLastUserMsgForRender = '';
         if (msg.macroRepair && msg.macroRepair.macroId) macroRepairHandoffIdForRender = Number(msg.id) || 0;
 
         const isEditingMessageForPanelRuntime = S.chatEditingMsgId === msg.id;
@@ -4218,6 +4349,7 @@
       container.innerHTML = html;
       hydrateGeneratedImagesForPanelRuntime(container);
       schedulePageChangeControlsRefreshForPanelRuntime(true);
+      refreshModelChoiceRowsForPanelRuntime();
       return hydrateRenderedMarkdownForPanelRuntime(container);
     }
 
@@ -7920,7 +8052,9 @@
         : '';
       // Note and chat chips already point at durable records, so saving them as a clip would
       // just duplicate a row; every other chip type can be kept.
-      const canSaveChipAsClipForPanelRuntime = chipTypeForPanelRuntime !== 'note' && chipTypeForPanelRuntime !== 'chat';
+      // A video or audio file has no text to clip.
+      const canSaveChipAsClipForPanelRuntime = chipTypeForPanelRuntime !== 'note' && chipTypeForPanelRuntime !== 'chat'
+        && chipTypeForPanelRuntime !== 'video' && chipTypeForPanelRuntime !== 'audio';
       const saveButtonForChip = canSaveChipAsClipForPanelRuntime
         ? ' <span class="ic-save" data-action="save-chip-as-clip" title="Save to clips">' + ic.bookmark10 + '</span>'
         : '';
@@ -13711,8 +13845,25 @@
     /* ============================================================
       ATTACHMENT PREVIEW MODAL
     ============================================================ */
+    // A video or audio chip opens the player page: its file lives in the extension's own storage,
+    // which this content script cannot read, so the preview overlay could not show it.
+    function openMediaPlayerForChipForPanelRuntime(typeForPlayer, refIdForPlayer) {
+      if (typeForPlayer !== 'video' && typeForPlayer !== 'audio') return false;
+      const blobIdForPlayer = Number(refIdForPlayer);
+      if (!Number.isFinite(blobIdForPlayer) || blobIdForPlayer <= 0) return true;
+      sendRuntimeMessageForPanelRuntime({ action: 'mediaOpenPlayer', blobId: blobIdForPlayer }).then(function (answerForPlayer) {
+        if (answerForPlayer && answerForPlayer.ok) return;
+        const toastForPlayer = ABChatContent && ABChatContent.ui && ABChatContent.ui.toast;
+        if (toastForPlayer && typeof toastForPlayer.show === 'function') {
+          toastForPlayer.show((answerForPlayer && answerForPlayer.error) || 'The player could not be opened.', { durationMs: 4000 });
+        }
+      });
+      return true;
+    }
+
     async function previewInputChipForPanelRuntime(chipNodeForPanelRuntime) {
       if (!chipNodeForPanelRuntime) return;
+      if (openMediaPlayerForChipForPanelRuntime(String(chipNodeForPanelRuntime.dataset.attachType || ''), chipNodeForPanelRuntime.dataset.attachRefId)) return;
       const chipNameForPanelRuntime = chipNodeForPanelRuntime.dataset.attachName || 'Attachment';
       const previewPayloadForPanelRuntime = await resolveChipPreviewPayloadForPanelRuntime(chipNodeForPanelRuntime);
       openAttachmentPreview(chipNameForPanelRuntime, previewPayloadForPanelRuntime);
@@ -13726,6 +13877,7 @@
       if (!messageForPanelRuntime || !Array.isArray(messageForPanelRuntime.chips)) return;
       const chipForPanelRuntime = messageForPanelRuntime.chips[numericChipIndexForPanelRuntime];
       if (!chipForPanelRuntime) return;
+      if (openMediaPlayerForChipForPanelRuntime(String(chipForPanelRuntime.type || ''), chipForPanelRuntime.refId)) return;
       const chipNameForPanelRuntime = String(chipForPanelRuntime.label || chipForPanelRuntime.name || 'Attachment');
       const previewPayloadForPanelRuntime = await resolveChipPreviewPayloadForPanelRuntime(chipForPanelRuntime);
       openAttachmentPreview(chipNameForPanelRuntime, previewPayloadForPanelRuntime);
@@ -16014,6 +16166,445 @@
       });
     }
 
+    // The video tool's models: speech-to-text, video clips and music. Each is billed and has no
+    // default, so a select starts at "None". The lists are built in the worker from OpenRouter's
+    // catalogs (background/mediaStore.js); the panel only shows them and saves the choice.
+    const MEDIA_MODEL_SETTINGS_FOR_PANEL_RUNTIME = {
+      stt: { key: 'abchat_selected_stt_model', selectId: 'settings-stt-model-select' },
+      video: { key: 'abchat_selected_video_model', chooserId: 'settings-video-model-chooser' },
+      music: { key: 'abchat_selected_music_model', selectId: 'settings-music-model-select' }
+    };
+
+    function getMediaModelsForPanelRuntime() {
+      const keysForMedia = Object.keys(MEDIA_MODEL_SETTINGS_FOR_PANEL_RUNTIME).map(function (catalogForKey) {
+        return MEDIA_MODEL_SETTINGS_FOR_PANEL_RUNTIME[catalogForKey].key;
+      });
+      return new Promise(function (resolve) {
+        try {
+          chrome.storage.local.get(keysForMedia, function (resForMedia) {
+            const outForMedia = {};
+            Object.keys(MEDIA_MODEL_SETTINGS_FOR_PANEL_RUNTIME).forEach(function (catalogForOut) {
+              const valueForOut = resForMedia && resForMedia[MEDIA_MODEL_SETTINGS_FOR_PANEL_RUNTIME[catalogForOut].key];
+              outForMedia[catalogForOut] = typeof valueForOut === 'string' ? valueForOut : '';
+            });
+            resolve(outForMedia);
+          });
+        } catch (eGetMedia) {
+          resolve({ stt: '', video: '', music: '' });
+        }
+      });
+    }
+
+    function saveMediaModelForPanelRuntime(catalogForSave, modelIdForSave) {
+      const settingForSave = MEDIA_MODEL_SETTINGS_FOR_PANEL_RUNTIME[catalogForSave];
+      if (!settingForSave) return Promise.resolve();
+      return new Promise(function (resolve) {
+        try {
+          const dataForMedia = {};
+          dataForMedia[settingForSave.key] = String(modelIdForSave || '');
+          chrome.storage.local.set(dataForMedia, function () { resolve(); });
+        } catch (eSaveMedia) {
+          resolve();
+        }
+      });
+    }
+
+    function fillMediaModelSelectForPanelRuntime(selectForFill, optionsForFill, savedIdForFill, noteForFill) {
+      if (!selectForFill) return;
+      selectForFill.innerHTML = '';
+      const noneOptionForFill = document.createElement('option');
+      noneOptionForFill.value = '';
+      noneOptionForFill.textContent = 'None (off)';
+      selectForFill.appendChild(noneOptionForFill);
+      const listForFill = Array.isArray(optionsForFill) ? optionsForFill : [];
+      let savedListedForFill = !savedIdForFill;
+      listForFill.forEach(function (optionForFill) {
+        if (!optionForFill || !optionForFill.id) return;
+        const elementForFill = document.createElement('option');
+        elementForFill.value = optionForFill.id;
+        elementForFill.textContent = optionForFill.label || optionForFill.id;
+        if (optionForFill.id === savedIdForFill) savedListedForFill = true;
+        selectForFill.appendChild(elementForFill);
+      });
+      // A saved model the list no longer has still runs, so it is still shown.
+      if (!savedListedForFill) {
+        const savedOptionForFill = document.createElement('option');
+        savedOptionForFill.value = savedIdForFill;
+        savedOptionForFill.textContent = savedIdForFill + (noteForFill ? ' (' + noteForFill + ')' : '');
+        selectForFill.appendChild(savedOptionForFill);
+      }
+      if (!listForFill.length && noteForFill) {
+        const noteOptionForFill = document.createElement('option');
+        noteOptionForFill.disabled = true;
+        noteOptionForFill.textContent = noteForFill;
+        selectForFill.appendChild(noteOptionForFill);
+      }
+      selectForFill.value = savedIdForFill || '';
+    }
+
+    let mediaModelSelectsRequestForPanelRuntime = 0;
+    async function initMediaModelSelectsForPanelRuntime() {
+      const requestForInit = ++mediaModelSelectsRequestForPanelRuntime;
+      // Video clips have their own chooser, which shows what each model can do.
+      loadVideoModelChooserForPanelRuntime();
+      const savedForInit = await getMediaModelsForPanelRuntime();
+      const catalogsForInit = Object.keys(MEDIA_MODEL_SETTINGS_FOR_PANEL_RUNTIME).filter(function (catalogForInit) {
+        return !!MEDIA_MODEL_SETTINGS_FOR_PANEL_RUNTIME[catalogForInit].selectId;
+      });
+      // The saved choice shows at once; the list fills in when the worker answers.
+      catalogsForInit.forEach(function (catalogForInit) {
+        const selectForInit = root.getElementById(MEDIA_MODEL_SETTINGS_FOR_PANEL_RUNTIME[catalogForInit].selectId);
+        if (selectForInit && !selectForInit.options.length) fillMediaModelSelectForPanelRuntime(selectForInit, [], savedForInit[catalogForInit], '');
+      });
+      await Promise.all(catalogsForInit.map(async function (catalogForList) {
+        const answerForList = await sendRuntimeMessageForPanelRuntime({ action: 'mediaModelList', catalog: catalogForList });
+        if (requestForInit !== mediaModelSelectsRequestForPanelRuntime) return;
+        const selectForList = root.getElementById(MEDIA_MODEL_SETTINGS_FOR_PANEL_RUNTIME[catalogForList].selectId);
+        if (!selectForList) return;
+        if (answerForList && answerForList.ok) {
+          fillMediaModelSelectForPanelRuntime(selectForList, answerForList.options, savedForInit[catalogForList], 'not in the current list');
+        } else {
+          fillMediaModelSelectForPanelRuntime(selectForList, [], savedForInit[catalogForList], 'The list could not be loaded');
+        }
+      }));
+    }
+
+    // ---- The video clip model chooser in Settings, and the switch under a reply ----
+    // OpenRouter's catalog says what each video model can do, and the worker sends it with the list
+    // (videoModelOptions in agent/videoRules.js). Whether a model takes pictures of people is not in
+    // the catalog; the video tool notes each model's answer when it sends them, and the worker
+    // keeps the notes under VIDEO_MODEL_NOTES_KEY_FOR_PANEL_RUNTIME.
+    const VIDEO_MODEL_NOTES_KEY_FOR_PANEL_RUNTIME = 'abchat_video_model_notes';
+    const VIDEO_LEADERBOARD_URL_FOR_PANEL_RUNTIME = 'https://artificialanalysis.ai/video/leaderboard/image-to-video';
+    const VIDEO_MODEL_GOAL_LABELS_FOR_PANEL_RUNTIME = {
+      continue: 'Continue or change clips',
+      person: 'Keep a person the same',
+      sound: 'Clips with sound'
+    };
+    // What a reply's row says the clip needed, and the goal that shows models that can do it.
+    const VIDEO_MODEL_NEEDS_FOR_PANEL_RUNTIME = {
+      end_frame: { goal: 'continue', cannot: 'can\'t end a clip on a frame', can: 'can end a clip on a frame' },
+      pictures: { goal: 'person', cannot: 'doesn\'t take pictures of people', can: 'has taken pictures of people' }
+    };
+    const videoModelChooserForPanelRuntime = { options: [], notes: {}, saved: '', status: 'idle', error: '', open: false, goals: {}, query: '' };
+    let videoModelChooserRequestForPanelRuntime = 0;
+
+    function videoModelChoiceRulesForPanelRuntime() {
+      return (globalThis.ABChatShared || {}).videoModelChoice || null;
+    }
+
+    async function loadVideoModelChooserForPanelRuntime() {
+      const requestForChooser = ++videoModelChooserRequestForPanelRuntime;
+      const stateForChooser = videoModelChooserForPanelRuntime;
+      if (stateForChooser.status === 'idle') stateForChooser.status = 'loading';
+      stateForChooser.saved = (await getMediaModelsForPanelRuntime()).video;
+      if (requestForChooser !== videoModelChooserRequestForPanelRuntime) return;
+      renderVideoModelChooserForPanelRuntime();
+      const answerForChooser = await sendRuntimeMessageForPanelRuntime({ action: 'mediaModelList', catalog: 'video' });
+      if (requestForChooser !== videoModelChooserRequestForPanelRuntime) return;
+      if (answerForChooser && answerForChooser.ok && Array.isArray(answerForChooser.options)) {
+        stateForChooser.options = answerForChooser.options.filter(function (optionForChooser) { return optionForChooser && optionForChooser.id; });
+        stateForChooser.notes = answerForChooser.notes && typeof answerForChooser.notes === 'object' ? answerForChooser.notes : {};
+        stateForChooser.status = 'ready';
+        stateForChooser.error = '';
+      } else if (!stateForChooser.options.length) {
+        stateForChooser.status = 'error';
+        stateForChooser.error = (answerForChooser && answerForChooser.error) || 'The list could not be loaded.';
+      }
+      renderVideoModelChooserForPanelRuntime();
+      refreshModelChoiceRowsForPanelRuntime();
+    }
+
+    function videoModelOptionByIdForPanelRuntime(idForOption) {
+      return videoModelChooserForPanelRuntime.options.find(function (optionForId) { return optionForId.id === idForOption; }) || null;
+    }
+
+    function videoModelPictureNoteForPanelRuntime(idForNote) {
+      const rulesForNote = videoModelChoiceRulesForPanelRuntime();
+      return rulesForNote ? rulesForNote.pictureNote(videoModelChooserForPanelRuntime.notes, idForNote) : '';
+    }
+
+    function videoModelPriceTextForPanelRuntime(optionForPrice, withSizeForPrice) {
+      if (optionForPrice.priceText) return optionForPrice.priceText + '/s' + (withSizeForPrice ? ' at ' + optionForPrice.resolution : '');
+      if (optionForPrice.tokens) return 'priced by video tokens';
+      return '';
+    }
+
+    // The short tags that say what a model can do. Tags a goal turns on come first.
+    function videoModelTagsHtmlForPanelRuntime(optionForTags) {
+      const noteForTags = videoModelPictureNoteForPanelRuntime(optionForTags.id);
+      const tagsForOption = [];
+      if (optionForTags.endFrame) tagsForOption.push({ text: 'Start and end frame', kind: 'yes' });
+      else if (optionForTags.startFrame) tagsForOption.push({ text: 'Start frame only' });
+      if (noteForTags === 'accepted') tagsForOption.push({ text: 'Took pictures of people', kind: 'yes' });
+      else if (noteForTags === 'refused') tagsForOption.push({ text: 'Refused pictures of people', kind: 'no' });
+      else if (optionForTags.takesImages) tagsForOption.push({ text: 'Pictures of people untried' });
+      if (optionForTags.sound === 'yes') tagsForOption.push({ text: 'Sound', kind: 'yes' });
+      else if (optionForTags.sound === 'no') tagsForOption.push({ text: 'No sound' });
+      if (optionForTags.minSeconds && optionForTags.maxSeconds) {
+        tagsForOption.push({ text: optionForTags.minSeconds === optionForTags.maxSeconds ? optionForTags.minSeconds + ' s' : optionForTags.minSeconds + ' to ' + optionForTags.maxSeconds + ' s' });
+      }
+      if (optionForTags.maxResolution) tagsForOption.push({ text: 'Up to ' + optionForTags.maxResolution });
+      return tagsForOption.map(function (tagForHtml) {
+        return '<span class="vmc-tag' + (tagForHtml.kind ? ' is-' + tagForHtml.kind : '') + '">' + escHtml(tagForHtml.text) + '</span>';
+      }).join('');
+    }
+
+    function videoModelsShownForPanelRuntime() {
+      const stateForShown = videoModelChooserForPanelRuntime;
+      const rulesForShown = videoModelChoiceRulesForPanelRuntime();
+      const queryForShown = String(stateForShown.query || '').trim().toLowerCase();
+      const goalsForShown = Object.keys(stateForShown.goals).filter(function (goalForShown) { return stateForShown.goals[goalForShown]; });
+      return stateForShown.options.filter(function (optionForShown) {
+        if (queryForShown && (optionForShown.name + ' ' + optionForShown.id).toLowerCase().indexOf(queryForShown) === -1) return false;
+        if (!rulesForShown) return true;
+        const noteForShown = rulesForShown.pictureNote(stateForShown.notes, optionForShown.id);
+        return goalsForShown.every(function (goalForFit) { return rulesForShown.fitsGoal(optionForShown, goalForFit, noteForShown); });
+      });
+    }
+
+    // Builds the chooser once and then updates its parts, so a repaint while the user types in its
+    // search box keeps the box, its text and its focus.
+    function renderVideoModelChooserForPanelRuntime() {
+      const hostForChooser = root.getElementById(MEDIA_MODEL_SETTINGS_FOR_PANEL_RUNTIME.video.chooserId);
+      if (!hostForChooser) return;
+      const stateForChooser = videoModelChooserForPanelRuntime;
+      if (!hostForChooser.querySelector('.vmc-current')) {
+        hostForChooser.innerHTML =
+          '<div class="vmc-current"></div>' +
+          '<div class="vmc-panel" hidden>' +
+            '<div class="vmc-goals" role="group" aria-label="Show only models that suit"></div>' +
+            '<div class="mp-search-row vmc-search-row">' +
+              '<input type="text" class="mp-search vmc-search" data-action="filter-video-models" placeholder="Search video models" autocomplete="off" spellcheck="false" aria-label="Search video models" />' +
+            '</div>' +
+            '<div class="vmc-count" role="status" aria-live="polite"></div>' +
+            '<div class="vmc-list" role="radiogroup" aria-label="Video clip models"></div>' +
+            '<div class="vmc-foot">' +
+              '<a class="vmc-link" href="' + VIDEO_LEADERBOARD_URL_FOR_PANEL_RUNTIME + '" target="_blank" rel="noopener noreferrer">Compare quality on Artificial Analysis</a>' +
+              '<span class="vmc-foot-note">OpenRouter\'s list doesn\'t say which models take pictures of people. A model is marked once the agent has sent it some.</span>' +
+            '</div>' +
+          '</div>';
+      }
+      const savedOptionForChooser = videoModelOptionByIdForPanelRuntime(stateForChooser.saved);
+      let currentHtmlForChooser = '';
+      if (savedOptionForChooser) {
+        currentHtmlForChooser =
+          '<div class="vmc-current-head"><span class="vmc-current-name">' + escHtml(savedOptionForChooser.name) + '</span>' +
+          '<span class="vmc-price">' + escHtml(videoModelPriceTextForPanelRuntime(savedOptionForChooser, true)) + '</span></div>' +
+          '<div class="vmc-tags">' + videoModelTagsHtmlForPanelRuntime(savedOptionForChooser) + '</div>';
+      } else if (stateForChooser.saved) {
+        currentHtmlForChooser = '<div class="vmc-current-head"><span class="vmc-current-name">' + escHtml(stateForChooser.saved) + '</span></div>' +
+          '<div class="vmc-current-note">' + (stateForChooser.status === 'ready' ? 'Not in the current list. It still runs.' : (stateForChooser.status === 'error' ? escHtml(stateForChooser.error) : 'Loading the list…')) + '</div>';
+      } else {
+        currentHtmlForChooser = '<div class="vmc-current-head"><span class="vmc-current-name">None (off)</span></div>' +
+          '<div class="vmc-current-note">' + (stateForChooser.status === 'error' ? escHtml(stateForChooser.error) : 'Pick a model to let the agent make clips. Each clip is billed.') + '</div>';
+      }
+      const currentForChooser = hostForChooser.querySelector('.vmc-current');
+      currentForChooser.innerHTML =
+        '<div class="vmc-current-text">' + currentHtmlForChooser + '</div>' +
+        '<button type="button" class="btn-ghost btn-sm vmc-toggle" data-action="toggle-video-model-chooser" aria-expanded="' + (stateForChooser.open ? 'true' : 'false') + '">' + (stateForChooser.open ? 'Done' : 'Change') + '</button>';
+      const panelForChooser = hostForChooser.querySelector('.vmc-panel');
+      panelForChooser.hidden = !stateForChooser.open;
+      hostForChooser.querySelector('.vmc-goals').innerHTML =
+        '<span class="vmc-goals-label">Show models for</span>' +
+        Object.keys(VIDEO_MODEL_GOAL_LABELS_FOR_PANEL_RUNTIME).map(function (goalForChip) {
+          const onForChip = !!stateForChooser.goals[goalForChip];
+          return '<button type="button" class="mp-filter-chip' + (onForChip ? ' active' : '') + '" data-action="toggle-video-model-goal" data-goal="' + goalForChip + '" aria-pressed="' + (onForChip ? 'true' : 'false') + '">' + escHtml(VIDEO_MODEL_GOAL_LABELS_FOR_PANEL_RUNTIME[goalForChip]) + '</button>';
+        }).join('');
+      const searchForChooser = hostForChooser.querySelector('.vmc-search');
+      if (searchForChooser && root.activeElement !== searchForChooser && searchForChooser.value !== stateForChooser.query) searchForChooser.value = stateForChooser.query;
+      renderVideoModelListForPanelRuntime();
+    }
+
+    function renderVideoModelListForPanelRuntime() {
+      const hostForList = root.getElementById(MEDIA_MODEL_SETTINGS_FOR_PANEL_RUNTIME.video.chooserId);
+      const listForRender = hostForList ? hostForList.querySelector('.vmc-list') : null;
+      if (!listForRender) return;
+      const stateForList = videoModelChooserForPanelRuntime;
+      const countForList = hostForList.querySelector('.vmc-count');
+      if (stateForList.status !== 'ready') {
+        listForRender.innerHTML = '<div class="vmc-empty">' + (stateForList.status === 'error' ? escHtml(stateForList.error) : 'Loading the list…') + '</div>';
+        if (countForList) countForList.textContent = '';
+        return;
+      }
+      const shownForList = videoModelsShownForPanelRuntime();
+      const rowHtmlForList = function (idForRow, nameHtmlForRow, priceForRow, tagsHtmlForRow, titleForRow) {
+        const checkedForRow = idForRow === stateForList.saved;
+        return '<button type="button" class="vmc-item' + (checkedForRow ? ' active' : '') + '" role="radio" aria-checked="' + (checkedForRow ? 'true' : 'false') + '"' +
+          ' data-action="pick-video-model" data-video-model-id="' + escHtml(idForRow) + '"' + (titleForRow ? ' title="' + escHtml(titleForRow) + '"' : '') + '>' +
+          '<span class="vmc-item-head"><span class="vmc-item-name">' + nameHtmlForRow + '</span>' + (priceForRow ? '<span class="vmc-price">' + escHtml(priceForRow) + '</span>' : '') + '</span>' +
+          (tagsHtmlForRow ? '<span class="vmc-tags">' + tagsHtmlForRow + '</span>' : '') +
+        '</button>';
+      };
+      let htmlForList = rowHtmlForList('', 'None (off)', '', '', 'The agent makes no clips.');
+      shownForList.forEach(function (optionForRow) {
+        htmlForList += rowHtmlForList(optionForRow.id, escHtml(optionForRow.name), videoModelPriceTextForPanelRuntime(optionForRow, true), videoModelTagsHtmlForPanelRuntime(optionForRow), optionForRow.about || optionForRow.id);
+      });
+      if (!shownForList.length) htmlForList += '<div class="vmc-empty">No model fits. Turn off a filter or clear the search.</div>';
+      listForRender.innerHTML = htmlForList;
+      if (countForList) {
+        const filteredForCount = shownForList.length !== stateForList.options.length;
+        countForList.textContent = filteredForCount ? shownForList.length + ' of ' + stateForList.options.length + ' models' : stateForList.options.length + ' models, cheapest first';
+      }
+    }
+
+    // Saves the video model from a row in the chooser or a button under a reply. Only a real click
+    // counts: the panel's shadow root is open, so a page could otherwise switch the billed model.
+    function pickVideoModelForPanelRuntime(idForPick, trustedForPick) {
+      if (!trustedForPick) return;
+      const stateForPick = videoModelChooserForPanelRuntime;
+      const idForSave = String(idForPick || '');
+      if (idForSave && !videoModelOptionByIdForPanelRuntime(idForSave)) return;
+      stateForPick.saved = idForSave;
+      stateForPick.open = false;
+      renderVideoModelChooserForPanelRuntime();
+      refreshModelChoiceRowsForPanelRuntime();
+      saveMediaModelForPanelRuntime('video', idForSave);
+    }
+
+    // Opens Settings at the chooser, with the goal that shows models able to do what a clip needed.
+    function openVideoModelChooserForPanelRuntime(goalForOpen) {
+      const stateForOpen = videoModelChooserForPanelRuntime;
+      stateForOpen.open = true;
+      stateForOpen.goals = {};
+      if (goalForOpen && VIDEO_MODEL_GOAL_LABELS_FOR_PANEL_RUNTIME[goalForOpen]) stateForOpen.goals[goalForOpen] = true;
+      stateForOpen.query = '';
+      const searchForOpen = root.querySelector('#' + MEDIA_MODEL_SETTINGS_FOR_PANEL_RUNTIME.video.chooserId + ' .vmc-search');
+      if (searchForOpen) searchForOpen.value = '';
+      openSettingsAtForPanelRuntime(MEDIA_MODEL_SETTINGS_FOR_PANEL_RUNTIME.video.chooserId);
+      renderVideoModelChooserForPanelRuntime();
+    }
+
+    // Fills the row under a reply whose clip needed something the chosen model can't do (the video
+    // tool's model_choice). The row is only drawn for the latest turn.
+    function refreshModelChoiceRowsForPanelRuntime() {
+      const rowsForChoice = root.querySelectorAll('.msg-model-choice[data-model-need]');
+      if (!rowsForChoice.length) return;
+      const stateForChoice = videoModelChooserForPanelRuntime;
+      const rulesForChoice = videoModelChoiceRulesForPanelRuntime();
+      if (stateForChoice.status === 'idle') { loadVideoModelChooserForPanelRuntime(); return; }
+      if (stateForChoice.status !== 'ready' || !rulesForChoice) return;
+      rowsForChoice.forEach(function (rowForChoice) {
+        const needForRow = rowForChoice.dataset.modelNeed;
+        const wordsForRow = VIDEO_MODEL_NEEDS_FOR_PANEL_RUNTIME[needForRow];
+        if (!wordsForRow) return;
+        const currentForRow = videoModelOptionByIdForPanelRuntime(stateForChoice.saved);
+        let htmlForRow = '';
+        if (currentForRow && rulesForChoice.meetsNeed(currentForRow, stateForChoice.notes, needForRow)) {
+          htmlForRow = '<span class="mmc-text">Clips now use ' + escHtml(currentForRow.name) + ', which ' + wordsForRow.can + '. Ask again to make the clip.</span>';
+        } else {
+          const choicesForRow = rulesForChoice.choices(stateForChoice.options, stateForChoice.notes, needForRow, stateForChoice.saved, 3);
+          const nameForRow = currentForRow ? escHtml(currentForRow.name) : 'The clip model';
+          htmlForRow = '<span class="mmc-text">' + nameForRow + ' ' + wordsForRow.cannot + '.' + (choicesForRow.length ? ' Switch to one that can:' : '') + '</span>' +
+            choicesForRow.map(function (optionForButton) {
+              const priceForButton = videoModelPriceTextForPanelRuntime(optionForButton, false);
+              return '<button type="button" class="mpc-btn mpc-btn-primary" data-action="use-video-model" data-video-model-id="' + escHtml(optionForButton.id) + '">Use ' + escHtml(optionForButton.name) + (priceForButton ? ' · ' + escHtml(priceForButton) : '') + '</button>';
+            }).join('') +
+            '<button type="button" class="mpc-btn" data-action="compare-video-models" data-model-need="' + escHtml(needForRow) + '">Compare models</button>';
+        }
+        if (rowForChoice.innerHTML !== htmlForRow) rowForChoice.innerHTML = htmlForRow;
+        rowForChoice.hidden = false;
+      });
+    }
+
+    // The voiceover's model and voice, kept apart from Read aloud's: the voice that reads answers
+    // aloud is not always the one wanted on a video. No default, as for the other video models,
+    // since each voiceover is billed. The models are Read aloud's list (getAllTtsModelsForPanelRuntime).
+    const VOICEOVER_MODEL_KEY_FOR_PANEL_RUNTIME = 'abchat_selected_voiceover_model';
+    const VOICEOVER_VOICE_KEY_FOR_PANEL_RUNTIME = 'abchat_selected_voiceover_voice';
+
+    function getVoiceoverChoiceForPanelRuntime() {
+      return new Promise(function (resolve) {
+        try {
+          chrome.storage.local.get([VOICEOVER_MODEL_KEY_FOR_PANEL_RUNTIME, VOICEOVER_VOICE_KEY_FOR_PANEL_RUNTIME], function (resForVoiceover) {
+            const itemsForVoiceover = (!chrome.runtime.lastError && resForVoiceover) ? resForVoiceover : {};
+            const modelForVoiceover = itemsForVoiceover[VOICEOVER_MODEL_KEY_FOR_PANEL_RUNTIME];
+            const voiceForVoiceover = itemsForVoiceover[VOICEOVER_VOICE_KEY_FOR_PANEL_RUNTIME];
+            resolve({
+              model: typeof modelForVoiceover === 'string' ? modelForVoiceover : '',
+              voice: typeof voiceForVoiceover === 'string' ? voiceForVoiceover : ''
+            });
+          });
+        } catch (eGetVoiceover) {
+          resolve({ model: '', voice: '' });
+        }
+      });
+    }
+
+    // itemsForSave: { model } and/or { voice }; a field left out is not written.
+    function saveVoiceoverChoiceForPanelRuntime(itemsForSave) {
+      return new Promise(function (resolve) {
+        try {
+          const dataForVoiceover = {};
+          if (typeof itemsForSave.model === 'string') dataForVoiceover[VOICEOVER_MODEL_KEY_FOR_PANEL_RUNTIME] = itemsForSave.model;
+          if (typeof itemsForSave.voice === 'string') dataForVoiceover[VOICEOVER_VOICE_KEY_FOR_PANEL_RUNTIME] = itemsForSave.voice;
+          chrome.storage.local.set(dataForVoiceover, function () { resolve(); });
+        } catch (eSaveVoiceover) {
+          resolve();
+        }
+      });
+    }
+
+    // How each speech model is billed, for both pickers' labels and the voiceover's cost estimate
+    // (shared/speechModels.js).
+    function getSpeechModelRulesForPanelRuntime() {
+      return (globalThis.ABChatShared || {}).speechModels || null;
+    }
+
+    // "Kokoro 82M ($0.99 per million characters)", "Gemini 2.5 Flash TTS ($0.50 in, $10.00 out per
+    // million tokens)", or "(free)" once, since the rules give no note when the name says it.
+    function voiceoverModelLabelForPanelRuntime(recordForLabel) {
+      const nameForLabel = String(recordForLabel.name || recordForLabel.id);
+      const rulesForLabel = getSpeechModelRulesForPanelRuntime();
+      const noteForLabel = rulesForLabel ? rulesForLabel.priceNote(recordForLabel) : '';
+      return noteForLabel ? nameForLabel + ' (' + noteForLabel + ')' : nameForLabel;
+    }
+
+    // The saved voice when the model has it, else the model's default voice. A model the list does
+    // not describe keeps the saved voice, since nothing says it is wrong.
+    function voiceoverVoiceForModelForPanelRuntime(recordForVoice, savedVoiceForModel) {
+      if (!recordForVoice) return savedVoiceForModel || '';
+      const voicesForModel = Array.isArray(recordForVoice.voices) ? recordForVoice.voices : [];
+      if (savedVoiceForModel && voicesForModel.indexOf(savedVoiceForModel) !== -1) return savedVoiceForModel;
+      return getDefaultVoiceForTtsModelForPanelRuntime(recordForVoice);
+    }
+
+    let voiceoverSelectsRequestForPanelRuntime = 0;
+    async function initVoiceoverSelectsForPanelRuntime() {
+      const requestForVoiceover = ++voiceoverSelectsRequestForPanelRuntime;
+      const modelSelectForVoiceover = root.getElementById('settings-voiceover-model-select');
+      const voiceSelectForVoiceover = root.getElementById('settings-voiceover-voice-select');
+      const voiceRowForVoiceover = root.getElementById('settings-voiceover-voice-row');
+      if (!modelSelectForVoiceover || !voiceSelectForVoiceover) return;
+      const savedForVoiceover = await getVoiceoverChoiceForPanelRuntime();
+      if (!modelSelectForVoiceover.options.length) fillMediaModelSelectForPanelRuntime(modelSelectForVoiceover, [], savedForVoiceover.model, '');
+      const modelsForVoiceover = await ensureTtsModelsLoadedForPanelRuntime(await getApiKeyForPanelRuntime());
+      if (requestForVoiceover !== voiceoverSelectsRequestForPanelRuntime) return;
+      fillMediaModelSelectForPanelRuntime(modelSelectForVoiceover, modelsForVoiceover.map(function (recordForOption) {
+        return { id: recordForOption.id, label: voiceoverModelLabelForPanelRuntime(recordForOption) };
+      }), savedForVoiceover.model, 'not in the current list');
+      const recordForVoiceover = savedForVoiceover.model ? getTtsModelRecordForPanelRuntime(savedForVoiceover.model, modelsForVoiceover) : null;
+      const voicesForVoiceover = recordForVoiceover && Array.isArray(recordForVoiceover.voices) ? recordForVoiceover.voices : [];
+      const selectedVoiceForVoiceover = voiceoverVoiceForModelForPanelRuntime(recordForVoiceover, savedForVoiceover.voice);
+      voiceSelectForVoiceover.innerHTML = '';
+      voicesForVoiceover.forEach(function (voiceForOption) {
+        const optionForVoice = document.createElement('option');
+        optionForVoice.value = voiceForOption;
+        optionForVoice.textContent = voiceForOption;
+        if (voiceForOption === selectedVoiceForVoiceover) optionForVoice.selected = true;
+        voiceSelectForVoiceover.appendChild(optionForVoice);
+      });
+      if (voiceRowForVoiceover) voiceRowForVoiceover.classList.toggle('hidden', !voicesForVoiceover.length);
+    }
+
+    // A new model starts on its own default voice; the old voice belongs to the old model.
+    async function handleVoiceoverModelChangeForPanelRuntime(modelIdForChange) {
+      const modelIdForSave = String(modelIdForChange || '');
+      const recordForChange = modelIdForSave ? getTtsModelRecordForPanelRuntime(modelIdForSave, loadedTtsModelsForPanelRuntime) : null;
+      await saveVoiceoverChoiceForPanelRuntime({ model: modelIdForSave, voice: getDefaultVoiceForTtsModelForPanelRuntime(recordForChange) });
+      await initVoiceoverSelectsForPanelRuntime();
+    }
+
     // The saved model is always shown, even when the loaded list does not include it, because
     // generate_image uses the saved model regardless. Showing "Choose a model" instead would hide
     // the model that actually runs.
@@ -16258,7 +16849,10 @@
     const SELECTED_TTS_MODEL_KEY_FOR_PANEL_RUNTIME = 'abchat_selected_tts_model';
     const SELECTED_TTS_VOICE_KEY_FOR_PANEL_RUNTIME = 'abchat_selected_tts_voice';
     const DEFAULT_TTS_MODEL_ID_FOR_PANEL_RUNTIME = 'hexgrad/kokoro-82m';
-    const TTS_MODEL_CACHE_KEY_FOR_PANEL_RUNTIME = 'abchat_tts_model_cache_v1';
+    // v2 added each model's output price, which the voiceover's label and cost estimate read; v1
+    // lists are removed on the next save.
+    const TTS_MODEL_CACHE_KEY_FOR_PANEL_RUNTIME = 'abchat_tts_model_cache_v2';
+    const OLD_TTS_MODEL_CACHE_KEYS_FOR_PANEL_RUNTIME = ['abchat_tts_model_cache_v1'];
     // Curated "nice" default voice for a few models; every other model defaults to voices[0].
     const TTS_PREFERRED_VOICE_FOR_PANEL_RUNTIME = {
       'hexgrad/kokoro-82m': 'af_heart',
@@ -16269,33 +16863,22 @@
     const TTS_FALLBACK_MODELS_FOR_PANEL_RUNTIME = [
       { id: 'deepgram/flux-tts:free', name: 'Deepgram: Flux TTS (free)', voices: ['flux-alexis-en', 'flux-bree-en', 'flux-brooke-en', 'flux-cliff-en', 'flux-drew-en', 'flux-jack-en'], promptCostPerMillion: 0, isFree: true },
       { id: 'hexgrad/kokoro-82m', name: 'hexgrad: Kokoro 82M', voices: ['af_heart', 'af_bella', 'af_nicole', 'am_michael', 'am_onyx', 'bf_emma', 'bm_george'], promptCostPerMillion: 0.62, isFree: false },
-      { id: 'google/gemini-3.1-flash-tts-preview', name: 'Google: Gemini 3.1 Flash TTS Preview', voices: ['Zephyr', 'Puck', 'Charon', 'Kore', 'Fenrir', 'Leda'], promptCostPerMillion: 1, isFree: false },
+      { id: 'google/gemini-3.1-flash-tts-preview', name: 'Google: Gemini 3.1 Flash TTS Preview', voices: ['Zephyr', 'Puck', 'Charon', 'Kore', 'Fenrir', 'Leda'], promptCostPerMillion: 1, completionCostPerMillion: 20, isFree: false },
       { id: 'x-ai/grok-voice-tts-1.0', name: 'Grok Voice TTS 1.0', voices: ['eve', 'ara', 'rex', 'sal', 'leo'], promptCostPerMillion: 15, isFree: false }
     ];
     let loadedTtsModelsForPanelRuntime = [];
 
     function filterTtsModelsForPanelRuntime(rawModelsForTts) {
-      const mappedForTts = (Array.isArray(rawModelsForTts) ? rawModelsForTts : []).map(function (mForTts) {
-        const archForTts = mForTts.architecture || {};
-        const outputsForTts = Array.isArray(archForTts.output_modalities) ? archForTts.output_modalities : [];
-        if (outputsForTts.indexOf('speech') === -1) return null;
-        const voicesForTts = Array.isArray(mForTts.supported_voices)
-          ? mForTts.supported_voices.filter(function (vForTts) { return typeof vForTts === 'string' && vForTts; })
-          : [];
-        if (!voicesForTts.length) return null;
-        const pricingForTts = mForTts.pricing || {};
-        const promptRawForTts = Number(pricingForTts.prompt);
-        const promptCostForTts = Number.isFinite(promptRawForTts) ? promptRawForTts * 1000000 : null;
-        const isFreeForTts = /:free$/.test(mForTts.id) || promptCostForTts === 0;
-        return { id: mForTts.id, name: mForTts.name || mForTts.id, voices: voicesForTts, promptCostPerMillion: promptCostForTts, isFree: isFreeForTts };
-      }).filter(Boolean);
-      mappedForTts.sort(function (aForTts, bForTts) {
-        const caForTts = aForTts.promptCostPerMillion == null ? Infinity : aForTts.promptCostPerMillion;
-        const cbForTts = bForTts.promptCostPerMillion == null ? Infinity : bForTts.promptCostPerMillion;
-        if (caForTts !== cbForTts) return caForTts - cbForTts;
-        return (aForTts.name || '').localeCompare(bForTts.name || '');
-      });
-      return mappedForTts;
+      const rulesForTts = getSpeechModelRulesForPanelRuntime();
+      return rulesForTts ? rulesForTts.fromCatalog(rawModelsForTts) : [];
+    }
+
+    // A list cached before the billing rules changed keeps its old order, which put a paid model
+    // with no input price first; every list is put in the rules' order as it is read.
+    function sortTtsModelsForPanelRuntime(modelsForSort) {
+      const rulesForSort = getSpeechModelRulesForPanelRuntime();
+      const listForSort = Array.isArray(modelsForSort) ? modelsForSort.slice() : [];
+      return rulesForSort ? listForSort.sort(rulesForSort.compare) : listForSort;
     }
 
     function getCachedTtsModelsForPanelRuntime() {
@@ -16334,6 +16917,7 @@
           const dataForTtsCacheSave = {};
           dataForTtsCacheSave[TTS_MODEL_CACHE_KEY_FOR_PANEL_RUNTIME] = entryForTtsCacheSave;
           chrome.storage.local.set(dataForTtsCacheSave, function () { resolve(); });
+          chrome.storage.local.remove(OLD_TTS_MODEL_CACHE_KEYS_FOR_PANEL_RUNTIME, function () { void chrome.runtime.lastError; });
         } catch (eSaveTtsCache) {
           resolve();
         }
@@ -16353,7 +16937,7 @@
 
     async function getAllTtsModelsForPanelRuntime(apiKeyForTtsModels) {
       const cachedForTtsModels = await getCachedTtsModelsForPanelRuntime();
-      if (cachedForTtsModels && cachedForTtsModels.length) return cachedForTtsModels;
+      if (cachedForTtsModels && cachedForTtsModels.length) return sortTtsModelsForPanelRuntime(cachedForTtsModels);
       try {
         const agentNsForTtsModels = globalThis.ABChatAgent || {};
         const clientForTtsModels = agentNsForTtsModels.client || {};
@@ -16369,9 +16953,9 @@
         }
       } catch (eGetAllTtsModels) {
         const staleForTtsModels = await getStaleCachedTtsModelsForPanelRuntime();
-        if (staleForTtsModels && staleForTtsModels.length) return staleForTtsModels;
+        if (staleForTtsModels && staleForTtsModels.length) return sortTtsModelsForPanelRuntime(staleForTtsModels);
       }
-      return TTS_FALLBACK_MODELS_FOR_PANEL_RUNTIME.slice();
+      return sortTtsModelsForPanelRuntime(TTS_FALLBACK_MODELS_FOR_PANEL_RUNTIME);
     }
 
     async function ensureTtsModelsLoadedForPanelRuntime(apiKeyForEnsureTts) {
@@ -16471,9 +17055,8 @@
       loadedTtsModelsForPanelRuntime.forEach(function (recordForTtsOption) {
         const optForTts = document.createElement('option');
         optForTts.value = recordForTtsOption.id;
-        const noteForTts = recordForTtsOption.isFree
-          ? 'free'
-          : (recordForTtsOption.promptCostPerMillion != null ? '$' + recordForTtsOption.promptCostPerMillion.toFixed(2) + '/M' : '');
+        const rulesForTtsOption = getSpeechModelRulesForPanelRuntime();
+        const noteForTts = rulesForTtsOption ? rulesForTtsOption.priceNote(recordForTtsOption) : '';
         optForTts.textContent = recordForTtsOption.name + (noteForTts ? ' -- [' + noteForTts + ']' : '');
         if (recordForTtsOption.id === selectedIdForTts) optForTts.selected = true;
         selForTts.appendChild(optForTts);
@@ -18148,6 +18731,21 @@
           if (args.kind === 'videos') return 'Looking at the videos';
           return args.scope === 'page' ? 'Looking at the page\'s images' : 'Looking at the images on screen';
         }
+        case 'video': {
+          var videoTimesForLt = Array.isArray(args.at) ? args.at.length : 0;
+          switch (args.operation) {
+            case 'look':           return videoTimesForLt === 1 ? 'Looking at a moment of the video' : 'Watching the video';
+            case 'transcribe':     return 'Listening to the video';
+            case 'page_look':      return videoTimesForLt === 1 ? 'Looking at a moment of the page\'s video' : 'Watching the page\'s video';
+            case 'page_seek':      return 'Moving the video to ' + trunc(String((args.at && args.at[0]) || ''), 10);
+            case 'make':           return 'Making the video';
+            case 'recipe':         return 'Reading how the video was made';
+            case 'generate_clip':  return 'Generating a video clip' + (args.prompt ? ': ' + trunc(args.prompt, 20) : '');
+            case 'generate_music': return 'Generating music' + (args.prompt ? ': ' + trunc(args.prompt, 20) : '');
+            case 'voiceover':      return 'Recording a voiceover';
+            default:               return 'Working on a video';
+          }
+        }
         case 'eval':
           return 'Computing';
         case 'web_fetch': {
@@ -18250,6 +18848,22 @@
       );
       if (!chip) return;
       setInputChipStatusForPanelRuntime(chip, status, statusText || '');
+      // A long step that reports how far it has got (a video render's "Rendering 45%") shows the
+      // percent beside its label while it runs.
+      const progressForStep = String(status || '').toLowerCase() === 'loading' ? /(\d{1,3})%$/.exec(String(statusText || '')) : null;
+      let progressNodeForStep = chip.querySelector('.abchat-lt-progress');
+      if (progressForStep) {
+        if (!progressNodeForStep) {
+          progressNodeForStep = document.createElement('span');
+          progressNodeForStep.className = 'abchat-lt-progress';
+          const labelForStep = chip.querySelector('.abchat-lt-tool-label');
+          if (labelForStep) labelForStep.insertAdjacentElement('afterend', progressNodeForStep);
+          else chip.appendChild(progressNodeForStep);
+        }
+        progressNodeForStep.textContent = progressForStep[1] + '%';
+      } else if (progressNodeForStep) {
+        progressNodeForStep.remove();
+      }
       if (S.activeChatId === chatId) maybeScrollChatToBottomForPanelRuntime();
     }
 
@@ -18684,7 +19298,7 @@
       const latency = latencyMsForLogRow ? (latencyMsForLogRow / 1000).toFixed(2) + 's' : '';
       const preview = statusMetaForLogRow.preview;
       const reqType = log.requestType || log.type || '';
-      const reqTypeLabels = { chat: 'Chat', 'inline-chat': 'Inline', title: 'Title', compaction: 'Compact', web_search: 'Search', generate_image: 'Image', 'web-fetch-vision': 'Vision', 'web-fetch-summary': 'Summarize', 'tab-read': 'Tab', 'screenshot-vision': 'Vision', 'image-vision': 'Vision', 'page-view-vision': 'Vision', 'quiz-generate': 'Quiz', 'quiz-fix': 'Quiz Fix', 'quiz-review': 'Quiz Review', 'pdf-page-ocr': 'PDF OCR', 'pdf-document-ocr': 'PDF OCR', 'pdf-ocr-job': 'PDF Job', tts: 'Speech', 'macro-ai': 'Macro AI' };
+      const reqTypeLabels = { chat: 'Chat', 'inline-chat': 'Inline', title: 'Title', compaction: 'Compact', web_search: 'Search', generate_image: 'Image', 'web-fetch-vision': 'Vision', 'web-fetch-summary': 'Summarize', 'tab-read': 'Tab', 'screenshot-vision': 'Vision', 'image-vision': 'Vision', 'page-view-vision': 'Vision', 'quiz-generate': 'Quiz', 'quiz-fix': 'Quiz Fix', 'quiz-review': 'Quiz Review', 'pdf-page-ocr': 'PDF OCR', 'pdf-document-ocr': 'PDF OCR', 'pdf-ocr-job': 'PDF Job', tts: 'Speech', 'macro-ai': 'Macro AI', 'video-vision': 'Vision', 'video-transcribe': 'Transcribe', 'video-generate': 'Video', 'music-generate': 'Music', voiceover: 'Voiceover' };
       const reqTypeLabel = reqTypeLabels[reqType] || escapeHtmlForPanelRuntime(reqType);
       const reqTypeBadge = reqType ? `<span class="log-request-type-badge">${reqTypeLabel}</span>` : '';
       const selectedForLogRow = apiSelectedLogIdsForPanelRuntime.has(log.id) ? ' checked' : '';
@@ -18816,7 +19430,7 @@
       const reqTypeRaw = log.requestType || log.type || '';
       const isChatLogDetailForPanelRuntime = reqTypeRaw === 'chat';
       const hasChatTurnsForPanelRuntime = isChatLogDetailForPanelRuntime && Array.isArray(log.turns) && log.turns.length > 0;
-      const reqTypeDisplayMap = { chat: 'Chat', 'inline-chat': 'Inline Chat', title: 'Title Generation', compaction: 'Compaction', web_search: 'Web Search', generate_image: 'Image Generation', 'web-fetch-vision': 'Web Fetch Vision', 'web-fetch-summary': 'Web Fetch Summary', 'tab-read': 'Tab Read', 'screenshot-vision': 'Screenshot Vision', 'image-vision': 'Image Vision', 'page-view-vision': 'Page View Vision', 'quiz-generate': 'Quiz Generation', 'quiz-fix': 'Quiz Question Fix', 'quiz-review': 'Quiz Self-Containment Review', 'pdf-page-ocr': 'Scanned PDF Page Transcription', 'pdf-document-ocr': 'Scanned PDF Document OCR', 'pdf-ocr-job': 'Scanned PDF OCR Job', tts: 'Text-to-Speech', 'macro-ai': 'Macro Ask AI Step' };
+      const reqTypeDisplayMap = { chat: 'Chat', 'inline-chat': 'Inline Chat', title: 'Title Generation', compaction: 'Compaction', web_search: 'Web Search', generate_image: 'Image Generation', 'web-fetch-vision': 'Web Fetch Vision', 'web-fetch-summary': 'Web Fetch Summary', 'tab-read': 'Tab Read', 'screenshot-vision': 'Screenshot Vision', 'image-vision': 'Image Vision', 'page-view-vision': 'Page View Vision', 'quiz-generate': 'Quiz Generation', 'quiz-fix': 'Quiz Question Fix', 'quiz-review': 'Quiz Self-Containment Review', 'pdf-page-ocr': 'Scanned PDF Page Transcription', 'pdf-document-ocr': 'Scanned PDF Document OCR', 'pdf-ocr-job': 'Scanned PDF OCR Job', tts: 'Text-to-Speech', 'macro-ai': 'Macro Ask AI Step', 'video-vision': 'Video Frame Vision', 'video-transcribe': 'Video Speech to Text', 'video-generate': 'Video Clip Generation', 'music-generate': 'Music Generation', voiceover: 'Voiceover' };
       const reqTypeDisplay = reqTypeDisplayMap[reqTypeRaw] || reqTypeRaw;
       let html = `<div class="log-detail-meta">` +
         `<div class="log-detail-row"><span class="log-detail-label">Status</span><span class="log-status-badge ${statusMetaForLogDetail.cssClass}">${escapeHtmlForPanelRuntime(statusMetaForLogDetail.label)}</span></div>` +
@@ -20731,6 +21345,23 @@
         }
       } catch (eLongCacheOffscreen) { longPromptCacheOffscreen = true; learnSiteNotesOffscreen = true; keepScreenshotsOffscreen = false; }
 
+      // The video tool's models, and the voiceover's model and voice (Settings, Voiceover).
+      const mediaModelsForOffscreen = await getMediaModelsForPanelRuntime();
+      const voiceoverForOffscreen = await getVoiceoverChoiceForPanelRuntime();
+      // The speech endpoint reports no cost, so a voiceover's cost is estimated from this catalog
+      // price per million characters. Read from the cached list only, so a send never waits on the
+      // network for it.
+      const ttsModelsForVoiceover = loadedTtsModelsForPanelRuntime.length
+        ? loadedTtsModelsForPanelRuntime
+        : ((await getStaleCachedTtsModelsForPanelRuntime()) || TTS_FALLBACK_MODELS_FOR_PANEL_RUNTIME);
+      const voiceoverRecordForOffscreen = voiceoverForOffscreen.model ? getTtsModelRecordForPanelRuntime(voiceoverForOffscreen.model, ttsModelsForVoiceover) : null;
+      const voiceoverVoiceForOffscreen = voiceoverForOffscreen.model ? voiceoverVoiceForModelForPanelRuntime(voiceoverRecordForOffscreen, voiceoverForOffscreen.voice) : '';
+      // Only a model billed by the character can be estimated from the text; for one billed by the
+      // sound it makes, no cost is better than a wrong one.
+      const speechRulesForOffscreen = getSpeechModelRulesForPanelRuntime();
+      const voiceoverPriceForOffscreen = voiceoverRecordForOffscreen && speechRulesForOffscreen
+        ? speechRulesForOffscreen.characterPricePerMillion(voiceoverRecordForOffscreen) : null;
+
       offscreenInitiatedChatsForPanelRuntime.add(chatId);
       setSendingUIStateForPanelRuntime();
       syncMainChatListItemForPanelRuntime(chatId);
@@ -20743,6 +21374,12 @@
             model: modelForOffscreen,
             apiKey: apiKey,
             imageModel: imageModelForOffscreen,
+            transcriptionModel: mediaModelsForOffscreen.stt,
+            videoModel: mediaModelsForOffscreen.video,
+            musicModel: mediaModelsForOffscreen.music,
+            voiceoverModel: voiceoverForOffscreen.model,
+            voiceoverVoice: voiceoverVoiceForOffscreen,
+            voiceoverPricePerMillion: voiceoverPriceForOffscreen,
             cheapModel: secondaryModelsForOffscreen.cheap,
             visionModel: secondaryModelsForOffscreen.vision,
             automationEnabled: automationEnabledOffscreen,
@@ -21994,6 +22631,8 @@
       loadApiKeyIntoSettingsForPanelRuntime();
       loadBehaviourSettingsForPanelRuntime();
       initModelSelectsForPanelRuntime();
+      initMediaModelSelectsForPanelRuntime();
+      initVoiceoverSelectsForPanelRuntime();
       loadThemeIntoSettingsForPanelRuntime();
       loadPanelTransparencyIntoSettingsForPanelRuntime();
       loadHeaderButtonIntoSettingsForPanelRuntime();
@@ -22059,6 +22698,12 @@
             || !!changes[SELECTED_TTS_VOICE_KEY_FOR_PANEL_RUNTIME]
             || (!!secondaryKeysForLocalSync.cheap && !!changes[secondaryKeysForLocalSync.cheap])
             || (!!secondaryKeysForLocalSync.vision && !!changes[secondaryKeysForLocalSync.vision]);
+          var mediaModelChangedForLocalSync = Object.keys(MEDIA_MODEL_SETTINGS_FOR_PANEL_RUNTIME).some(function (catalogForLocalSync) {
+            return !!changes[MEDIA_MODEL_SETTINGS_FOR_PANEL_RUNTIME[catalogForLocalSync].key];
+          });
+          if (mediaModelChangedForLocalSync) initMediaModelSelectsForPanelRuntime();
+          else if (changes[VIDEO_MODEL_NOTES_KEY_FOR_PANEL_RUNTIME]) loadVideoModelChooserForPanelRuntime();
+          if (changes[VOICEOVER_MODEL_KEY_FOR_PANEL_RUNTIME] || changes[VOICEOVER_VOICE_KEY_FOR_PANEL_RUNTIME]) initVoiceoverSelectsForPanelRuntime();
           if (!apiKeyChangedForLocalSync && !modelChangedForLocalSync) return;
           if (apiKeyChangedForLocalSync) {
             loadApiKeyIntoSettingsForPanelRuntime();
@@ -22802,6 +23447,53 @@
       if (!fileInputForPanelRuntime) return;
       fileInputForPanelRuntime.value = '';
       fileInputForPanelRuntime.click();
+    }
+
+    // Video and audio files are picked in an extension window (media/attach.html), which copies
+    // the file into the extension's private storage and sends the chip back through the worker
+    // (addMediaChipForPanelRuntime). A content script can neither open that storage nor send a
+    // file of gigabytes in messages.
+    function openMediaAttachWindowForPanelRuntime() {
+      closeAttachPicker();
+      sendRuntimeMessageForPanelRuntime({ action: 'mediaAttachOpen' }).then(function (answerForMediaAttach) {
+        if (answerForMediaAttach && answerForMediaAttach.ok) return;
+        const toastForMediaAttach = ABChatContent && ABChatContent.ui && ABChatContent.ui.toast;
+        if (toastForMediaAttach && typeof toastForMediaAttach.show === 'function') {
+          toastForMediaAttach.show((answerForMediaAttach && answerForMediaAttach.error) || 'The attach window could not be opened.', { durationMs: 4000 });
+        }
+      });
+    }
+
+    // A new media row is marked pending when it is made, so a prune during the copy keeps it.
+    // Once the chip's draft holds the row, the mark is removed; one left behind expires.
+    function clearMediaPendingMarkForPanelRuntime(blobIdForMark) {
+      const repoForMark = getPanelDataRepoForPanelRuntime();
+      if (!repoForMark || typeof repoForMark.clearMediaPending !== 'function') return;
+      repoForMark.clearMediaPending(blobIdForMark).catch(function () {});
+    }
+
+    function addMediaChipForPanelRuntime(chipDataForMedia) {
+      const chipForMedia = chipDataForMedia || {};
+      const blobIdForMedia = Number(chipForMedia.refId);
+      if (!Number.isFinite(blobIdForMedia) || blobIdForMedia <= 0) return false;
+      const nodeForMedia = addInputChipForPanelRuntime({
+        type: chipForMedia.type === 'audio' ? 'audio' : 'video',
+        kind: String(chipForMedia.kind || ''),
+        label: String(chipForMedia.label || 'Video'),
+        refId: blobIdForMedia,
+        mimeType: String(chipForMedia.mimeType || ''),
+        size: Number(chipForMedia.size) || 0
+      });
+      if (!nodeForMedia) {
+        // Refused (already attached, or the 10-file limit): this copy has no other referrer.
+        clearMediaPendingMarkForPanelRuntime(blobIdForMedia);
+        discardUnclaimedInputBlobForPanelRuntime(blobIdForMedia);
+        return false;
+      }
+      Promise.resolve(saveDraftForPanelRuntime()).then(function () {
+        clearMediaPendingMarkForPanelRuntime(blobIdForMedia);
+      });
+      return true;
     }
 
     function ensurePngImageNameForPanelRuntime(nameForPng) {
@@ -24713,6 +25405,27 @@
                 macrosUiForPanelRuntime.saveFromReply(Number(S.activeChatId), Number(tgtForRuntime.dataset.messageId));
               }
               break;
+            case 'toggle-video-model-chooser':
+              videoModelChooserForPanelRuntime.open = !videoModelChooserForPanelRuntime.open;
+              renderVideoModelChooserForPanelRuntime();
+              break;
+            case 'toggle-video-model-goal': {
+              const goalForToggle = String(tgtForRuntime.dataset.goal || '');
+              if (VIDEO_MODEL_GOAL_LABELS_FOR_PANEL_RUNTIME[goalForToggle]) {
+                videoModelChooserForPanelRuntime.goals[goalForToggle] = !videoModelChooserForPanelRuntime.goals[goalForToggle];
+                renderVideoModelChooserForPanelRuntime();
+              }
+              break;
+            }
+            case 'pick-video-model':
+            case 'use-video-model':
+              pickVideoModelForPanelRuntime(String(tgtForRuntime.dataset.videoModelId || ''), evtForRuntime.isTrusted === true);
+              break;
+            case 'compare-video-models': {
+              const needForCompare = VIDEO_MODEL_NEEDS_FOR_PANEL_RUNTIME[String(tgtForRuntime.dataset.modelNeed || '')];
+              openVideoModelChooserForPanelRuntime(needForCompare ? needForCompare.goal : '');
+              break;
+            }
             case 'review-macro':
               if (macrosUiForPanelRuntime && S.activeChatId) {
                 macrosUiForPanelRuntime.reviewDraft(Number(S.activeChatId), Number(tgtForRuntime.dataset.draftId), false);
@@ -24782,6 +25495,12 @@
             case 'download-generated-document':
               evtForRuntime.preventDefault();
               downloadGeneratedDocumentForPanelRuntime(tgtForRuntime.dataset.docBlobId);
+              break;
+            case 'media-open-player':
+              openMediaFromCardForPanelRuntime('mediaOpenPlayer', tgtForRuntime.dataset.mediaBlobId);
+              break;
+            case 'media-download':
+              openMediaFromCardForPanelRuntime('mediaDownload', tgtForRuntime.dataset.mediaBlobId);
               break;
             case 'read-message-aloud': {
               readMessageAloudForPanelRuntime(Number(tgtForRuntime.dataset.messageId));
@@ -25009,6 +25728,7 @@
             case 'open-image-upload':    openImageUploadForPanelRuntime(); break;
             case 'capture-screenshot':   captureScreenshotForPanelRuntime(); break;
             case 'open-file-upload':     openFileUploadForPanelRuntime(); break;
+            case 'open-media-attach':    openMediaAttachWindowForPanelRuntime(); break;
             case 'open-tab-picker':      openTabPicker(); break;
             case 'open-note-picker':     openNotePicker(); break;
             case 'open-chat-picker':     openChatPicker(); break;
@@ -25248,6 +25968,9 @@
             case 'save-api-key':                   saveApiKeyFromSettingsForPanelRuntime(); break;
             case 'save-default-model':             saveDefaultModelForPanelRuntime(tgtForRuntime.value); break;
             case 'save-image-model':               saveImageModelForPanelRuntime(tgtForRuntime.value); break;
+            case 'save-media-model':               saveMediaModelForPanelRuntime(String(tgtForRuntime.dataset.mediaCatalog || ''), tgtForRuntime.value); break;
+            case 'save-voiceover-model':           handleVoiceoverModelChangeForPanelRuntime(tgtForRuntime.value); break;
+            case 'save-voiceover-voice':           saveVoiceoverChoiceForPanelRuntime({ voice: String(tgtForRuntime.value || '') }); break;
             case 'save-cheap-model':               saveSecondaryModelForPanelRuntime('cheap', tgtForRuntime.value); break;
             case 'save-vision-model':              saveSecondaryModelForPanelRuntime('vision', tgtForRuntime.value); break;
             case 'save-tts-engine':                saveTtsEngineFromSettingsForPanelRuntime(tgtForRuntime.value); break;
@@ -25337,6 +26060,10 @@
             case 'search-chats':    filterChatListForPanelRuntime(tgtForRuntime.value); tgtForRuntime.closest('.sidebar-search,.ns-search,.task-search').classList.toggle('has-value', tgtForRuntime.value.length > 0); writePanelStateSyncForPanelRuntime({ chatSearchQuery: tgtForRuntime.value }); break;
             case 'search-notes':    filterNotesListForPanelRuntime(tgtForRuntime.value); tgtForRuntime.closest('.sidebar-search,.ns-search,.task-search').classList.toggle('has-value', tgtForRuntime.value.length > 0); writePanelStateSyncForPanelRuntime({ notesSearchQuery: tgtForRuntime.value }); break;
             case 'search-tasks':    filterTasksListForPanelRuntime(tgtForRuntime.value); tgtForRuntime.closest('.sidebar-search,.ns-search,.task-search').classList.toggle('has-value', tgtForRuntime.value.length > 0); writePanelStateSyncForPanelRuntime({ taskSearchQuery: tgtForRuntime.value }); break;
+            case 'filter-video-models':
+              videoModelChooserForPanelRuntime.query = String(tgtForRuntime.value || '');
+              renderVideoModelListForPanelRuntime();
+              break;
             case 'filter-models': {
               filterModelPickerForPanelRuntime(tgtForRuntime.value);
               const wrapForModelSearch = tgtForRuntime.closest('.mp-search-row');
@@ -26359,6 +27086,7 @@
       _pendingRefreshStoresForPanelRuntime.clear();
     }
     _exposedAddImageChipFromContextMenuForPanelRuntime = addImageChipFromContextMenuForPanelRuntime;
+    _exposedAddMediaChipForPanelRuntime = addMediaChipForPanelRuntime;
     _exposedAddTextChipFromContextMenuForPanelRuntime = function addTextChipWithTipForPanelRuntime(textForChipTip) {
       noteFeatureUseForPanelRuntime('add-selection');
       return addTextChipFromContextMenuForPanelRuntime(textForChipTip);
@@ -26545,6 +27273,9 @@
     },
     addImageChipFromContextMenu: function addImageChipFromContextMenuRelayForPanelRuntime(srcUrlForRelay) {
       if (_exposedAddImageChipFromContextMenuForPanelRuntime) _exposedAddImageChipFromContextMenuForPanelRuntime(srcUrlForRelay);
+    },
+    addMediaChip: function addMediaChipRelayForPanelRuntime(chipForRelay) {
+      return _exposedAddMediaChipForPanelRuntime ? _exposedAddMediaChipForPanelRuntime(chipForRelay) : false;
     },
     addTextChipFromContextMenu: function addTextChipFromContextMenuRelayForPanelRuntime(textForRelay) {
       if (_exposedAddTextChipFromContextMenuForPanelRuntime) _exposedAddTextChipFromContextMenuForPanelRuntime(textForRelay);

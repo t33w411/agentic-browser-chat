@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Lesson in a player component</title>
+  <style>body { font-family: system-ui, sans-serif; margin: 24px; }</style>
+</head>
+<body>
+  <h1>Lesson in a player component</h1>
+  <lesson-player id="component"></lesson-player>
+  <script>
+    // A player built as a web component keeps its <video> in its shadow root, where
+    // document.querySelectorAll cannot see it.
+    customElements.define('lesson-player', class extends HTMLElement {
+      connectedCallback() {
+        const shadow = this.attachShadow({ mode: 'open' });
+        shadow.innerHTML = '<style>video { width: 640px; height: 360px; background: #000; display: block; }</style>'
+          + '<video id="lesson" src="media/colors.mp4" preload="auto" muted playsinline></video>';
+      }
+    });
+  </script>
+</body>
+</html>

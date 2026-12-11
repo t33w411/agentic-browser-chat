@@ -201,8 +201,95 @@
       : false;
   }
 
+  // A video or audio row's details. Its bytes are not in the row: they are the OPFS file named for
+  // the row's id (shared/mediaFiles.js). poster is a small JPEG of an early frame for the chat card.
+  var MEDIA_KINDS_FOR_PANEL_DATA_REPO = { video: true, audio: true, generated_video: true, generated_audio: true };
+  var MAX_POSTER_CHARS_FOR_PANEL_DATA_REPO = 400000;
+  // A made video keeps the plan it was made from, so the agent can change and remake it later.
+  // The plan names other blobs, but it is not a reference: a recipe whose sources are pruned says
+  // so, rather than pinning every clip it names after their chats are deleted.
+  var MAX_PLAN_CHARS_FOR_PANEL_DATA_REPO = 100000;
+  function planCopyForPanelDataRepo(planForCopy) {
+    if (!planForCopy || typeof planForCopy !== 'object' || Array.isArray(planForCopy)) return null;
+    var textForPlan = '';
+    try { textForPlan = JSON.stringify(planForCopy); } catch (errForPlan) { return null; }
+    if (!textForPlan || textForPlan.length > MAX_PLAN_CHARS_FOR_PANEL_DATA_REPO) return null;
+    return JSON.parse(textForPlan);
+  }
+  function normalizeMediaInfoForPanelDataRepo(mediaForNormalize) {
+    if (!mediaForNormalize || typeof mediaForNormalize !== 'object') return null;
+    function nonNegativeForMedia(valueForNumber) {
+      var numberForMedia = Number(valueForNumber);
+      return Number.isFinite(numberForMedia) && numberForMedia > 0 ? numberForMedia : 0;
+    }
+    var posterForMedia = typeof mediaForNormalize.poster === 'string'
+      && mediaForNormalize.poster.indexOf('data:image/') === 0
+      && mediaForNormalize.poster.length <= MAX_POSTER_CHARS_FOR_PANEL_DATA_REPO
+      ? mediaForNormalize.poster : '';
+    var normalizedForMedia = {
+      duration: nonNegativeForMedia(mediaForNormalize.duration),
+      width: Math.round(nonNegativeForMedia(mediaForNormalize.width)),
+      height: Math.round(nonNegativeForMedia(mediaForNormalize.height)),
+      fps: nonNegativeForMedia(mediaForNormalize.fps),
+      hasVideo: Boolean(mediaForNormalize.hasVideo),
+      hasAudio: Boolean(mediaForNormalize.hasAudio),
+      videoCodec: String(mediaForNormalize.videoCodec || '').slice(0, 60),
+      audioCodec: String(mediaForNormalize.audioCodec || '').slice(0, 60),
+      source: String(mediaForNormalize.source || '').slice(0, 40),
+      model: String(mediaForNormalize.model || '').slice(0, 200),
+      prompt: String(mediaForNormalize.prompt || '').slice(0, 2000),
+      poster: posterForMedia
+    };
+    var planForMedia = planCopyForPanelDataRepo(mediaForNormalize.plan);
+    if (planForMedia) normalizedForMedia.plan = planForMedia;
+    return normalizedForMedia;
+  }
+
+  // Speech in a media file, with a time for each word: words are [text, start, end] and segments
+  // [start, end, text], in seconds from the start of the file.
+  var MAX_TRANSCRIPT_WORDS_FOR_PANEL_DATA_REPO = 80000;
+  var MAX_TRANSCRIPT_SEGMENTS_FOR_PANEL_DATA_REPO = 8000;
+  function normalizeTranscriptForPanelDataRepo(transcriptForNormalize) {
+    if (!transcriptForNormalize || typeof transcriptForNormalize !== 'object') return null;
+    function timeForTranscript(valueForTime) {
+      var numberForTime = Number(valueForTime);
+      return Number.isFinite(numberForTime) && numberForTime >= 0 ? Math.round(numberForTime * 1000) / 1000 : 0;
+    }
+    var wordsForTranscript = (Array.isArray(transcriptForNormalize.words) ? transcriptForNormalize.words : [])
+      .slice(0, MAX_TRANSCRIPT_WORDS_FOR_PANEL_DATA_REPO)
+      .filter(function (wordForTranscript) { return Array.isArray(wordForTranscript) && String(wordForTranscript[0] || '').trim(); })
+      .map(function (wordForTranscript) {
+        return [String(wordForTranscript[0]).slice(0, 80), timeForTranscript(wordForTranscript[1]), timeForTranscript(wordForTranscript[2])];
+      });
+    var segmentsForTranscript = (Array.isArray(transcriptForNormalize.segments) ? transcriptForNormalize.segments : [])
+      .slice(0, MAX_TRANSCRIPT_SEGMENTS_FOR_PANEL_DATA_REPO)
+      .filter(function (segmentForTranscript) { return Array.isArray(segmentForTranscript); })
+      .map(function (segmentForTranscript) {
+        return [timeForTranscript(segmentForTranscript[0]), timeForTranscript(segmentForTranscript[1]), String(segmentForTranscript[2] || '').slice(0, 2000)];
+      });
+    return {
+      model: String(transcriptForNormalize.model || '').slice(0, 200),
+      language: String(transcriptForNormalize.language || '').slice(0, 20),
+      source: String(transcriptForNormalize.source || '').slice(0, 40),
+      words: wordsForTranscript,
+      segments: segmentsForTranscript,
+      createdAt: normalizeTimestampForPanelDataRepo(transcriptForNormalize.createdAt, getIsoNowForPanelDataRepo())
+    };
+  }
+
   function normalizeAttachmentBlobRecordForPanelDataRepo(blobInputForPanelDataRepo) {
     var inputForPanelDataRepo = blobInputForPanelDataRepo || {};
+    var recordForPanelDataRepo = normalizeBaseAttachmentBlobRecordForPanelDataRepo(inputForPanelDataRepo);
+    // Only media rows carry these, so every other row keeps the shape it always had.
+    if (MEDIA_KINDS_FOR_PANEL_DATA_REPO[recordForPanelDataRepo.kind]) {
+      recordForPanelDataRepo.mediaState = inputForPanelDataRepo.mediaState === 'ready' ? 'ready' : 'writing';
+      recordForPanelDataRepo.media = normalizeMediaInfoForPanelDataRepo(inputForPanelDataRepo.media) || normalizeMediaInfoForPanelDataRepo({});
+      recordForPanelDataRepo.transcript = normalizeTranscriptForPanelDataRepo(inputForPanelDataRepo.transcript);
+    }
+    return recordForPanelDataRepo;
+  }
+
+  function normalizeBaseAttachmentBlobRecordForPanelDataRepo(inputForPanelDataRepo) {
     return {
       name: String(inputForPanelDataRepo.name || ''),
       kind: String(inputForPanelDataRepo.kind || ''),
@@ -742,6 +829,7 @@
     var referencedBlobIdsForRefs = new Set();
     var imageBlobRefRegexForRefs = /__blob:(\d+)__/g;
     var docBlobRefRegexForRefs = /#abchat-docblob-(\d+)/g;
+    var mediaBlobRefRegexForRefs = /#abchat-mediablob-(\d+)/g;
 
     var allMessagesForRefs = await dbForPanelDataRepo.messages.toArray();
     for (var msgIndexForRefs = 0; msgIndexForRefs < allMessagesForRefs.length; msgIndexForRefs++) {
@@ -754,6 +842,10 @@
         }
         docBlobRefRegexForRefs.lastIndex = 0;
         while ((matchForRefs = docBlobRefRegexForRefs.exec(msgForRefs.md)) !== null) {
+          referencedBlobIdsForRefs.add(Number(matchForRefs[1]));
+        }
+        mediaBlobRefRegexForRefs.lastIndex = 0;
+        while ((matchForRefs = mediaBlobRefRegexForRefs.exec(msgForRefs.md)) !== null) {
           referencedBlobIdsForRefs.add(Number(matchForRefs[1]));
         }
       }
@@ -791,10 +883,56 @@
         addBlobRefIdsFromEntryListForPanelDataRepo(referencedBlobIdsForRefs, valueForRefs.chips);
       } else if (keyForRefs.indexOf(NOTE_DRAFT_STORAGE_KEY_PREFIX_FOR_PANEL_DATA_REPO) === 0) {
         addBlobRefIdsFromEntryListForPanelDataRepo(referencedBlobIdsForRefs, valueForRefs.attachments);
+      } else if (keyForRefs.indexOf(MEDIA_PENDING_KEY_PREFIX_FOR_PANEL_DATA_REPO) === 0) {
+        if (isMediaPendingFreshForPanelDataRepo(valueForRefs)) {
+          referencedBlobIdsForRefs.add(Number(keyForRefs.slice(MEDIA_PENDING_KEY_PREFIX_FOR_PANEL_DATA_REPO.length)));
+        }
       }
     }
 
     return referencedBlobIdsForRefs;
+  }
+
+  // A media file being copied in, or just copied and on its way to a chip, or a video the agent is
+  // still rendering, is in no table and no draft yet, so its row is marked under this key when it
+  // is made (createAttachmentBlob) until a chip's draft or a saved message holds it.
+  // A mark older than MEDIA_PENDING_MAX_AGE_MS stops counting, so a window closed mid-copy leaves
+  // nothing pinned for good.
+  var MEDIA_PENDING_KEY_PREFIX_FOR_PANEL_DATA_REPO = 'abchat_media_pending:';
+  var MEDIA_PENDING_MAX_AGE_MS_FOR_PANEL_DATA_REPO = 60 * 60 * 1000;
+  function isMediaPendingFreshForPanelDataRepo(valueForPending) {
+    var atForPending = Number(valueForPending && valueForPending.at);
+    return Number.isFinite(atForPending) && Date.now() - atForPending < MEDIA_PENDING_MAX_AGE_MS_FOR_PANEL_DATA_REPO;
+  }
+
+  function mediaFilesForPanelDataRepo() {
+    var sharedForMedia = globalThis.ABChatShared || {};
+    return sharedForMedia.mediaFiles && sharedForMedia.mediaFiles.isAvailable() ? sharedForMedia.mediaFiles : null;
+  }
+
+  // Deletes the media files of rows that were just deleted, and any file whose row is gone. Never
+  // throws: a file left behind is collected by the next sweep, and a delete that already landed
+  // must not be reported as failed.
+  async function sweepMediaFilesForPanelDataRepo(deletedBlobIdsForSweep) {
+    var filesForSweep = mediaFilesForPanelDataRepo();
+    if (!filesForSweep) return 0;
+    try {
+      var dbForSweep = requireDbForPanelDataRepo();
+      var presentIdsForSweep = await filesForSweep.listIds();
+      if (!presentIdsForSweep.length) return 0;
+      var deletedSetForSweep = new Set((deletedBlobIdsForSweep || []).map(Number));
+      var keptIdsForSweep = await dbForSweep.attachmentBlobs.where(':id').anyOf(presentIdsForSweep).primaryKeys();
+      var keptSetForSweep = new Set(keptIdsForSweep.map(Number));
+      var removedForSweep = 0;
+      for (var i = 0; i < presentIdsForSweep.length; i++) {
+        var idForSweep = presentIdsForSweep[i];
+        if (keptSetForSweep.has(idForSweep) && !deletedSetForSweep.has(idForSweep)) continue;
+        if (await filesForSweep.remove(idForSweep)) removedForSweep++;
+      }
+      return removedForSweep;
+    } catch (errForSweep) {
+      return 0;
+    }
   }
 
   function buildProtectedBlobIdSetForPanelDataRepo(protectedBlobIdsForPanelDataRepo) {
@@ -832,6 +970,7 @@
       return { deleted: false, reason: 'protected' };
     }
     await dbForPanelDataRepo.attachmentBlobs.delete(numericBlobIdForPanelDataRepo);
+    await sweepMediaFilesForPanelDataRepo([numericBlobIdForPanelDataRepo]);
     return { deleted: true, reason: '' };
   }
 
@@ -871,8 +1010,11 @@
     if (orphanIdsForPrune.length > 0) {
       await dbForPanelDataRepo.attachmentBlobs.bulkDelete(orphanIdsForPrune);
     }
+    // Every prune also collects media files whose rows are gone, by whatever path they went.
+    var mediaFilesDeletedForPrune = await sweepMediaFilesForPanelDataRepo(orphanIdsForPrune);
+    await removeStaleMediaPendingKeysForPanelDataRepo();
 
-    return { deleted: orphanIdsForPrune.length, draftsReclaimed: reconcileResultForPrune.reclaimed };
+    return { deleted: orphanIdsForPrune.length, draftsReclaimed: reconcileResultForPrune.reclaimed, mediaFilesDeleted: mediaFilesDeletedForPrune };
   }
 
   async function deleteChatsOlderThanForPanelDataRepo(daysForPanelDataRepo, protectedBlobIdsForPanelDataRepo) {
@@ -940,12 +1082,41 @@
     var dbForPanelDataRepo = requireDbForPanelDataRepo();
     var recordForPanelDataRepo = normalizeAttachmentBlobRecordForPanelDataRepo(blobInputForPanelDataRepo);
     var blobIdForPanelDataRepo = await dbForPanelDataRepo.attachmentBlobs.add(recordForPanelDataRepo);
+    // A media row is made before its file is written and is referenced by nothing until a chip's
+    // draft or a chat message holds it, so it is marked pending here, for every caller. The
+    // offscreen document, which makes videos, cannot reach chrome.storage itself.
+    if (MEDIA_KINDS_FOR_PANEL_DATA_REPO[recordForPanelDataRepo.kind] && recordForPanelDataRepo.mediaState === 'writing') {
+      await markMediaPendingForPanelDataRepo(blobIdForPanelDataRepo);
+    }
     return dbForPanelDataRepo.attachmentBlobs.get(blobIdForPanelDataRepo);
+  }
+
+  function markMediaPendingForPanelDataRepo(blobIdForMark) {
+    if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) return Promise.resolve();
+    var itemForMark = {};
+    itemForMark[MEDIA_PENDING_KEY_PREFIX_FOR_PANEL_DATA_REPO + Number(blobIdForMark)] = { at: Date.now() };
+    return new Promise(function (resolveForMark) {
+      chrome.storage.local.set(itemForMark, function () { void chrome.runtime.lastError; resolveForMark(); });
+    });
+  }
+
+  // Called once a chip's draft or a saved message holds the row. A mark that is never cleared
+  // stops counting after MEDIA_PENDING_MAX_AGE_MS.
+  async function clearMediaPendingForPanelDataRepo(blobIdForClear) {
+    var numericIdForClear = Number(blobIdForClear);
+    if (!Number.isFinite(numericIdForClear) || numericIdForClear <= 0) return false;
+    if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) return false;
+    await new Promise(function (resolveForClear) {
+      chrome.storage.local.remove(MEDIA_PENDING_KEY_PREFIX_FOR_PANEL_DATA_REPO + numericIdForClear, function () { void chrome.runtime.lastError; resolveForClear(); });
+    });
+    return true;
   }
 
   // Finds an existing blob holding exactly these bytes, so attaching the same file twice does not
   // parse it (or pay to transcribe it) twice. Reuse is safe because blob rows are never mutated
   // after creation and deletion is decided by the reference set, not by whoever created the row.
+  // Media rows are the one kind that changes (updateMediaBlob), and they never carry a contentHash,
+  // so they are never found here.
   //
   // Name and mimeType have to match as well. The bytes decide what the text is, but the row also
   // carries the file's identity, and reusing a row named report.pdf for a file the user attached
@@ -1028,7 +1199,47 @@
       throw new Error('Invalid attachment blob id');
     }
     await dbForPanelDataRepo.attachmentBlobs.delete(numericBlobIdForPanelDataRepo);
+    await sweepMediaFilesForPanelDataRepo([numericBlobIdForPanelDataRepo]);
     return true;
+  }
+
+  // The one way a media row changes after it is made: the attach window or the agent marks it
+  // ready once its file is written, and a transcript is added later. Only these fields can change,
+  // and only on a media row. The context builder must not describe a media attachment from any of
+  // them except what is set before the row is ready (name, duration, size), or an earlier message
+  // would read differently once a transcript is added and break the prompt cache.
+  async function updateMediaBlobForPanelDataRepo(blobIdForUpdate, patchForUpdate) {
+    var dbForUpdate = requireDbForPanelDataRepo();
+    var numericIdForUpdate = Number(blobIdForUpdate);
+    if (!Number.isFinite(numericIdForUpdate) || numericIdForUpdate <= 0) throw new Error('Invalid attachment blob id');
+    var rowForUpdate = await dbForUpdate.attachmentBlobs.get(numericIdForUpdate);
+    if (!rowForUpdate) throw new Error('Item not found: attachment ' + numericIdForUpdate);
+    if (!MEDIA_KINDS_FOR_PANEL_DATA_REPO[rowForUpdate.kind]) throw new Error('Not a media file: attachment ' + numericIdForUpdate);
+    var patchInForUpdate = patchForUpdate || {};
+    var changesForUpdate = {};
+    if (patchInForUpdate.mediaState === 'ready') changesForUpdate.mediaState = 'ready';
+    if (patchInForUpdate.media) changesForUpdate.media = normalizeMediaInfoForPanelDataRepo(Object.assign({}, rowForUpdate.media || {}, patchInForUpdate.media));
+    if (Object.prototype.hasOwnProperty.call(patchInForUpdate, 'transcript')) changesForUpdate.transcript = normalizeTranscriptForPanelDataRepo(patchInForUpdate.transcript);
+    if (Number.isFinite(Number(patchInForUpdate.size)) && Number(patchInForUpdate.size) >= 0) changesForUpdate.size = Number(patchInForUpdate.size);
+    if (Object.keys(changesForUpdate).length) await dbForUpdate.attachmentBlobs.update(numericIdForUpdate, changesForUpdate);
+    return dbForUpdate.attachmentBlobs.get(numericIdForUpdate);
+  }
+
+  // Drops pending marks that no longer count (see isMediaPendingFreshForPanelDataRepo).
+  async function removeStaleMediaPendingKeysForPanelDataRepo() {
+    try {
+      var itemsForStale = await readAllLocalStorageForPanelDataRepo();
+      var staleKeysForStale = Object.keys(itemsForStale).filter(function (keyForStale) {
+        return keyForStale.indexOf(MEDIA_PENDING_KEY_PREFIX_FOR_PANEL_DATA_REPO) === 0 && !isMediaPendingFreshForPanelDataRepo(itemsForStale[keyForStale]);
+      });
+      if (!staleKeysForStale.length || typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) return 0;
+      await new Promise(function (resolveForStale) {
+        chrome.storage.local.remove(staleKeysForStale, function () { void chrome.runtime.lastError; resolveForStale(); });
+      });
+      return staleKeysForStale.length;
+    } catch (errForStale) {
+      return 0;
+    }
   }
 
   async function bulkReplaceMessagesFromIndexForPanelDataRepo(chatIdForPanelDataRepo, fromMessageIdForPanelDataRepo, replacementMessagesForPanelDataRepo, optionsForPanelDataRepo) {
@@ -1912,6 +2123,9 @@
     findAttachmentBlobByContentHash: findAttachmentBlobByContentHashForPanelDataRepo,
     deleteAttachmentBlob:         deleteAttachmentBlobForPanelDataRepo,
     deleteAttachmentBlobIfUnreferenced: deleteAttachmentBlobIfUnreferencedForPanelDataRepo,
+    updateMediaBlob:              updateMediaBlobForPanelDataRepo,
+    sweepMediaFiles:              function () { return sweepMediaFilesForPanelDataRepo([]); },
+    clearMediaPending:            clearMediaPendingForPanelDataRepo,
     getNote:                      getNoteForPanelDataRepo,
     getTask:                      getTaskForPanelDataRepo,
     getQuestion:                  getQuestionForPanelDataRepo,
